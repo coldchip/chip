@@ -1265,6 +1265,7 @@ static void compile_program(void) {
 	fprintf(out, "\n# entry point\n");
 	fprintf(out, "\t.globl main\n");
 	fprintf(out, "main:\n");
+	/* argc and argv arrive in %edi and %rsi and go on to the runtime */
 	emit("pushq %%rbx");
 	emit("call chip_rt_init_native");
 	/* main() runs in the first frame with a null 'this' */

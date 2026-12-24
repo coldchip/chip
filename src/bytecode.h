@@ -180,6 +180,14 @@ typedef enum {
 	DEFINE_SYSCALL(64, SYS_WRITE, 3, write) /* (fd, char[] buffer, size): bytes written */ \
 	DEFINE_SYSCALL(65, SYS_CLOSE, 1, close) /* (fd) */ \
 	DEFINE_SYSCALL(6969, SYS_EXIT, 1, exit) /* (code): exit the program */ \
+	DEFINE_SYSCALL(70, SYS_OPEN, 2, open) /* (char[] path, mode): fd, -1 on error; mode 0 read, 1 write (create, truncate), 2 append */ \
+	DEFINE_SYSCALL(71, SYS_ARGC, 0, argc) /* number of program arguments */ \
+	DEFINE_SYSCALL(72, SYS_ARG, 1, arg) /* (int i): program argument i as a char[] */ \
+	DEFINE_SYSCALL(73, SYS_GETENV, 1, getenv) /* (char[] name): the variable as a char[], null if unset */ \
+	DEFINE_SYSCALL(74, SYS_REALPATH, 1, realpath) /* (char[] path): absolute path with links resolved, null if missing */ \
+	DEFINE_SYSCALL(75, SYS_PARSE_FLOAT, 1, parse_float) /* (char[] text): the float it spells, like C strtod */ \
+	DEFINE_SYSCALL(76, SYS_PANIC, 1, panic) /* (char[] message): stop with a runtime error */ \
+	DEFINE_SYSCALL(77, SYS_FLOAT_BITS, 1, float_bits) /* (float f): its IEEE 754 bits as an int */ \
 	DEFINE_SYSCALL(8000, SYS_ARRAY_COPY, 5, array_copy) /* (dst, dst offset, src, src offset, length) */ \
 	DEFINE_SYSCALL(34555, SYS_GC, 0, gc) /* run the garbage collector */ \
 	DEFINE_SYSCALL(34569, SYS_READ_LINE, 2, read_line) /* (char[] buffer, size): read a line from stdin, length without newline */ \

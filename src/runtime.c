@@ -10,6 +10,8 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/mman.h>
@@ -28,6 +30,9 @@ char            *chip_rt_guard_end     = NULL;
 static object_t *objects         = NULL;
 static size_t    allocated_bytes = 0;     /* bytes allocated since the last collection */
 static size_t    gc_threshold    = GC_MIN_THRESHOLD;
+
+static int             program_argc = 0;
+static char          **program_argv = NULL;
 
 static struct timespec clock_start;      /* tv_sec 0: not started */
 static uint64_t        random_state = 0;   /* 0: not seeded yet */
@@ -73,6 +78,11 @@ _Noreturn void chip_rt_panic(int error, const char *method, int64_t addr, int64_
 	};
 
 	fail(method, addr, messages[error], (long long)a, (long long)b);
+}
+
+void chip_rt_set_args(int argc, char **argv) {
+	program_argc = argc;
+	program_argv = argv;
 }
 
 void chip_rt_init(void) {
@@ -421,4 +431,63 @@ void chip_sys_float_to_string(slot_t *args, slot_t *top) {
 	object_t *buffer = arg_bytes(args, 1, "float_to_string");
 	int       length = snprintf((char *)buffer->slots, (size_t)buffer->count + 1, "%f", args[0].f);
 	result(args, length > buffer->count ? buffer->count : length);
+}
+
+/* a char[] argument as a C string; char[] objects always have a zero byte after their elements */
+static const char *arg_string(slot_t *args, int index, const char *name) {
+	return (const char *)arg_bytes(args, index, name)->slots;
+}
+
+/* the result is a new char[] holding text, or null */
+static void result_string(slot_t *args, slot_t *top, const char *text) {
+	if(!text) {
+		args[0].ref    = NULL;
+		args[0].is_ref = 0;
+		return;
+	}
+	chip_rt_string(text, (int64_t)strlen(text), top);
+	args[0] = *top;
+}
+
+void chip_sys_open(slot_t *args, slot_t *top) {
+	static const int modes[] = { O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND };
+	const char *path = arg_string(args, 0, "open");
+	int64_t     mode = args[1].i;
+	result(args, mode >= 0 && mode <= 2 ? open(path, modes[mode] | O_CLOEXEC, 0644) : -1);
+}
+
+void chip_sys_argc(slot_t *args, slot_t *top) {
+	result(args, program_argc);
+}
+
+void chip_sys_arg(slot_t *args, slot_t *top) {
+	int64_t i = args[0].i;
+	if(i < 0 || i >= program_argc) {
+		fatal("arg: index %lld out of bounds for %d arguments", (long long)i, program_argc);
+	}
+	result_string(args, top, program_argv[i]);
+}
+
+void chip_sys_getenv(slot_t *args, slot_t *top) {
+	result_string(args, top, getenv(arg_string(args, 0, "getenv")));
+}
+
+void chip_sys_realpath(slot_t *args, slot_t *top) {
+	char resolved[PATH_MAX];
+	result_string(args, top, realpath(arg_string(args, 0, "realpath"), resolved));
+}
+
+void chip_sys_parse_float(slot_t *args, slot_t *top) {
+	args[0].f      = strtod(arg_string(args, 0, "parse_float"), NULL);
+	args[0].is_ref = 0;
+}
+
+void chip_sys_panic(slot_t *args, slot_t *top) {
+	object_t *message = arg_bytes(args, 0, "panic");
+	fatal("%.*s", (int)message->count, (const char *)message->slots);
+}
+
+/* the slot already holds the bits */
+void chip_sys_float_bits(slot_t *args, slot_t *top) {
+	args[0].is_ref = 0;
 }

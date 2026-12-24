@@ -1,0 +1,9 @@
+// expect: :7: error: initializer: cannot convert Vector<char[]> to Vector<int[]>
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		Vector<int[]> v = new Vector<char[]>();
+	}
+}

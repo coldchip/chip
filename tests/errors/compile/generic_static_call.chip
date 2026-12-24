@@ -1,0 +1,9 @@
+// expect: :7: error: generic class Vector needs type arguments, call its methods on an object
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		Vector.size();
+	}
+}

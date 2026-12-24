@@ -1,0 +1,76 @@
+import String;
+
+// a hash map from strings to objects, with open addressing
+class Map<T> {
+	String[] keys;
+	T[] values;
+	int count;
+
+	method constructor() : void {
+		this.keys = new String[](16);
+		this.values = new T[](16);
+	}
+
+	// FNV-1a
+	method hash(char[] key, int length) : int {
+		int h = 0xcbf29ce484222325;
+		for(int i = 0; i < length; i++) {
+			h = (h ^ key[i]) * 0x100000001b3;
+		}
+		return h & 0x7fffffffffffffff;
+	}
+
+	// the slot holding key, or the empty slot where it would go
+	method find(char[] key, int length) : int {
+		int mask = this.keys.count - 1;
+		int i = hash(key, length) & mask;
+		while(this.keys[i] != null && !this.keys[i].equals(key, length)) {
+			i = (i + 1) & mask;
+		}
+		return i;
+	}
+
+	method get(String key) : T {
+		return this.values[find(key.buffer, key.count)];
+	}
+
+	method get(char[] key) : T {
+		return this.values[find(key, key.count)];
+	}
+
+	method contains(String key) : int {
+		return this.keys[find(key.buffer, key.count)] != null;
+	}
+
+	method put(String key, T value) : void {
+		int i = find(key.buffer, key.count);
+		if(this.keys[i] == null) {
+			this.keys[i] = key;
+			this.count++;
+		}
+		this.values[i] = value;
+
+		if(this.count * 4 > this.keys.count * 3) {
+			grow();
+		}
+	}
+
+	method grow() : void {
+		String[] keys = this.keys;
+		T[] values = this.values;
+
+		this.keys = new String[](keys.count * 2);
+		this.values = new T[](keys.count * 2);
+		for(int k = 0; k < keys.count; k++) {
+			if(keys[k] != null) {
+				int i = find(keys[k].buffer, keys[k].count);
+				this.keys[i] = keys[k];
+				this.values[i] = values[k];
+			}
+		}
+	}
+
+	method size() : int {
+		return this.count;
+	}
+}

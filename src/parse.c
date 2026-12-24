@@ -29,8 +29,9 @@ node_t *new_node_binary(node_type_t type, token_t *token, node_t *left, node_t *
 }
 
 /*
-	<type> <name>, with optional template arguments and [] after the type:
-	int a, char[] b, List<String> c
+	<type> <name>: a name, optional type arguments, then [] pairs, then a
+	name. Only looks ahead, the tokens are not consumed. In List<List<T>> x
+	the lexer makes one >> token, which closes two levels.
 */
 
 static bool is_declaration(token_t **current) {
@@ -39,12 +40,29 @@ static bool is_declaration(token_t **current) {
 
 	if(equals_type(current, TK_IDENTIFIER) && !is_keyword((*current)->data)) {
 		next(current);
+
 		if(consume_string(current, "<")) {
-			if(!consume_type(current, TK_IDENTIFIER) || !consume_string(current, ">")) {
+			int depth = 1;
+			while(depth > 0) {
+				if(equals_type(current, TK_IDENTIFIER) && !is_keyword((*current)->data)) {
+					next(current);
+				} else if(consume_string(current, ",") || (consume_string(current, "[") && consume_string(current, "]"))) {
+				} else if(consume_string(current, "<")) {
+					depth++;
+				} else if(consume_string(current, ">")) {
+					depth--;
+				} else if(consume_string(current, ">>")) {
+					depth -= 2;
+				} else {
+					break;
+				}
+			}
+			if(depth != 0) {
 				*current = state;
 				return false;
 			}
 		}
+
 		while(consume_string(current, "[")) {
 			if(!consume_string(current, "]")) {
 				*current = state;
@@ -58,17 +76,28 @@ static bool is_declaration(token_t **current) {
 	return result;
 }
 
+/* the > that closes type arguments; >> is split so its second half closes the outer list */
+static void expect_closing_angle(token_t **current) {
+	if(equals_string(current, ">>")) {
+		(*current)->data[1] = '\0';
+		(*current)->length  = 1;
+		return;
+	}
+	expect_string(current, ">");
+}
+
 /*
-	type?[]?...[]
+	name<type, ...>[]...[]
 */
 
 node_t *parse_type(token_t **current) {
 	node_t *node = new_node(ND_TYPE, *current);
 	expect_identifier(current);
 	if(consume_string(current, "<")) {
-		/* template arguments are accepted but not checked yet */
-		expect_identifier(current);
-		expect_string(current, ">");
+		do {
+			list_insert(list_end(&node->bodylist), parse_type(current));
+		} while(consume_string(current, ","));
+		expect_closing_angle(current);
 	}
 	while(consume_string(current, "[")) {
 		node->array_depth++;
@@ -100,6 +129,21 @@ static node_t *parse_field(token_t **current) {
 	node_t *type = parse_type(current);
 	node_t *node = new_node(ND_FIELD, expect_identifier(current));
 	node->data_type = type;
+	expect_string(current, ";");
+	return node;
+}
+
+/*
+	const <type> <name> = <literal>;
+*/
+
+static node_t *parse_const(token_t **current) {
+	expect_string(current, "const");
+	node_t *type = parse_type(current);
+	node_t *node = new_node(ND_CONST, expect_identifier(current));
+	node->data_type = type;
+	expect_string(current, "=");
+	node->body = parse_expr(current);
 	expect_string(current, ";");
 	return node;
 }
@@ -171,8 +215,8 @@ static node_t *parse_method(token_t **current) {
 }
 
 /*
-	class <name> {
-		<fields and methods>
+	class <name><type parameters> {
+		<constants, fields and methods>
 	}
 */
 
@@ -181,9 +225,11 @@ static node_t *parse_class(token_t **current) {
 
 	node_t *node = new_node(ND_CLASS, expect_identifier(current));
 
+	node->args = new_node(ND_PARAM, *current);
 	if(consume_string(current, "<")) {
-		/* template parameters are accepted but not checked yet */
-		expect_identifier(current);
+		do {
+			list_insert(list_end(&node->args->bodylist), new_node(ND_TYPE, expect_identifier(current)));
+		} while(consume_string(current, ","));
 		expect_string(current, ">");
 	}
 
@@ -192,10 +238,12 @@ static node_t *parse_class(token_t **current) {
 	while(!equals_string(current, "}")) {
 		if(equals_string(current, "method")) {
 			list_insert(list_end(&node->bodylist), parse_method(current));
+		} else if(equals_string(current, "const")) {
+			list_insert(list_end(&node->bodylist), parse_const(current));
 		} else if(is_declaration(current)) {
 			list_insert(list_end(&node->bodylist), parse_field(current));
 		} else {
-			error_at(*current, "expected a field or a method but found '%s'", (*current)->type == TK_EOF ? "end of file" : (*current)->data);
+			error_at(*current, "expected a field, constant or method but found '%s'", (*current)->type == TK_EOF ? "end of file" : (*current)->data);
 		}
 	}
 
@@ -283,6 +331,48 @@ static node_t *parse_stmt(token_t **current) {
 		expect_string(current, ")");
 
 		node->body = parse_stmt(current);
+		return node;
+	}
+
+	/*
+		switch(<expr>) {
+			case <constant>, ...: <statements>
+			default: <statements>
+		}
+
+		A case does not fall through into the next one.
+	*/
+	if(consume_string(current, "switch")) {
+		node_t *node = new_node(ND_SWITCH, token);
+
+		expect_string(current, "(");
+		node->condition = parse_expr(current);
+		expect_string(current, ")");
+		expect_string(current, "{");
+
+		while(!consume_string(current, "}")) {
+			node_t *label = new_node(ND_CASE, *current);
+			label->args = new_node(ND_ARG, *current);
+
+			if(consume_string(current, "case")) {
+				do {
+					list_insert(list_end(&label->args->bodylist), parse_expr(current));
+				} while(consume_string(current, ","));
+			} else if(!consume_string(current, "default")) {
+				error_at(*current, "expected 'case' or 'default' but found '%s'", (*current)->type == TK_EOF ? "end of file" : (*current)->data);
+			}
+			expect_string(current, ":");
+
+			label->body = new_node(ND_BLOCK, *current);
+			while(!equals_string(current, "case") && !equals_string(current, "default") && !equals_string(current, "}")) {
+				if(equals_type(current, TK_EOF)) {
+					error_at(node->token, "unterminated switch");
+				}
+				list_insert(list_end(&label->body->bodylist), parse_stmt(current));
+			}
+
+			list_insert(list_end(&node->bodylist), label);
+		}
 		return node;
 	}
 

@@ -1,0 +1,10 @@
+// expect: :7: error: switch needs an integer, not float
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		switch(1.5) {
+		}
+	}
+}

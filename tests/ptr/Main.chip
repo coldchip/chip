@@ -7,14 +7,14 @@ import List;
 
 class Main {
 	method main() : void {
-		List list = new List();
+		List<String> list = new List<String>();
 
 		for(int i = 0; i < 999; i = i + 1) {
 			list.add(new String("jeremy"));
 			list.add(new String(Convert.string(i)));
 		}
 
-		ListNode first = list.head.next;
+		ListNode<String> first = list.head.next;
 		while(<int>first) {
 			Console.write(first.item);
 			first = first.next;

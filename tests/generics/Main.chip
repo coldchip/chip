@@ -1,0 +1,166 @@
+import Console;
+import String;
+import Vector;
+import Map;
+
+class Pair<A, B> {
+	A first;
+	B second;
+
+	method constructor(A first, B second) : void {
+		this.first = first;
+		this.second = second;
+	}
+
+	method swap() : Pair<B, A> {
+		return new Pair<B, A>(this.second, this.first);
+	}
+}
+
+// a generic class using itself and another generic class
+class Stack<T> {
+	Vector<T> items;
+
+	method constructor() : void {
+		this.items = new Vector<T>();
+	}
+
+	method push(T item) : Stack<T> {
+		this.items.add(item);
+		return this;
+	}
+
+	method pop() : T {
+		return this.items.pop();
+	}
+
+	method empty() : int {
+		return this.items.size() == 0;
+	}
+}
+
+class Shape {
+	const int CIRCLE = 1;
+	const int SQUARE = 2;
+	const int TRIANGLE = 3;
+	const char LETTER = 'S';
+	const float PI = 3.25;
+	const float TWO = 2;
+
+	int kind;
+
+	method constructor(int kind) : void {
+		this.kind = kind;
+	}
+
+	method name() : char[] {
+		switch(this.kind) {
+			case CIRCLE:
+				return "circle";
+			case SQUARE, TRIANGLE:
+				return this.kind == SQUARE ? "square" : "triangle";
+			default:
+				return "unknown";
+		}
+	}
+}
+
+class Main {
+	method classify(char c) : char[] {
+		switch(c) {
+			case 'a', 'e', 'i', 'o', 'u':
+				return "vowel";
+			case ' ':
+				return "space";
+		}
+		if(c >= '0' && c <= '9') {
+			return "digit";
+		}
+		return "consonant";
+	}
+
+	method main() : void {
+		Pair<String, Vector<String>> pair = new Pair<String, Vector<String>>(new String("key"), new Vector<String>());
+		pair.second.add(new String("one"));
+		pair.second.add(new String("two"));
+		Pair<Vector<String>, String> swapped = pair.swap();
+		Console.write(swapped.second);
+		Console.write(' ');
+		Console.writeln(swapped.first.get(1));
+
+		Stack<String> stack = new Stack<String>();
+		stack.push(new String("a")).push(new String("b")).push(new String("c"));
+		while(!stack.empty()) {
+			Console.write(stack.pop());
+		}
+		Console.writeln();
+
+		// nested type arguments close with >>
+		Vector<Vector<String>> grid = new Vector<Vector<String>>();
+		for(int r = 0; r < 3; r++) {
+			grid.add(new Vector<String>());
+			for(int c = 0; c <= r; c++) {
+				grid.get(r).add(new String("x") + r + c);
+			}
+		}
+		Console.writeln(grid.get(2).get(1));
+		Console.writeln(<Vector<String>>grid.get(1) == grid.get(1));
+
+		Map<String> colors = new Map<String>();
+		colors.put(new String("sky"), new String("blue"));
+		colors.put(new String("grass"), new String("green"));
+		colors.put(new String("sky"), new String("grey"));
+		for(int i = 0; i < 100; i++) {
+			colors.put(new String("n") + i, new String("v") + i);
+		}
+		Console.write(colors.get(new String("sky")));
+		Console.write(' ');
+		Console.write(colors.get("grass"));
+		Console.write(' ');
+		Console.write(colors.get("n42"));
+		Console.write(' ');
+		Console.write(colors.size());
+		Console.write(' ');
+		Console.writeln(colors.get("missing") == null);
+
+		// constants and switch
+		Shape[] shapes = new Shape[](4);
+		for(int i = 0; i < shapes.count; i++) {
+			shapes[i] = new Shape(i);
+		}
+		for(int i = 0; i < shapes.count; i++) {
+			Console.write(shapes[i].name());
+			Console.write(' ');
+		}
+		Console.writeln();
+		Console.write(Shape.SQUARE + Shape.TRIANGLE);
+		Console.write(' ');
+		Console.write(Shape.LETTER);
+		Console.write(' ');
+		Console.write(Shape.PI * Shape.TWO);
+		Console.writeln();
+
+		char[] text = "chip 2";
+		for(int i = 0; i < text.count; i++) {
+			Console.write(classify(text[i]));
+			Console.write(' ');
+		}
+		Console.writeln();
+
+		// break leaves the switch, continue goes to the loop
+		int total = 0;
+		for(int i = 0; i < 10; i++) {
+			switch(i % 3) {
+				case 0:
+					continue;
+				case 1:
+					total += 10;
+					break;
+				default:
+					total += 1;
+			}
+			total += 100;
+		}
+		Console.writeln(total);
+	}
+}

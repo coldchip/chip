@@ -14,7 +14,8 @@
 
 static ty_t        *current_class  = NULL;
 static ty_method_t *current_method = NULL;
-static int          loop_depth     = 0;
+static int          loop_depth     = 0;     /* loops around the statement, for continue */
+static int          break_depth    = 0;     /* loops and switches around the statement, for break */
 
 static ty_t        *walk(node_t *node);
 static ty_t        *walk_value(node_t *node);
@@ -24,11 +25,48 @@ static void         walk_stmt(node_t *node);
 	types
 */
 
+/* a type parameter of the class being checked */
+static ty_t *find_param(const char *name) {
+	for(int i = 0; current_class && i < current_class->nparams; i++) {
+		if(strcmp(current_class->params[i]->name, name) == 0) {
+			return current_class->params[i];
+		}
+	}
+	return NULL;
+}
+
 static ty_t *resolve_type(node_t *type) {
-	ty_t *ty = type_get(type->token->data);
+	ty_t *ty = find_param(type->token->data);
+	if(!ty) {
+		ty = type_get(type->token->data);
+	}
 	if(!ty) {
 		error_at(type->token, "unknown type %s", type->token->data);
 	}
+
+	int nargs = (int)list_size(&type->bodylist);
+	if(ty->nparams > 0 || nargs > 0) {
+		if(ty->nparams == 0) {
+			error_at(type->token, "%s is not generic, it takes no type arguments", ty->name);
+		}
+		if(nargs != ty->nparams) {
+			error_at(type->token, "%s needs %d type argument%s", ty->name, ty->nparams, ty->nparams == 1 ? "" : "s");
+		}
+
+		ty_t **args = xmalloc(sizeof(ty_t *) * nargs);
+		int    i    = 0;
+		for(list_node_t *a = list_begin(&type->bodylist); a != list_end(&type->bodylist); a = list_next(a)) {
+			node_t *arg = (node_t *)a;
+			args[i] = resolve_type(arg);
+			if(!type_is_reference(args[i])) {
+				error_at(arg->token, "type argument must be a class or an array, not %s", args[i]->name);
+			}
+			i++;
+		}
+		ty = type_instantiate(ty, args);
+		free(args);
+	}
+
 	for(int i = 0; i < type->array_depth; i++) {
 		if(ty->kind == TY_VOID) {
 			error_at(type->token, "cannot make an array of void");
@@ -146,7 +184,8 @@ static ty_method_t *resolve_call(token_t *token, ty_t *class, const char *name, 
 		fprintf(stderr, "%s:%d: error: no method %s.%s", token->file, token->line, class->name, wanted);
 		if(type_has_method(class, name)) {
 			fprintf(stderr, ", candidates are:");
-			for(list_node_t *m = list_begin(&class->methods); m != list_end(&class->methods); m = list_next(m)) {
+			ty_t *base = type_base(class);
+			for(list_node_t *m = list_begin(&base->methods); m != list_end(&base->methods); m = list_next(m)) {
 				ty_method_t *candidate = (ty_method_t *)m;
 				if(strcmp(candidate->name, name) == 0) {
 					fprintf(stderr, "\n    %s", candidate->signature);
@@ -161,7 +200,7 @@ static ty_method_t *resolve_call(token_t *token, ty_t *class, const char *name, 
 	i = 0;
 	for(list_node_t *a = list_begin(&args->bodylist); a != list_end(&args->bodylist); ) {
 		list_node_t *next_arg = list_next(a);
-		coerce_in_list((node_t *)a, method->params[i++], "argument");
+		coerce_in_list((node_t *)a, type_subst(class, method->params[i++]), "argument");
 		a = next_arg;
 	}
 
@@ -191,7 +230,7 @@ static ty_t *walk_operator_call(node_t *node, ty_t *left) {
 	node->left   = NULL;
 	node->right  = NULL;
 	node->method = method;
-	node->ty     = method->type;
+	node->ty     = type_subst(left, method->type);
 	return node->ty;
 }
 
@@ -301,8 +340,9 @@ static ty_t *walk_compound(node_t *node) {
 		node->method = resolve_call(node->token, target, name, args, display);
 		node->right  = (node_t *)list_front(&args->bodylist);
 
-		if(!type_assignable(node->method->type, target)) {
-			error_at(node->token, "operator%s returns %s, which cannot be stored in %s", name, node->method->type->name, target->name);
+		ty_t *result = type_subst(target, node->method->type);
+		if(!type_assignable(result, target)) {
+			error_at(node->token, "operator%s returns %s, which cannot be stored in %s", name, result->name, target->name);
 		}
 		node->ty = target;
 		return target;
@@ -358,11 +398,23 @@ static ty_t *walk_call(node_t *node) {
 		if(class->kind != TY_CLASS) {
 			error_at(node->token, "cannot call %s() on %s", node->token->data, class->name);
 		}
+		if(node->body->is_class && class->nparams > 0) {
+			error_at(node->body->token, "generic class %s needs type arguments, call its methods on an object", class->name);
+		}
 	}
 
 	node->method = resolve_call(node->token, class, node->token->data, node->args, node->token->data);
-	node->ty     = node->method->type;
+	node->ty     = type_subst(class, node->method->type);
 	return node->ty;
+}
+
+/* a constant used in an expression becomes its literal */
+static void use_constant(node_t *node, ty_constant_t *constant) {
+	node->type     = constant->type->kind == TY_FLOAT ? ND_FLOAT : constant->type->kind == TY_CHAR ? ND_CHAR : ND_NUMBER;
+	node->value    = constant->value;
+	node->fvalue   = constant->fvalue;
+	node->ty       = constant->type;
+	node->is_class = false;
 }
 
 static ty_t *walk(node_t *node) {
@@ -392,6 +444,13 @@ static ty_t *walk(node_t *node) {
 			if(var) {
 				node->offset = var->offset;
 				node->ty     = var->type;
+				break;
+			}
+
+			/* a constant of this class */
+			ty_constant_t *constant = current_class ? type_get_constant(current_class, node->token->data) : NULL;
+			if(constant) {
+				use_constant(node, constant);
 				break;
 			}
 
@@ -497,7 +556,12 @@ static ty_t *walk(node_t *node) {
 			ty_t *ty = walk(node->body);
 
 			if(node->body->is_class) {
-				error_at(node->token, "%s.%s: classes have no static fields", ty->name, node->token->data);
+				ty_constant_t *constant = type_get_constant(ty, node->token->data);
+				if(!constant) {
+					error_at(node->token, "class %s has no constant %s (fields need an object)", ty->name, node->token->data);
+				}
+				use_constant(node, constant);
+				break;
 			}
 
 			if(ty->kind == TY_ARRAY) {
@@ -518,7 +582,7 @@ static ty_t *walk(node_t *node) {
 			}
 
 			node->offset = field->offset;
-			node->ty     = field->type;
+			node->ty     = type_subst(ty, field->type);
 		}
 		break;
 		case ND_INDEX: {
@@ -621,8 +685,57 @@ static void walk_scoped(node_t *node) {
 
 static void walk_loop_body(node_t *node) {
 	loop_depth++;
+	break_depth++;
 	walk_scoped(node);
+	break_depth--;
 	loop_depth--;
+}
+
+/* case labels are integer constants, written as literals or constant names */
+static int64_t case_value(node_t *node) {
+	ty_t *ty = walk_value(node);
+	if((node->type != ND_NUMBER && node->type != ND_CHAR) || !type_is_integer(ty)) {
+		error_at(node->token, "case label must be an integer constant");
+	}
+	return node->value;
+}
+
+static void walk_switch(node_t *node) {
+	ty_t *ty = walk_value(node->condition);
+	if(!type_is_integer(ty)) {
+		error_at(node->condition->token, "switch needs an integer, not %s", ty->name);
+	}
+	coerce(&node->condition, type_builtin(TY_INT), "switch");
+
+	bool has_default = false;
+
+	for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
+		node_t *label = (node_t *)c;
+
+		if(list_empty(&label->args->bodylist)) {
+			if(has_default) {
+				error_at(label->token, "switch has more than one default");
+			}
+			has_default = true;
+		}
+
+		for(list_node_t *v = list_begin(&label->args->bodylist); v != list_end(&label->args->bodylist); v = list_next(v)) {
+			int64_t value = case_value((node_t *)v);
+
+			/* a value may appear only once in the whole switch */
+			for(list_node_t *o = list_begin(&node->bodylist); o != c->next; o = list_next(o)) {
+				for(list_node_t *w = list_begin(&((node_t *)o)->args->bodylist); w != list_end(&((node_t *)o)->args->bodylist) && w != v; w = list_next(w)) {
+					if(((node_t *)w)->value == value) {
+						error_at(((node_t *)v)->token, "duplicate case value %lld", (long long)value);
+					}
+				}
+			}
+		}
+
+		break_depth++;
+		walk_scoped(label->body);
+		break_depth--;
+	}
 }
 
 static void walk_stmt(node_t *node) {
@@ -664,10 +777,19 @@ static void walk_stmt(node_t *node) {
 			varscope_pop();
 		}
 		break;
-		case ND_BREAK:
+		case ND_SWITCH: {
+			walk_switch(node);
+		}
+		break;
+		case ND_BREAK: {
+			if(break_depth == 0) {
+				error_at(node->token, "break outside of a loop or switch");
+			}
+		}
+		break;
 		case ND_CONTINUE: {
 			if(loop_depth == 0) {
-				error_at(node->token, "%s outside of a loop", node->token->data);
+				error_at(node->token, "continue outside of a loop");
 			}
 		}
 		break;
@@ -720,7 +842,48 @@ static void declare_classes(node_t *program) {
 		}
 
 		class->ty = type_insert_class(class->token->data, class->token);
+
+		for(list_node_t *p = list_begin(&class->args->bodylist); p != list_end(&class->args->bodylist); p = list_next(p)) {
+			token_t *param = ((node_t *)p)->token;
+			for(int i = 0; i < class->ty->nparams; i++) {
+				if(strcmp(class->ty->params[i]->name, param->data) == 0) {
+					error_at(param, "type parameter %s is already defined", param->data);
+				}
+			}
+			if(type_get(param->data)) {
+				error_at(param, "type parameter %s has the name of a type", param->data);
+			}
+			type_insert_param(class->ty, param->data);
+		}
 	}
+}
+
+/* const int NAME = 5; the value must be a literal of the constant's type */
+static void declare_constant(ty_t *class, node_t *member) {
+	ty_t   *ty    = resolve_type(member->data_type);
+	node_t *value = member->body;
+
+	if(ty->kind != TY_INT && ty->kind != TY_CHAR && ty->kind != TY_FLOAT) {
+		error_at(member->data_type->token, "constants must be int, char or float, not %s", ty->name);
+	}
+	if(value->type != ND_NUMBER && value->type != ND_CHAR && value->type != ND_FLOAT) {
+		error_at(value->token, "the value of a constant must be a literal");
+	}
+
+	walk_value(value);
+	coerce(&member->body, ty, "constant");
+	if(member->body != value) {
+		/* widened: int to float, char to int */
+		if(ty->kind == TY_FLOAT && value->type != ND_FLOAT) {
+			value->fvalue = (double)value->value;
+		}
+	}
+
+	if(type_get_constant(class, member->token->data) || type_get_variable(class, member->token->data)) {
+		error_at(member->token, "%s is already defined in class %s", member->token->data, class->name);
+	}
+
+	type_insert_constant(class, member->token->data, ty, value->value, value->fvalue, member->token);
 }
 
 static void declare_members(node_t *program) {
@@ -728,12 +891,19 @@ static void declare_members(node_t *program) {
 		node_t *class = (node_t *)c;
 		ty_t   *class_ty = class->ty;
 
+		current_class = class_ty;
+
 		for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
 			node_t *member = (node_t *)m;
 
+			if(member->type == ND_CONST) {
+				declare_constant(class_ty, member);
+				continue;
+			}
+
 			if(member->type == ND_FIELD) {
 				ty_t *ty = resolve_value_type(member->data_type, "field type");
-				if(type_get_variable(class_ty, member->token->data)) {
+				if(type_get_variable(class_ty, member->token->data) || type_get_constant(class_ty, member->token->data)) {
 					error_at(member->token, "field %s is already defined in class %s", member->token->data, class_ty->name);
 				}
 				if(class_ty->nfields >= CHIP_MAX_FIELDS) {
@@ -775,6 +945,7 @@ static void check_method(ty_t *class, node_t *node) {
 	current_class  = class;
 	current_method = method;
 	loop_depth     = 0;
+	break_depth    = 0;
 
 	varscope_reset();
 	varscope_push();

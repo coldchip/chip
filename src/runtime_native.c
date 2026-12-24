@@ -84,8 +84,9 @@ static void on_fault(int signal, siginfo_t *info, void *context) {
 	sigaction(signal, &action, NULL);
 }
 
-void chip_rt_init_native(void) {
+void chip_rt_init_native(int argc, char **argv) {
 	chip_rt_init();
+	chip_rt_set_args(argc - 1, argv + 1);
 
 	/*
 		The handler can run on the normal stack even for a stack overflow:

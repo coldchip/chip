@@ -74,12 +74,13 @@ extern slot_t       *chip_rt_stack_limit;   /* first slot past the end, the guar
 extern char         *chip_rt_guard_end;
 
 void                 chip_rt_init(void);
+void                 chip_rt_set_args(int argc, char **argv);   /* the program's arguments, for SYS_ARGC and SYS_ARG */
 
 /*
 	Native executables (runtime_native.c): chip_rt_init plus signal
 	handlers that turn faults in generated code into runtime errors.
 */
-void                 chip_rt_init_native(void);
+void                 chip_rt_init_native(int argc, char **argv);
 _Noreturn void       chip_rt_bounds_fail(int64_t index, object_t *array, uintptr_t return_address);
 _Noreturn void       chip_rt_null_fail(uintptr_t return_address);
 void                 chip_rt_ldc(const uint32_t *constant, slot_t *dest);

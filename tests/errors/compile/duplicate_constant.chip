@@ -1,0 +1,9 @@
+// expect: :7: error: A is already defined in class Main
+import Console;
+import Vector;
+
+class Main {
+	const int A = 1;
+	const int A = 2;
+	method main() : void { }
+}

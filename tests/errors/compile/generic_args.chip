@@ -1,0 +1,9 @@
+// expect: :7: error: Vector needs 1 type argument
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		Vector v;
+	}
+}

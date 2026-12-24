@@ -1,0 +1,46 @@
+import String;
+
+class File {
+	// the whole file, null if it cannot be read
+	method read(String path) : char[] {
+		int fd = syscall(70, path.getBytes(), 0) : int;
+		if(fd < 0) {
+			return null;
+		}
+
+		String contents = new String();
+		char[] chunk = new char[](65536);
+		int n = syscall(63, fd, chunk, chunk.count) : int;
+		while(n > 0) {
+			contents.append(chunk, n);
+			n = syscall(63, fd, chunk, chunk.count) : int;
+		}
+		syscall(65, fd) : void;
+
+		if(n < 0) {
+			return null;
+		}
+		return contents.getBytes();
+	}
+
+	// writes the first length bytes of data, creating or replacing the file; 1 on success
+	method write(String path, char[] data, int length) : int {
+		int fd = syscall(70, path.getBytes(), 1) : int;
+		if(fd < 0) {
+			return 0;
+		}
+		int written = syscall(64, fd, data, length) : int;
+		int closed = syscall(65, fd) : int;
+		return written == length && closed == 0;
+	}
+
+	// the absolute path with links resolved, null if the file does not exist
+	method realpath(String path) : String {
+		char[] resolved = syscall(74, path.getBytes()) : char[];
+		return resolved == null ? null : new String(resolved);
+	}
+
+	method exists(String path) : int {
+		return realpath(path) != null;
+	}
+}

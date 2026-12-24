@@ -1,0 +1,9 @@
+// expect: :7: error: Main is not generic, it takes no type arguments
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		Main<char[]> m;
+	}
+}

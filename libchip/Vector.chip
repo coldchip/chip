@@ -1,0 +1,100 @@
+import System;
+
+// a growable array of objects
+class Vector<T> {
+	T[] items;
+	int count;
+
+	method constructor() : void {
+		this.items = new T[](8);
+	}
+
+	method add(T item) : void {
+		if(this.count == this.items.count) {
+			T[] bigger = new T[](this.count * 2);
+			for(int i = 0; i < this.count; i++) {
+				bigger[i] = this.items[i];
+			}
+			this.items = bigger;
+		}
+		this.items[this.count++] = item;
+	}
+
+	method get(int i) : T {
+		if(i < 0 || i >= this.count) {
+			System.panic("Vector.get: index out of bounds");
+		}
+		return this.items[i];
+	}
+
+	method set(int i, T item) : void {
+		if(i < 0 || i >= this.count) {
+			System.panic("Vector.set: index out of bounds");
+		}
+		this.items[i] = item;
+	}
+
+	method last() : T {
+		return get(this.count - 1);
+	}
+
+	method pop() : T {
+		T item = get(this.count - 1);
+		this.items[--this.count] = null;
+		return item;
+	}
+
+	method size() : int {
+		return this.count;
+	}
+
+	method clear() : void {
+		for(int i = 0; i < this.count; i++) {
+			this.items[i] = null;
+		}
+		this.count = 0;
+	}
+}
+
+// a growable array of ints
+class IntVector {
+	int[] items;
+	int count;
+
+	method constructor() : void {
+		this.items = new int[](8);
+	}
+
+	method add(int item) : void {
+		if(this.count == this.items.count) {
+			int[] bigger = new int[](this.count * 2);
+			for(int i = 0; i < this.count; i++) {
+				bigger[i] = this.items[i];
+			}
+			this.items = bigger;
+		}
+		this.items[this.count++] = item;
+	}
+
+	method get(int i) : int {
+		if(i < 0 || i >= this.count) {
+			System.panic("IntVector.get: index out of bounds");
+		}
+		return this.items[i];
+	}
+
+	method set(int i, int item) : void {
+		if(i < 0 || i >= this.count) {
+			System.panic("IntVector.set: index out of bounds");
+		}
+		this.items[i] = item;
+	}
+
+	method size() : int {
+		return this.count;
+	}
+
+	method clear() : void {
+		this.count = 0;
+	}
+}

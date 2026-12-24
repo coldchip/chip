@@ -476,7 +476,8 @@ static void gen_expr(node_t *node) {
 		}
 		break;
 		case ND_NEW: {
-			emit_op(OP_NEW, node->ty->nfields);
+			/* List<String> objects have the layout of List */
+			emit_op(OP_NEW, type_base(node->ty)->nfields);
 			if(node->method) {
 				emit(OP_DUP);
 				gen_args(node->args);
@@ -616,6 +617,54 @@ static void gen_stmt(node_t *node) {
 				emit_jump(OP_JMP, body);
 			}
 			place_label(end);
+		}
+		break;
+		case ND_SWITCH: {
+			/*
+				    <x> dup push 1 eq jnz L1 dup push 2 eq jnz L2 pop jmp Ldefault
+				L1: pop <case 1> jmp end
+				L2: pop <case 2> jmp end
+				Ldefault: <default>
+				end:
+			*/
+			int  ncases  = (int)list_size(&node->bodylist);
+			int *labels  = xmalloc(sizeof(int) * (ncases + 1));
+			int  end     = new_label();
+			int  missing = end;
+			int  i       = 0;
+
+			gen_expr(node->condition);
+			for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c), i++) {
+				node_t *label = (node_t *)c;
+				labels[i] = new_label();
+				if(list_empty(&label->args->bodylist)) {
+					missing = labels[i];
+				}
+				for(list_node_t *v = list_begin(&label->args->bodylist); v != list_end(&label->args->bodylist); v = list_next(v)) {
+					emit(OP_DUP);
+					emit_op(OP_PUSH, ((node_t *)v)->value);
+					emit(OP_EQ);
+					emit_jump(OP_JNZ, labels[i]);
+				}
+			}
+			emit(OP_POP);
+			emit_jump(OP_JMP, missing);
+
+			/* break leaves the switch, continue still goes to the enclosing loop */
+			push_loop(end, nloops > 0 ? loops[nloops - 1].continue_label : -1);
+			i = 0;
+			for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c), i++) {
+				node_t *label = (node_t *)c;
+				place_label(labels[i]);
+				if(!list_empty(&label->args->bodylist)) {
+					emit(OP_POP);
+				}
+				gen_stmt(label->body);
+				emit_jump(OP_JMP, end);
+			}
+			nloops--;
+			place_label(end);
+			free(labels);
 		}
 		break;
 		case ND_BREAK: {

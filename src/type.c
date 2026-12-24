@@ -15,6 +15,8 @@ static ty_t *new_type(ty_kind_t kind, const char *name) {
 	type->name = xstrdup(name);
 	list_clear(&type->variables);
 	list_clear(&type->methods);
+	list_clear(&type->constants);
+	list_clear(&type->instances);
 	return type;
 }
 
@@ -79,7 +81,128 @@ bool type_is_integer(ty_t *type) {
 }
 
 bool type_is_reference(ty_t *type) {
-	return type->kind == TY_CLASS || type->kind == TY_ARRAY || type->kind == TY_NULL;
+	return type->kind == TY_CLASS || type->kind == TY_ARRAY || type->kind == TY_NULL || type->kind == TY_PARAM;
+}
+
+/*
+	generics
+*/
+
+ty_t *type_insert_param(ty_t *class, const char *name) {
+	ty_t *param = new_type(TY_PARAM, name);
+	param->owner = class;
+	param->index = class->nparams;
+
+	class->params = xrealloc(class->params, sizeof(ty_t *) * (class->nparams + 1));
+	class->params[class->nparams++] = param;
+	return param;
+}
+
+/* List<Token>; instances are made once, so equal instances are the same ty_t */
+ty_t *type_instantiate(ty_t *generic, ty_t **args) {
+	bool own_params = true;
+	for(int i = 0; i < generic->nparams; i++) {
+		own_params = own_params && args[i] == generic->params[i];
+	}
+	/* inside class List<T>, List<T> is the class itself */
+	if(own_params) {
+		return generic;
+	}
+
+	for(list_node_t *i = list_begin(&generic->instances); i != list_end(&generic->instances); i = list_next(i)) {
+		ty_t *instance = (ty_t *)i;
+		bool  same     = true;
+		for(int a = 0; a < generic->nparams && same; a++) {
+			same = instance->args[a] == args[a];
+		}
+		if(same) {
+			return instance;
+		}
+	}
+
+	size_t length = strlen(generic->name) + 3;
+	for(int a = 0; a < generic->nparams; a++) {
+		length += strlen(args[a]->name) + 1;
+	}
+	char *name = xmalloc(length);
+	char *p    = name + sprintf(name, "%s<", generic->name);
+	for(int a = 0; a < generic->nparams; a++) {
+		p += sprintf(p, a ? ",%s" : "%s", args[a]->name);
+	}
+	strcpy(p, ">");
+
+	ty_t *instance = new_type(TY_CLASS, name);
+	instance->generic = generic;
+	instance->args    = xmalloc(sizeof(ty_t *) * generic->nparams);
+	instance->token   = generic->token;
+	memcpy(instance->args, args, sizeof(ty_t *) * generic->nparams);
+	free(name);
+
+	list_insert(list_end(&generic->instances), instance);
+	return instance;
+}
+
+/* the class whose members an instance type uses */
+ty_t *type_base(ty_t *class) {
+	return class->generic ? class->generic : class;
+}
+
+/* a member's declared type as seen through 'class': for List<Token>, T becomes Token */
+ty_t *type_subst(ty_t *class, ty_t *type) {
+	if(!class->generic) {
+		return type;
+	}
+
+	switch(type->kind) {
+		case TY_PARAM:
+			return type->owner == class->generic ? class->args[type->index] : type;
+		case TY_ARRAY:
+			return type_array_of(type_subst(class, type->element));
+		case TY_CLASS: {
+			/* a generic class stands for itself instantiated with its own parameters */
+			ty_t  *generic = type_base(type);
+			ty_t **from    = type->generic ? type->args : type->params;
+			if(generic->nparams == 0) {
+				return type;
+			}
+			ty_t **args = xmalloc(sizeof(ty_t *) * generic->nparams);
+			for(int a = 0; a < generic->nparams; a++) {
+				args[a] = type_subst(class, from[a]);
+			}
+			ty_t *instance = type_instantiate(generic, args);
+			free(args);
+			return instance;
+		}
+		default:
+			return type;
+	}
+}
+
+/*
+	constants
+*/
+
+ty_constant_t *type_insert_constant(ty_t *class, const char *name, ty_t *type, int64_t value, double fvalue, token_t *token) {
+	ty_constant_t *constant = xcalloc(1, sizeof(ty_constant_t));
+	constant->name   = xstrdup(name);
+	constant->type   = type;
+	constant->value  = value;
+	constant->fvalue = fvalue;
+	constant->token  = token;
+
+	list_insert(list_end(&class->constants), constant);
+	return constant;
+}
+
+ty_constant_t *type_get_constant(ty_t *class, const char *name) {
+	class = type_base(class);
+	for(list_node_t *i = list_begin(&class->constants); i != list_end(&class->constants); i = list_next(i)) {
+		ty_constant_t *constant = (ty_constant_t *)i;
+		if(strcmp(constant->name, name) == 0) {
+			return constant;
+		}
+	}
+	return NULL;
 }
 
 /* rank for numeric promotion: char < int < float */
@@ -148,6 +271,7 @@ ty_variable_t *type_insert_variable(ty_t *class, const char *name, ty_t *type) {
 }
 
 ty_variable_t *type_get_variable(ty_t *class, const char *name) {
+	class = type_base(class);
 	for(list_node_t *i = list_begin(&class->variables); i != list_end(&class->variables); i = list_next(i)) {
 		ty_variable_t *variable = (ty_variable_t *)i;
 		if(strcmp(variable->name, name) == 0) {
@@ -214,6 +338,7 @@ ty_method_t *type_find_exact(ty_t *class, const char *name, ty_t **params, int n
 }
 
 bool type_has_method(ty_t *class, const char *name) {
+	class = type_base(class);
 	for(list_node_t *i = list_begin(&class->methods); i != list_end(&class->methods); i = list_next(i)) {
 		if(strcmp(((ty_method_t *)i)->name, name) == 0) {
 			return true;
@@ -223,9 +348,21 @@ bool type_has_method(ty_t *class, const char *name) {
 }
 
 /* a is at least as specific as b if every parameter of a converts to the one of b */
-static bool more_specific(ty_method_t *a, ty_method_t *b) {
+static bool more_specific(ty_t *class, ty_method_t *a, ty_method_t *b) {
 	for(int p = 0; p < a->nparams; p++) {
-		if(!type_assignable(a->params[p], b->params[p])) {
+		if(!type_assignable(type_subst(class, a->params[p]), type_subst(class, b->params[p]))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool applicable(ty_t *class, ty_method_t *method, const char *name, ty_t **args, int nargs) {
+	if(strcmp(method->name, name) != 0 || method->nparams != nargs) {
+		return false;
+	}
+	for(int a = 0; a < nargs; a++) {
+		if(!type_assignable(args[a], type_subst(class, method->params[a]))) {
 			return false;
 		}
 	}
@@ -235,47 +372,34 @@ static bool more_specific(ty_method_t *a, ty_method_t *b) {
 /*
 	overload resolution: among the methods whose parameters the arguments
 	convert to, pick the one that is more specific than all others.
+	'class' can be an instance type, parameter types are seen through it.
 */
 ty_method_t *type_resolve_method(ty_t *class, const char *name, ty_t **args, int nargs, bool *ambiguous) {
+	ty_t        *base = type_base(class);
 	ty_method_t *best = NULL;
 
 	*ambiguous = false;
 
-	for(list_node_t *i = list_begin(&class->methods); i != list_end(&class->methods); i = list_next(i)) {
+	for(list_node_t *i = list_begin(&base->methods); i != list_end(&base->methods); i = list_next(i)) {
 		ty_method_t *method = (ty_method_t *)i;
 
-		if(strcmp(method->name, name) != 0 || method->nparams != nargs) {
+		if(!applicable(class, method, name, args, nargs)) {
 			continue;
 		}
 
-		bool applicable = true;
-		for(int a = 0; a < nargs && applicable; a++) {
-			applicable = type_assignable(args[a], method->params[a]);
-		}
-		if(!applicable) {
-			continue;
-		}
-
-		if(!best || (more_specific(method, best) && !more_specific(best, method))) {
+		if(!best || (more_specific(class, method, best) && !more_specific(class, best, method))) {
 			best       = method;
 			*ambiguous = false;
-		} else if(!more_specific(best, method)) {
+		} else if(!more_specific(class, best, method)) {
 			*ambiguous = true;
 		}
 	}
 
 	/* the winner must beat every applicable candidate, not just the ones after it */
 	if(best && !*ambiguous) {
-		for(list_node_t *i = list_begin(&class->methods); i != list_end(&class->methods); i = list_next(i)) {
+		for(list_node_t *i = list_begin(&base->methods); i != list_end(&base->methods); i = list_next(i)) {
 			ty_method_t *method = (ty_method_t *)i;
-			if(method == best || strcmp(method->name, name) != 0 || method->nparams != nargs) {
-				continue;
-			}
-			bool applicable = true;
-			for(int a = 0; a < nargs && applicable; a++) {
-				applicable = type_assignable(args[a], method->params[a]);
-			}
-			if(applicable && !more_specific(best, method)) {
+			if(method != best && applicable(class, method, name, args, nargs) && !more_specific(class, best, method)) {
 				*ambiguous = true;
 			}
 		}

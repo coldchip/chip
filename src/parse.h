@@ -11,6 +11,7 @@ typedef enum {
 	ND_PROGRAM,
 	ND_CLASS,
 	ND_FIELD,
+	ND_CONST,
 	ND_METHOD,
 	ND_TYPE,
 	ND_PARAM,
@@ -21,6 +22,8 @@ typedef enum {
 	ND_WHILE,
 	ND_DO,
 	ND_FOR,
+	ND_SWITCH,
+	ND_CASE,
 	ND_BREAK,
 	ND_CONTINUE,
 	ND_RETURN,
@@ -75,7 +78,7 @@ typedef struct node_t {
 	struct node_t   *data_type;  /* ND_TYPE of declarations, casts, new, syscall and method returns */
 	struct node_t   *left;
 	struct node_t   *right;
-	struct node_t   *args;       /* ND_PARAM of methods, ND_ARG of calls */
+	struct node_t   *args;       /* ND_PARAM of methods and class type parameters, ND_ARG of calls and case values */
 	struct node_t   *init;       /* for loop init */
 	struct node_t   *condition;
 	struct node_t   *increment;  /* for loop increment */
@@ -83,7 +86,7 @@ typedef struct node_t {
 	struct node_t   *body;
 	struct node_t   *alternate;
 
-	list_t           bodylist;
+	list_t           bodylist;    /* statements, members, arguments; ND_TYPE: its type arguments */
 
 	int              array_depth; /* ND_TYPE: number of [] */
 	node_type_t      op;          /* ND_COMPOUND: the operator of +=, -=, ..., ++ and -- */

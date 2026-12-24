@@ -1,0 +1,12 @@
+// expect: :9: error: switch has more than one default
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		switch(1) {
+			default:
+			default:
+		}
+	}
+}

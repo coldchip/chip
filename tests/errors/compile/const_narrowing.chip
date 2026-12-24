@@ -1,0 +1,8 @@
+// expect: :6: error: constant: cannot convert float to int
+import Console;
+import Vector;
+
+class Main {
+	const int A = 1.5;
+	method main() : void { }
+}

@@ -1,0 +1,8 @@
+// expect: :6: error: constants must be int, char or float, not char[]
+import Console;
+import Vector;
+
+class Main {
+	const char[] A = "x";
+	method main() : void { }
+}

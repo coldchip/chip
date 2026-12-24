@@ -120,8 +120,21 @@ class String {
 		return 1;
 	}
 
+	// compares with the first length chars of other
+	method equals(char[] other, int length) : int {
+		if(length != this.count) {
+			return 0;
+		}
+		for(int i = 0; i < length; i++) {
+			if(this.buffer[i] != other[i]) {
+				return 0;
+			}
+		}
+		return 1;
+	}
+
 	method equals(char[] other) : int {
-		return this.equals(new String(other));
+		return equals(other, other.count);
 	}
 
 	// index of the first c, -1 if there is none

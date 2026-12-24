@@ -11,11 +11,12 @@
 static void usage(const char *program) {
 	fprintf(stderr,
 		"usage: %s compile <file.chip> [-o <program>] [-S] [-O0]\n"
-		"       %s run <program | file.chip>\n"
+		"       %s run <program | file.chip> [arguments...]\n"
 		"       %s disasm <program>\n"
 		"\n"
 		"  compile   compile a Chip source file to bytecode (default output a.out)\n"
-		"  run       run a compiled program, or compile and run a .chip file\n"
+		"  run       run a compiled program, or compile and run a .chip file;\n"
+		"            the arguments after it are the program's\n"
 		"  disasm    print the bytecode of a compiled program\n"
 		"\n"
 		"  -o <file> output file\n"
@@ -90,13 +91,13 @@ int main(int argc, char *argv[]) {
 		return 0;
 	}
 
-	if(strcmp(command, "run") == 0 && argc == 3) {
+	if(strcmp(command, "run") == 0) {
 		if(ends_with(argv[2], ".chip")) {
 			chip_program_t program;
 			compile(argv[2], true, &program);
-			return interpreter_run(&program);
+			return interpreter_run(&program, argc - 3, argv + 3);
 		}
-		return interpreter(argv[2]);
+		return interpreter(argv[2], argc - 3, argv + 3);
 	}
 
 	if(strcmp(command, "disasm") == 0 && argc == 3) {
