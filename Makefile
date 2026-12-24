@@ -18,6 +18,7 @@ RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_window.c src/runtime
 HEADERS      = $(wildcard src/*.h)
 CHIP_SOURCES = $(wildcard compiler/*.chip) $(wildcard libchip/*.chip)
 GAME_SOURCES = $(wildcard games/minicraft/*.chip) $(wildcard libchip/*.chip)
+FPS_SOURCES  = $(wildcard games/fps/*.chip) $(wildcard libchip/*.chip)
 
 all: chip chip-native libchiprt.a chipc
 
@@ -63,10 +64,20 @@ games/minicraft/minicraft: games/minicraft/minicraft.bin chip-native libchiprt.a
 
 minicraft: games/minicraft/minicraft
 
+# Outpost 9, a first person shooter: make fps, then run games/fps/fps
+games/fps/fps.bin: chip $(FPS_SOURCES)
+	./chip compile games/fps/Main.chip -o $@
+
+games/fps/fps: games/fps/fps.bin chip-native libchiprt.a
+	./chip-native games/fps/fps.bin -o $@
+
+fps: games/fps/fps
+
 test: all
 	@sh tests/run.sh
 
 clean:
-	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native games/minicraft/minicraft games/minicraft/minicraft.bin
+	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native games/minicraft/minicraft games/minicraft/minicraft.bin \
+	      games/fps/fps games/fps/fps.bin
 
-.PHONY: all bootstrap minicraft test clean
+.PHONY: all bootstrap minicraft fps test clean

@@ -1,0 +1,195 @@
+import Math;
+
+/*
+	The 256 colors everything is drawn with: 16 ramps of 16 levels, color
+	ramp * 16 + level, level 0 the darkest. Images hold these indexes, and
+	a colormap turns a light level and an index into 0xRRGGBB, so shading
+	a pixel is one table lookup: colormap[shade << 8 | index]. Index 0 is
+	black, and clear in sprites.
+*/
+class Palette {
+	const int GRAY = 0;
+	const int BROWN = 1;
+	const int RED = 2;
+	const int ORANGE = 3;
+	const int GOLD = 4;
+	const int GREEN = 5;
+	const int OLIVE = 6;
+	const int BLUE = 7;
+	const int PURPLE = 8;
+	const int SKIN = 9;
+	const int TAN = 10;
+	const int STEEL = 11;
+	// the last four ramps glow: distance and darkness do not dim them
+	const int LIGHT = 12;
+	const int FIRE = 13;
+	const int PLASMA = 14;
+	const int SLIME = 15;
+
+	// shades: 0 is full light, 31 nearly black, 32 to 63 black, so two darkenings can add up
+	const int SHADES = 64;
+
+	// tints of the whole view: pain from light to strong red, pickups gold, the suit green
+	const int NORMAL = 0;
+	const int PAIN = 1;
+	const int PAIN_LEVELS = 4;
+	const int BONUS = 5;
+	const int BONUS_LEVELS = 2;
+	const int SUIT = 7;
+	const int TINTS = 8;
+
+	static int[] rgb;
+	// colormaps[tint][shade << 8 | index]
+	static int[][] colormaps;
+
+	method init() : void {
+		// each ramp goes from its darkest color through a middle one to its brightest
+		int[] stops = new int[](48);
+		Palette.stops(stops, GRAY, 0x060606, 0x6e7074, 0xf0f0f0);
+		Palette.stops(stops, BROWN, 0x120904, 0x7a5030, 0xe0b080);
+		Palette.stops(stops, RED, 0x160000, 0xa01410, 0xff8a6c);
+		Palette.stops(stops, ORANGE, 0x180800, 0xb05010, 0xffbc70);
+		Palette.stops(stops, GOLD, 0x161000, 0xa88018, 0xfff4a0);
+		Palette.stops(stops, GREEN, 0x001000, 0x2c8020, 0xa8ff88);
+		Palette.stops(stops, OLIVE, 0x0a0c04, 0x5c6438, 0xc4cc8c);
+		Palette.stops(stops, BLUE, 0x000018, 0x2840b0, 0xa0b8ff);
+		Palette.stops(stops, PURPLE, 0x0c0012, 0x7a2c98, 0xe8a8ff);
+		Palette.stops(stops, SKIN, 0x1c0c06, 0xb47050, 0xffdcb8);
+		Palette.stops(stops, TAN, 0x16100a, 0x8a7654, 0xf8e8c0);
+		Palette.stops(stops, STEEL, 0x06080c, 0x5c6878, 0xd0dcec);
+		Palette.stops(stops, LIGHT, 0x302c1c, 0xc8bc8c, 0xfffff0);
+		Palette.stops(stops, FIRE, 0x400400, 0xf04008, 0xffffa0);
+		Palette.stops(stops, PLASMA, 0x000c40, 0x2088ff, 0xe8ffff);
+		Palette.stops(stops, SLIME, 0x061c00, 0x40b818, 0xe0ff90);
+
+		int[] rgb = new int[](256);
+		for(int ramp = 0; ramp < 16; ramp++) {
+			for(int level = 0; level < 16; level++) {
+				float t = level / 15.0;
+				int from = stops[ramp * 3];
+				int to = stops[ramp * 3 + 1];
+				if(t >= 0.5) {
+					from = to;
+					to = stops[ramp * 3 + 2];
+					t = (t - 0.5) * 2.0;
+				} else {
+					t = t * 2.0;
+				}
+				int color = 0;
+				for(int shift = 0; shift <= 16; shift += 8) {
+					int a = (from >> shift) & 255;
+					int b = (to >> shift) & 255;
+					color |= <int>(a + (b - a) * t + 0.5) << shift;
+				}
+				rgb[ramp * 16 + level] = color;
+			}
+		}
+		rgb[0] = 0;
+		Palette.rgb = rgb;
+
+		Palette.colormaps = new int[][](TINTS);
+		for(int tint = 0; tint < TINTS; tint++) {
+			Palette.colormaps[tint] = Palette.makeColormap(tint);
+		}
+	}
+
+	method stops(int[] stops, int ramp, int dark, int middle, int bright) : void {
+		stops[ramp * 3] = dark;
+		stops[ramp * 3 + 1] = middle;
+		stops[ramp * 3 + 2] = bright;
+	}
+
+	method makeColormap(int tint) : int[] {
+		int[] map = new int[](SHADES * 256);
+		int target = 0;
+		float amount = 0.0;
+		if(tint >= PAIN && tint < PAIN + PAIN_LEVELS) {
+			target = 0xff0000;
+			amount = 0.14 * (tint - PAIN + 1);
+		} else if(tint >= BONUS && tint < BONUS + BONUS_LEVELS) {
+			target = 0xffd250;
+			amount = 0.1 * (tint - BONUS + 1);
+		} else if(tint == SUIT) {
+			target = 0x00ff00;
+			amount = 0.18;
+		}
+		for(int shade = 0; shade < SHADES; shade++) {
+			float light = shade >= 32 ? 0.0 : Math.pow(1.0 - shade / 32.0, 1.4);
+			for(int index = 0; index < 256; index++) {
+				int color = Palette.rgb[index];
+				float f = index >= LIGHT * 16 ? 1.0 : light;
+				int result = 0;
+				for(int shift = 0; shift <= 16; shift += 8) {
+					float c = ((color >> shift) & 255) * f;
+					float t = (target >> shift) & 255;
+					result |= <int>(c + (t - c) * amount) << shift;
+				}
+				map[shade << 8 | index] = result;
+			}
+		}
+		return map;
+	}
+
+	// a ramp's color at a brightness from 0.0 to 1.0, never 0
+	method color(int ramp, float brightness) : int {
+		int level = <int>(brightness * 15.0 + 0.5);
+		if(level < 1) {
+			level = 1;
+		}
+		if(level > 15) {
+			level = 15;
+		}
+		return ramp * 16 + level;
+	}
+}
+
+/*
+	Tileable value noise for the generated art; the same arguments always
+	give the same picture.
+*/
+class Noise {
+	// a lattice point hashed to 0.0 .. 1.0
+	method value(int x, int y, int seed) : float {
+		int h = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
+		h = (h ^ (h >> 13)) * 1274126177;
+		h = h ^ (h >> 16);
+		return (h & 0xffff) / 65535.0;
+	}
+
+	// smooth noise with a lattice point every cell pixels, repeating every period pixels
+	method smooth(float x, float y, int cell, int period, int seed) : float {
+		int n = period / cell;
+		float fx = x / cell;
+		float fy = y / cell;
+		int ix = <int>Math.floor(fx);
+		int iy = <int>Math.floor(fy);
+		float tx = fx - ix;
+		float ty = fy - iy;
+		tx = tx * tx * (3.0 - 2.0 * tx);
+		ty = ty * ty * (3.0 - 2.0 * ty);
+		int x0 = ((ix % n) + n) % n;
+		int y0 = ((iy % n) + n) % n;
+		int x1 = (x0 + 1) % n;
+		int y1 = (y0 + 1) % n;
+		float a = Noise.value(x0, y0, seed);
+		float b = Noise.value(x1, y0, seed);
+		float c = Noise.value(x0, y1, seed);
+		float d = Noise.value(x1, y1, seed);
+		float top = a + (b - a) * tx;
+		float bottom = c + (d - c) * tx;
+		return top + (bottom - top) * ty;
+	}
+
+	// octaves of smooth noise from cells of size first down to 2, 0.0 .. 1.0
+	method fractal(float x, float y, int first, int period, int seed) : float {
+		float sum = 0.0;
+		float weight = 0.0;
+		float amplitude = 1.0;
+		for(int cell = first; cell >= 2; cell /= 2) {
+			sum += Noise.smooth(x, y, cell, period, seed + cell) * amplitude;
+			weight += amplitude;
+			amplitude *= 0.55;
+		}
+		return sum / weight;
+	}
+}

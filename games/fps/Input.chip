@@ -1,0 +1,105 @@
+import Window;
+
+/*
+	The keys and mouse buttons held down, and what they mean for the next
+	tick: moving, turning, firing, using and picking weapons. Mouse motion
+	adds up between ticks.
+*/
+class Input {
+	const int CODES = 600;
+	// radians per pixel of mouse motion
+	const float MOUSE_TURN = 0.0032;
+
+	int[] down;
+	int[] pressed;
+	int mouseX;
+	int mouseY;
+	int mouseLook;
+
+	// for the next tick
+	float forward;
+	float strafe;
+	float turn;
+	float look;
+	int walk;
+	int fire;
+	int use;
+	int select;
+	int next;
+
+	method constructor() : void {
+		this.down = new int[](CODES);
+		this.pressed = new int[](CODES);
+		this.mouseLook = true;
+	}
+
+	method key(int code, int isDown) : void {
+		if(code <= 0 || code >= CODES) {
+			return;
+		}
+		if(isDown && !this.down[code]) {
+			this.pressed[code] = true;
+		}
+		this.down[code] = isDown;
+	}
+
+	method releaseAll() : void {
+		for(int i = 0; i < CODES; i++) {
+			this.down[i] = false;
+			this.pressed[i] = false;
+		}
+	}
+
+	method held(int code) : int {
+		return this.down[code] || this.pressed[code];
+	}
+
+	// works out the next tick's actions, then forgets the presses and the mouse motion
+	method prepare() : void {
+		int strafing = this.down[Key.ALT];
+		this.forward = 0.0;
+		this.strafe = 0.0;
+		this.turn = 0.0;
+		if(this.held('w') || this.held(Key.UP)) {
+			this.forward += 1.0;
+		}
+		if(this.held('s') || this.held(Key.DOWN)) {
+			this.forward -= 1.0;
+		}
+		if(this.held('a') || (strafing && this.held(Key.LEFT))) {
+			this.strafe -= 1.0;
+		}
+		if(this.held('d') || (strafing && this.held(Key.RIGHT))) {
+			this.strafe += 1.0;
+		}
+		if(!strafing && this.held(Key.LEFT)) {
+			this.turn -= 0.055;
+		}
+		if(!strafing && this.held(Key.RIGHT)) {
+			this.turn += 0.055;
+		}
+		this.turn += this.mouseX * MOUSE_TURN;
+		this.look = this.mouseLook ? -this.mouseY * 0.25 : 0.0;
+		this.mouseX = 0;
+		this.mouseY = 0;
+		this.walk = this.down[Key.SHIFT];
+		this.fire = this.held(Key.CONTROL) || this.held(Key.MOUSE_LEFT);
+		this.use = this.pressed['e'] || this.pressed[Key.SPACE] || this.pressed[Key.MOUSE_RIGHT];
+		this.select = -1;
+		for(int w = 0; w < 6; w++) {
+			if(this.pressed['1' + w]) {
+				this.select = w;
+			}
+		}
+		this.next = 0;
+		if(this.pressed[Key.WHEEL_UP] || this.pressed['q']) {
+			this.next = -1;
+		}
+		if(this.pressed[Key.WHEEL_DOWN] || this.pressed['r']) {
+			this.next = 1;
+		}
+		for(int i = 0; i < CODES; i++) {
+			this.pressed[i] = false;
+		}
+	}
+}

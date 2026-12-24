@@ -1,0 +1,325 @@
+import Math;
+import Palette;
+import Image;
+
+/*
+	The player's six weapons: what they shoot, how often, with which ammo,
+	and their pictures in the player's hands, drawn when the game starts.
+	frames[w] are the pictures of weapon w, idle first; flashes[w] the
+	muzzle flash drawn over them at full light.
+*/
+class Weapons {
+	const int KNIFE = 0;
+	const int PISTOL = 1;
+	const int SHOTGUN = 2;
+	const int CHAINGUN = 3;
+	const int LAUNCHER = 4;
+	const int PLASMA = 5;
+	const int COUNT = 6;
+
+	const int NO_AMMO = -1;
+	const int BULLETS = 0;
+	const int SHELLS = 1;
+	const int ROCKETS = 2;
+	const int CELLS = 3;
+
+	static Image[][] frames;
+	static Image[] flashes;
+
+	method ammo(int weapon) : int {
+		switch(weapon) {
+			case PISTOL, CHAINGUN:
+				return BULLETS;
+			case SHOTGUN:
+				return SHELLS;
+			case LAUNCHER:
+				return ROCKETS;
+			case PLASMA:
+				return CELLS;
+		}
+		return NO_AMMO;
+	}
+
+	// ticks from one shot to the next
+	method delay(int weapon) : int {
+		switch(weapon) {
+			case KNIFE:
+				return 22;
+			case PISTOL:
+				return 14;
+			case SHOTGUN:
+				return 42;
+			case CHAINGUN:
+				return 6;
+			case LAUNCHER:
+				return 30;
+		}
+		return 5;
+	}
+
+	method name(int weapon) : char[] {
+		switch(weapon) {
+			case KNIFE:
+				return "KNIFE";
+			case PISTOL:
+				return "PISTOL";
+			case SHOTGUN:
+				return "SHOTGUN";
+			case CHAINGUN:
+				return "CHAINGUN";
+			case LAUNCHER:
+				return "ROCKET LAUNCHER";
+		}
+		return "PLASMA RIFLE";
+	}
+
+	method init() : void {
+		Weapons.frames = new Image[][](COUNT);
+		Weapons.flashes = new Image[](COUNT);
+		Weapons.frames[KNIFE] = Weapons.knife();
+		Weapons.frames[PISTOL] = Weapons.pistol();
+		Weapons.frames[SHOTGUN] = Weapons.shotgun();
+		Weapons.frames[CHAINGUN] = Weapons.chaingun();
+		Weapons.frames[LAUNCHER] = Weapons.launcher();
+		Weapons.frames[PLASMA] = Weapons.plasma();
+		for(int w = 0; w < COUNT; w++) {
+			Weapons.flashes[w] = Weapons.flash(w);
+		}
+	}
+
+	/*
+		The pictures are 160 x 110, the weapon pointing ahead from the
+		bottom middle. A shape far down the barrel is narrower, so the
+		weapons are drawn from tapering pieces.
+	*/
+
+	// a shape from y0 to y1, w0 wide at the top and w1 at the bottom, shaded round like a tube or flat
+	method taper(Image image, float cx, float y0, float y1, float w0, float w1, int ramp, float bright, int round) : void {
+		for(int y = <int>y0; y < <int>y1; y++) {
+			float t = (y + 0.5 - y0) / (y1 - y0);
+			float half = (w0 + (w1 - w0) * t) / 2.0;
+			for(int x = <int>(cx - half); x <= <int>(cx + half); x++) {
+				float u = (x + 0.5 - cx) / half;
+				if(u < -1.0 || u > 1.0) {
+					continue;
+				}
+				float lit = round ? Math.sqrt(1.0 - u * u) * 0.85 + 0.15 - 0.3 * u : 0.8 - 0.25 * u;
+				image.set(x, y, Palette.color(ramp, bright * lit));
+			}
+		}
+	}
+
+	// fingers wrapping around something from the left or right, at x, y
+	method fingers(Image image, float x, float y, float size, int count, int fromLeft) : void {
+		for(int f = 0; f < count; f++) {
+			float fy = y + f * size * 0.95;
+			image.ball(x, fy, size * 0.95, size * 0.5, Palette.SKIN, 0.62 - f * 0.03);
+			image.set(<int>(x + (fromLeft ? size * 0.6 : -size * 0.6)), <int>(fy + size * 0.35), Palette.color(Palette.SKIN, 0.25));
+		}
+	}
+
+	// a forearm from the bottom edge up to x, y, in a sleeve
+	method arm(Image image, float x, float y, float width, float lean) : void {
+		for(int row = <int>y; row < 110; row++) {
+			float t = (row - y) / (110.0 - y);
+			float cx = x + lean * t;
+			int skin = row < y + 10.0;
+			for(int col = <int>(cx - width / 2.0 - t * 4.0); col <= <int>(cx + width / 2.0 + t * 4.0); col++) {
+				float u = (col - cx) / (width / 2.0 + t * 4.0);
+				float lit = 0.75 - 0.3 * u;
+				image.set(col, row, skin ? Palette.color(Palette.SKIN, 0.55 * lit) : Palette.color(Palette.GREEN, 0.35 * lit));
+			}
+		}
+	}
+
+	method knife() : Image[] {
+		Image[] frames = new Image[](3);
+		for(int f = 0; f < 3; f++) {
+			Image image = new Image(160, 110);
+			float lift = f == 0 ? 0.0 : f == 1 ? 30.0 : 16.0;
+			float x = f == 0 ? 116.0 : f == 1 ? 90.0 : 104.0;
+			float y = 70.0 - lift;
+			// the blade, its edge lit
+			image.triangle(x - 7.0, y, x + 6.0, y, x - 14.0 - lift * 0.5, y - 44.0 - lift * 0.4, Palette.color(Palette.STEEL, 0.8));
+			image.triangle(x - 7.0, y, x - 1.0, y, x - 14.0 - lift * 0.5, y - 44.0 - lift * 0.4, Palette.color(Palette.STEEL, 0.5));
+			image.line(x + 5.0, y, x - 13.0 - lift * 0.5, y - 43.0 - lift * 0.4, Palette.color(Palette.GRAY, 0.95));
+			image.box(<int>x - 11, <int>y - 2, 22, 5, Palette.GRAY, 0.4);
+			image.box(<int>x - 5, <int>y + 3, 10, 14, Palette.BROWN, 0.3);
+			Weapons.fingers(image, x - 1.0, y + 6.0, 7.0, 3, false);
+			image.ball(x - 8.0, y + 6.0, 4.0, 6.0, Palette.SKIN, 0.6);
+			Weapons.arm(image, x + 2.0, y + 20.0, 16.0, 12.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	method pistol() : Image[] {
+		Image[] frames = new Image[](2);
+		for(int f = 0; f < 2; f++) {
+			Image image = new Image(160, 110);
+			float y = 30.0 - f * 9.0;
+			// the slide, narrower toward the muzzle
+			Weapons.taper(image, 80.0, y, y + 30.0, 14.0, 24.0, Palette.STEEL, 0.6, false);
+			image.ellipse(80.0, y + 3.0, 3.2, 2.0, Palette.color(Palette.GRAY, 0.03));
+			image.rect(78, <int>y - 3, 4, 3, Palette.color(Palette.STEEL, 0.75));
+			// the back of the slide with its serrations and the rear sight
+			image.box(67, <int>y + 30, 26, 12, Palette.STEEL, 0.45);
+			for(int s = 0; s < 6; s++) {
+				image.rect(70 + s * 4, <int>y + 32, 1, 8, Palette.color(Palette.STEEL, 0.2));
+			}
+			image.box(68, <int>y + 26, 8, 5, Palette.STEEL, 0.55);
+			image.box(84, <int>y + 26, 8, 5, Palette.STEEL, 0.55);
+			image.rect(77, <int>y + 37, 6, 5, Palette.color(Palette.GRAY, 0.15));
+			// the grip and the hand around it
+			image.box(70, <int>y + 42, 20, 30, Palette.GRAY, 0.22);
+			Weapons.fingers(image, 86.0, y + 47.0, 7.5, 3, false);
+			image.ball(70.0, y + 44.0, 5.0, 8.0, Palette.SKIN, 0.62);
+			Weapons.arm(image, 80.0, y + 70.0, 22.0, 6.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	method shotgun() : Image[] {
+		Image[] frames = new Image[](3);
+		for(int f = 0; f < 3; f++) {
+			Image image = new Image(160, 110);
+			float y = f == 1 ? 6.0 : f == 2 ? 20.0 : 12.0;
+			float pump = f == 2 ? 12.0 : 0.0;
+			// magazine tube and barrel, going far ahead
+			Weapons.taper(image, 80.0, y + 8.0, y + 64.0, 8.0, 16.0, Palette.STEEL, 0.45, true);
+			Weapons.taper(image, 80.0, y, y + 56.0, 9.0, 18.0, Palette.STEEL, 0.65, true);
+			image.ellipse(80.0, y + 2.0, 3.0, 1.8, Palette.color(Palette.GRAY, 0.03));
+			image.rect(79, <int>y - 3, 3, 3, Palette.color(Palette.GOLD, 0.8));
+			// the wooden pump
+			Weapons.taper(image, 80.0, y + 30.0 + pump, y + 50.0 + pump, 22.0, 26.0, Palette.BROWN, 0.6, true);
+			for(int r = 0; r < 5; r++) {
+				image.rect(68, <int>(y + 33.0 + pump) + r * 4, 25, 1, Palette.color(Palette.BROWN, 0.25));
+			}
+			// the receiver and the hand on the pump
+			image.box(62, <int>y + 62, 36, 18, Palette.STEEL, 0.35);
+			image.rect(84, <int>y + 66, 10, 5, Palette.color(Palette.GRAY, 0.08));
+			Weapons.fingers(image, 64.0, y + 37.0 + pump, 7.0, 3, true);
+			Weapons.arm(image, 60.0, y + 56.0 + pump, 16.0, -14.0);
+			Weapons.fingers(image, 96.0, y + 80.0, 7.0, 2, false);
+			Weapons.arm(image, 100.0, y + 90.0, 18.0, 10.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	method chaingun() : Image[] {
+		Image[] frames = new Image[](3);
+		for(int f = 0; f < 3; f++) {
+			Image image = new Image(160, 110);
+			float y = f == 0 ? 14.0 : 10.0;
+			// six barrels turning, from the body to the muzzle ring
+			for(int pass = 0; pass < 2; pass++) {
+				for(int b = 0; b < 6; b++) {
+					float angle = b * 1.0472 + f * 0.5;
+					float depth = Math.sin(angle);
+					if((pass == 0) != (depth < 0.0)) {
+						continue;
+					}
+					float x0 = 80.0 + Math.cos(angle) * 18.0;
+					float y0 = y + 58.0 + depth * 6.0;
+					float x1 = 80.0 + Math.cos(angle) * 9.0;
+					float y1 = y + 6.0 + depth * 3.0;
+					float bright = 0.5 + depth * 0.2;
+					image.thickLine(x0, y0, x1, y1, 3.0, Palette.color(Palette.STEEL, bright));
+					image.thickLine(x0 - 1.0, y0, x1 - 1.0, y1, 1.0, Palette.color(Palette.STEEL, bright + 0.25));
+					image.ellipse(x1, y1, 2.0, 1.5, Palette.color(Palette.GRAY, 0.04));
+				}
+			}
+			image.ball(80.0, y + 20.0, 14.0, 4.0, Palette.STEEL, 0.5);
+			// the body with two handles and the hands on them
+			image.box(54, <int>y + 58, 52, 26, Palette.STEEL, 0.38);
+			image.box(60, <int>y + 62, 40, 4, Palette.GRAY, 0.2);
+			image.box(44, <int>y + 66, 10, 20, Palette.GRAY, 0.25);
+			image.box(106, <int>y + 66, 10, 20, Palette.GRAY, 0.25);
+			Weapons.fingers(image, 48.0, y + 68.0, 6.5, 3, true);
+			Weapons.fingers(image, 112.0, y + 68.0, 6.5, 3, false);
+			Weapons.arm(image, 46.0, y + 86.0, 16.0, -10.0);
+			Weapons.arm(image, 114.0, y + 86.0, 16.0, 10.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	method launcher() : Image[] {
+		Image[] frames = new Image[](2);
+		for(int f = 0; f < 2; f++) {
+			Image image = new Image(160, 110);
+			float y = 22.0 + f * 7.0;
+			Weapons.taper(image, 80.0, y, y + 88.0, 34.0, 52.0, Palette.OLIVE, 0.6, true);
+			for(int band = 0; band < 3; band++) {
+				float by = y + 14.0 + band * 26.0;
+				float w = 34.0 + 18.0 * (by - y) / 88.0;
+				Weapons.taper(image, 80.0, by, by + 4.0, w + 2.0, w + 3.0, Palette.OLIVE, 0.35, true);
+			}
+			image.ellipse(80.0, y + 4.0, 15.0, 5.0, Palette.color(Palette.GRAY, 0.04));
+			if(f == 0) {
+				image.ball(80.0, y + 5.0, 7.0, 4.0, Palette.RED, 0.7);
+				image.ball(80.0, y + 4.0, 3.0, 2.0, Palette.RED, 1.0);
+			}
+			// the sight on the left, the grip and hand on the right
+			image.box(52, <int>y + 20, 8, 16, Palette.STEEL, 0.45);
+			image.box(50, <int>y + 16, 12, 5, Palette.STEEL, 0.6);
+			image.box(102, <int>y + 52, 10, 22, Palette.GRAY, 0.25);
+			Weapons.fingers(image, 106.0, y + 54.0, 7.0, 3, false);
+			Weapons.arm(image, 110.0, y + 76.0, 16.0, 12.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	method plasma() : Image[] {
+		Image[] frames = new Image[](2);
+		for(int f = 0; f < 2; f++) {
+			Image image = new Image(160, 110);
+			float y = 20.0 - f * 4.0;
+			float glow = f == 1 ? 1.0 : 0.65;
+			Weapons.taper(image, 80.0, y + 8.0, y + 80.0, 20.0, 40.0, Palette.STEEL, 0.5, false);
+			Weapons.taper(image, 80.0, y, y + 14.0, 12.0, 16.0, Palette.STEEL, 0.7, true);
+			image.ellipse(80.0, y + 2.0, 4.0, 2.0, Palette.color(Palette.PLASMA, glow));
+			for(int c = 0; c < 6; c++) {
+				float cy = y + 18.0 + c * 9.0;
+				float w = 22.0 + 20.0 * (cy - y) / 80.0;
+				Weapons.taper(image, 80.0, cy, cy + 3.0, w, w, Palette.PLASMA, glow * (0.6 + c * 0.05), true);
+			}
+			image.box(50, <int>y + 52, 10, 26, Palette.BLUE, 0.4);
+			image.box(100, <int>y + 52, 10, 26, Palette.BLUE, 0.4);
+			Weapons.fingers(image, 54.0, y + 60.0, 6.5, 3, true);
+			Weapons.fingers(image, 106.0, y + 60.0, 6.5, 3, false);
+			Weapons.arm(image, 52.0, y + 80.0, 16.0, -10.0);
+			Weapons.arm(image, 108.0, y + 80.0, 16.0, 10.0);
+			image.outline();
+			frames[f] = image;
+		}
+		return frames;
+	}
+
+	// the flash at the muzzle, over the firing frame
+	method flash(int weapon) : Image {
+		Image image = new Image(160, 110);
+		if(weapon == KNIFE) {
+			return image;
+		}
+		float x = 80.0;
+		float y = weapon == PISTOL ? 20.0 : weapon == SHOTGUN ? 6.0 : weapon == CHAINGUN ? 14.0 : weapon == LAUNCHER ? 28.0 : 16.0;
+		float size = weapon == PISTOL ? 10.0 : weapon == SHOTGUN ? 16.0 : weapon == LAUNCHER ? 20.0 : 13.0;
+		int ramp = weapon == PLASMA ? Palette.PLASMA : Palette.FIRE;
+		for(int r = 0; r < 10; r++) {
+			float a = r * 0.6283 + 0.3;
+			image.thickLine(x, y, x + Math.cos(a) * size * 1.6, y + Math.sin(a) * size * 1.1, size * 0.18, Palette.color(ramp, 0.7));
+		}
+		image.ball(x, y, size, size * 0.8, ramp, 1.0);
+		image.ellipse(x, y, size * 0.45, size * 0.35, Palette.color(Palette.LIGHT, 1.0));
+		return image;
+	}
+}

@@ -1,0 +1,461 @@
+import Math;
+import String;
+import Random;
+import Level;
+import Textures;
+import Things;
+import Monsters;
+import World;
+import Weapons;
+import Input;
+
+/*
+	The player: moving with some momentum and sliding along walls, health
+	and armor, ammo, keys, and the weapon in hand with its timing.
+*/
+class Player extends Thing {
+	const float RADIUS = 0.25;
+	const float WALK = 0.055;
+	const float RUN = 0.095;
+
+	float angle;
+	float pitch;
+	float vx;
+	float vy;
+	float bobPhase;
+	float bob;
+	float eye;
+
+	int armor;
+	int armorClass;
+	int[] ammo;
+	int[] maxAmmo;
+	int[] weapons;
+	int weapon;
+	int pending;
+	int cooldown;
+	int frame;
+	int flash;
+	int switching;
+	int shots;
+	int[] keys;
+
+	int pain;
+	int bonus;
+	int suit;
+	int dead;
+	int deathTime;
+	int god;
+
+	method constructor() : void {
+		this.radius = RADIUS;
+		this.solid = true;
+		this.shootable = true;
+		this.ammo = new int[](4);
+		this.maxAmmo = new int[](4);
+		this.maxAmmo[Weapons.BULLETS] = 200;
+		this.maxAmmo[Weapons.SHELLS] = 50;
+		this.maxAmmo[Weapons.ROCKETS] = 50;
+		this.maxAmmo[Weapons.CELLS] = 300;
+		this.weapons = new int[](Weapons.COUNT);
+		this.keys = new int[](4);
+		this.reset();
+	}
+
+	// as at the start of a new game
+	method reset() : void {
+		this.health = 100;
+		this.armor = 0;
+		this.armorClass = 0;
+		for(int i = 0; i < 4; i++) {
+			this.ammo[i] = 0;
+		}
+		this.ammo[Weapons.BULLETS] = 50;
+		for(int w = 0; w < Weapons.COUNT; w++) {
+			this.weapons[w] = w <= Weapons.PISTOL;
+		}
+		this.weapon = Weapons.PISTOL;
+		this.revive();
+	}
+
+	// ready for a new level, keeping health, armor, weapons and ammo
+	method revive() : void {
+		this.removed = false;
+		this.dead = false;
+		this.deathTime = 0;
+		this.pending = -1;
+		this.cooldown = 0;
+		this.switching = 0;
+		this.flash = 0;
+		this.frame = 0;
+		this.pain = 0;
+		this.bonus = 0;
+		this.suit = 0;
+		this.vx = 0.0;
+		this.vy = 0.0;
+		this.pitch = 0.0;
+		this.eye = 0.5;
+		for(int k = 0; k < 4; k++) {
+			this.keys[k] = false;
+		}
+		if(this.health <= 0) {
+			this.health = 100;
+		}
+	}
+
+	method place(Level level) : void {
+		this.x = level.startX;
+		this.y = level.startY;
+		this.angle = level.startAngle;
+	}
+
+	method update(World world, Input input) : void {
+		if(this.pain > 0) {
+			this.pain--;
+		}
+		if(this.bonus > 0) {
+			this.bonus--;
+		}
+		if(this.flash > 0) {
+			this.flash--;
+		}
+		if(this.dead) {
+			this.deathTime++;
+			if(this.eye > 0.12) {
+				this.eye -= 0.012;
+			}
+			this.pitch *= 0.9;
+			return;
+		}
+		Level level = world.level;
+
+		// turning and looking
+		this.angle += input.turn;
+		while(this.angle > Math.PI) {
+			this.angle -= 2.0 * Math.PI;
+		}
+		while(this.angle < -Math.PI) {
+			this.angle += 2.0 * Math.PI;
+		}
+		this.pitch += input.look;
+		if(this.pitch > 50.0) {
+			this.pitch = 50.0;
+		}
+		if(this.pitch < -50.0) {
+			this.pitch = -50.0;
+		}
+
+		// moving
+		float speed = input.walk ? WALK : RUN;
+		float cos = Math.cos(this.angle);
+		float sin = Math.sin(this.angle);
+		float wantX = (cos * input.forward - sin * input.strafe) * speed;
+		float wantY = (sin * input.forward + cos * input.strafe) * speed;
+		float length = Math.sqrt(wantX * wantX + wantY * wantY);
+		if(length > speed) {
+			wantX = wantX / length * speed;
+			wantY = wantY / length * speed;
+		}
+		this.vx += (wantX - this.vx) * 0.3;
+		this.vy += (wantY - this.vy) * 0.3;
+		if(!level.blocked(this.x + this.vx, this.y, RADIUS) && !world.bumps(this, this.x + this.vx, this.y)) {
+			this.x += this.vx;
+		} else {
+			this.vx = 0.0;
+		}
+		if(!level.blocked(this.x, this.y + this.vy, RADIUS) && !world.bumps(this, this.x, this.y + this.vy)) {
+			this.y += this.vy;
+		} else {
+			this.vy = 0.0;
+		}
+		level.occupy(this.x, this.y, RADIUS);
+		float moving = Math.sqrt(this.vx * this.vx + this.vy * this.vy) / RUN;
+		this.bobPhase += moving * 0.22;
+		this.bob = Math.sin(this.bobPhase) * Math.min(moving, 1.0);
+		this.eye = 0.5 + this.bob * 0.012;
+
+		// slime and lava hurt every half second
+		int cell = level.cell(this.x, this.y);
+		if(level.damaging[cell] && world.tick % 30 == 0 && this.suit == 0) {
+			this.hurt(level.floor[cell] >= Textures.LAVA ? 10 : 5, null);
+		}
+
+		if(input.use) {
+			world.use();
+		}
+		if(input.select >= 0) {
+			this.choose(input.select);
+		}
+		if(input.next != 0) {
+			this.cycle(input.next);
+		}
+		this.updateWeapon(world, input.fire);
+	}
+
+	method hasAmmo(int weapon) : int {
+		int type = Weapons.ammo(weapon);
+		return type == Weapons.NO_AMMO || this.ammo[type] > 0;
+	}
+
+	method choose(int weapon) : void {
+		if(weapon >= 0 && weapon < Weapons.COUNT && this.weapons[weapon] && weapon != this.weapon) {
+			this.pending = weapon;
+		}
+	}
+
+	// the next or previous weapon the player has, with ammo
+	method cycle(int direction) : void {
+		int w = this.pending >= 0 ? this.pending : this.weapon;
+		for(int i = 0; i < Weapons.COUNT; i++) {
+			w = (w + direction + Weapons.COUNT) % Weapons.COUNT;
+			if(this.weapons[w] && this.hasAmmo(w)) {
+				this.choose(w);
+				return;
+			}
+		}
+	}
+
+	// the best weapon that has ammo, when the current one runs out
+	method best() : void {
+		int[] order = new int[](6);
+		order[0] = Weapons.PLASMA;
+		order[1] = Weapons.CHAINGUN;
+		order[2] = Weapons.SHOTGUN;
+		order[3] = Weapons.PISTOL;
+		order[4] = Weapons.LAUNCHER;
+		order[5] = Weapons.KNIFE;
+		for(int i = 0; i < 6; i++) {
+			if(this.weapons[order[i]] && this.hasAmmo(order[i])) {
+				this.choose(order[i]);
+				return;
+			}
+		}
+	}
+
+	method updateWeapon(World world, int fire) : void {
+		if(this.switching > 0) {
+			this.switching++;
+			if(this.switching == 10) {
+				this.weapon = this.pending;
+				this.pending = -1;
+				this.cooldown = 0;
+			}
+			if(this.switching >= 20) {
+				this.switching = 0;
+			}
+			this.frame = 0;
+			return;
+		}
+		if(this.pending >= 0) {
+			this.switching = 1;
+			return;
+		}
+		if(this.cooldown > 0) {
+			this.cooldown--;
+		}
+		if(fire && this.cooldown == 0) {
+			if(this.hasAmmo(this.weapon)) {
+				this.shoot(world);
+				this.cooldown = Weapons.delay(this.weapon);
+				if(this.weapon == Weapons.PLASMA && !this.hasAmmo(this.weapon)) {
+					this.cooldown = 30;
+				}
+			} else {
+				this.best();
+			}
+		}
+		if(!fire) {
+			this.shots = 0;
+		}
+		int t = this.cooldown;
+		switch(this.weapon) {
+			case Weapons.KNIFE:
+				this.frame = t > 14 ? 1 : t > 6 ? 2 : 0;
+			case Weapons.PISTOL:
+				this.frame = t > 9 ? 1 : 0;
+			case Weapons.SHOTGUN:
+				this.frame = t > 36 ? 1 : t > 10 && t < 30 ? 2 : 0;
+			case Weapons.CHAINGUN:
+				this.frame = t > 0 ? 1 + this.shots % 2 : 0;
+			case Weapons.LAUNCHER:
+				this.frame = t > 22 ? 1 : 0;
+			default:
+				this.frame = t > 2 ? 1 : 0;
+		}
+	}
+
+	method shoot(World world) : void {
+		Random random = world.random;
+		int weapon = this.weapon;
+		int type = Weapons.ammo(weapon);
+		if(type != Weapons.NO_AMMO) {
+			this.ammo[type]--;
+		}
+		this.shots++;
+		switch(weapon) {
+			case Weapons.KNIFE:
+				world.melee(this, this.angle, 1.25, 2 * (1 + random.nextInt(10)));
+				return;
+			case Weapons.PISTOL:
+				world.hitscan(this, this.angle + (this.shots > 1 ? (random.nextDouble() - 0.5) * 0.05 : 0.0), 5 * (1 + random.nextInt(3)));
+				this.flash = 4;
+			case Weapons.SHOTGUN:
+				for(int i = 0; i < 7; i++) {
+					world.hitscan(this, this.angle + (random.nextDouble() - 0.5) * 0.2, 5 * (1 + random.nextInt(3)));
+				}
+				this.flash = 6;
+			case Weapons.CHAINGUN:
+				world.hitscan(this, this.angle + (this.shots > 1 ? (random.nextDouble() - 0.5) * 0.08 : 0.0), 5 * (1 + random.nextInt(3)));
+				this.flash = 3;
+			case Weapons.LAUNCHER:
+				world.add(new Projectile(Projectile.ROCKET, this, this.angle, 0.32, 20 * (1 + random.nextInt(5)), 2.4));
+				this.flash = 6;
+			default:
+				world.add(new Projectile(Projectile.PLASMA, this, this.angle, 0.55, 5 * (1 + random.nextInt(8)), 0.0));
+				this.flash = 2;
+		}
+		world.lighten = this.flash;
+		world.level.noise(world.level.cell(this.x, this.y), 24);
+		world.wake();
+	}
+
+	// whether the pickup was useful, and then what it gives
+	method take(int kind) : int {
+		World world = this.world;
+		int extra = world.difficulty == 0 ? 2 : 1;
+		char[] message = null;
+		switch(kind) {
+			case Pickup.STIMPACK:
+				if(this.health >= 100) {
+					return false;
+				}
+				this.health = Math.min(100, this.health + 10);
+				message = "Picked up a stimpack.";
+			case Pickup.MEDKIT:
+				if(this.health >= 100) {
+					return false;
+				}
+				this.health = Math.min(100, this.health + 25);
+				message = "Picked up a medikit.";
+			case Pickup.MEGA:
+				if(this.health >= 200) {
+					return false;
+				}
+				this.health = Math.min(200, this.health + 100);
+				message = "Mega sphere!";
+			case Pickup.ARMOR:
+				if(this.armor >= 100) {
+					return false;
+				}
+				this.armor = 100;
+				this.armorClass = 1;
+				message = "Picked up the armor.";
+			case Pickup.MEGA_ARMOR:
+				if(this.armor >= 200) {
+					return false;
+				}
+				this.armor = 200;
+				this.armorClass = 2;
+				message = "Picked up the mega armor!";
+			case Pickup.CLIP:
+				return this.give(Weapons.BULLETS, 10 * extra, "Picked up a clip.");
+			case Pickup.BULLETS:
+				return this.give(Weapons.BULLETS, 50 * extra, "Picked up a box of bullets.");
+			case Pickup.SHELLS:
+				return this.give(Weapons.SHELLS, 4 * extra, "Picked up 4 shotgun shells.");
+			case Pickup.SHELL_BOX:
+				return this.give(Weapons.SHELLS, 20 * extra, "Picked up a box of shells.");
+			case Pickup.ROCKET:
+				return this.give(Weapons.ROCKETS, 1 * extra, "Picked up a rocket.");
+			case Pickup.ROCKET_BOX:
+				return this.give(Weapons.ROCKETS, 5 * extra, "Picked up a box of rockets.");
+			case Pickup.CELL:
+				return this.give(Weapons.CELLS, 20 * extra, "Picked up an energy cell.");
+			case Pickup.CELL_PACK:
+				return this.give(Weapons.CELLS, 100 * extra, "Picked up an energy cell pack.");
+			case Pickup.SHOTGUN:
+				return this.arm(Weapons.SHOTGUN, Weapons.SHELLS, 8, "You got the shotgun!");
+			case Pickup.CHAINGUN:
+				return this.arm(Weapons.CHAINGUN, Weapons.BULLETS, 20, "You got the chaingun!");
+			case Pickup.LAUNCHER:
+				return this.arm(Weapons.LAUNCHER, Weapons.ROCKETS, 2, "You got the rocket launcher!");
+			case Pickup.PLASMA:
+				return this.arm(Weapons.PLASMA, Weapons.CELLS, 40, "You got the plasma rifle!");
+			case Pickup.RED_KEY:
+				this.keys[Level.RED] = true;
+				message = "Picked up a red keycard.";
+			case Pickup.BLUE_KEY:
+				this.keys[Level.BLUE] = true;
+				message = "Picked up a blue keycard.";
+			case Pickup.YELLOW_KEY:
+				this.keys[Level.YELLOW] = true;
+				message = "Picked up a yellow keycard.";
+		}
+		world.say(message);
+		this.bonus = 6;
+		return true;
+	}
+
+	method give(int type, int amount, char[] message) : int {
+		if(this.ammo[type] >= this.maxAmmo[type]) {
+			return false;
+		}
+		int had = this.ammo[type];
+		this.ammo[type] = Math.min(this.maxAmmo[type], had + amount);
+		// down to the knife: take up the best weapon this ammo is for
+		if(had == 0 && this.weapon == Weapons.KNIFE) {
+			for(int w = Weapons.COUNT - 1; w > 0; w--) {
+				if(this.weapons[w] && Weapons.ammo(w) == type) {
+					this.choose(w);
+					break;
+				}
+			}
+		}
+		this.world.say(message);
+		this.bonus = 6;
+		return true;
+	}
+
+	method arm(int weapon, int type, int amount, char[] message) : int {
+		int had = this.weapons[weapon];
+		if(had && this.ammo[type] >= this.maxAmmo[type]) {
+			return false;
+		}
+		this.weapons[weapon] = true;
+		this.ammo[type] = Math.min(this.maxAmmo[type], this.ammo[type] + amount);
+		if(!had) {
+			this.choose(weapon);
+		}
+		this.world.say(message);
+		this.bonus = 6;
+		return true;
+	}
+
+	method hurt(int damage, Thing source) : void {
+		if(this.dead || this.god) {
+			return;
+		}
+		World world = this.world;
+		if(world.difficulty == 0) {
+			damage = (damage + 1) / 2;
+		} else if(world.difficulty == 2) {
+			damage = damage * 5 / 4;
+		}
+		if(this.armorClass > 0) {
+			int saved = this.armorClass == 1 ? damage / 3 : damage / 2;
+			if(saved > this.armor) {
+				saved = this.armor;
+				this.armorClass = 0;
+			}
+			this.armor -= saved;
+			damage -= saved;
+		}
+		this.health -= damage;
+		this.pain = Math.min(this.pain + damage + 4, 60);
+		if(this.health <= 0) {
+			this.health = 0;
+			this.dead = true;
+			this.solid = false;
+		}
+	}
+}

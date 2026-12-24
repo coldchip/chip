@@ -1,0 +1,459 @@
+import Math;
+import Vector;
+import Palette;
+import Image;
+import Textures;
+import Sprites;
+import Level;
+import Things;
+
+/*
+	Draws the 3D view into a 320 x 200 framebuffer: floors and ceilings row
+	by row, walls column by column with a ray through the grid each, then
+	the sprites from far to near, hidden behind nearer walls. Everything is
+	palette indexes until the last step, a colormap lookup by light level.
+*/
+class Renderer {
+	const int WIDTH = 320;
+	const int HEIGHT = 200;
+	const int VIEW = 168;
+	// half the view plane's width at distance 1: about 77 degrees across
+	const float PLANE = 0.8;
+	// the height in pixels of a wall 1 cell away: WIDTH / 2 / PLANE
+	const float SCALE = 200.0;
+	// shades of darkness per cell of distance
+	const float FOG = 1.5;
+
+	int[] pixels;
+	float[] depth;
+	float[] cameraX;
+	int[] skyOffset;
+	int[] skyColumn;
+	int[] floorOffset;
+	int[] ceilingOffset;
+	int[] cellShade;
+
+	Thing[] visible;
+	float[] visibleDepth;
+	float[] visibleX;
+
+	// the camera of the last frame
+	float posX;
+	float posY;
+	float dirX;
+	float dirY;
+	float planeX;
+	float planeY;
+	float eye;
+	int horizon;
+	int[] colormap;
+
+	method constructor() : void {
+		this.pixels = new int[](WIDTH * HEIGHT);
+		this.depth = new float[](WIDTH);
+		this.cameraX = new float[](WIDTH);
+		this.skyOffset = new int[](WIDTH);
+		this.skyColumn = new int[](WIDTH);
+		for(int x = 0; x < WIDTH; x++) {
+			float c = 2.0 * (x + 0.5) / WIDTH - 1.0;
+			this.cameraX[x] = c;
+			// the sky goes around twice in a full turn
+			this.skyOffset[x] = <int>Math.floor(Math.atan(c * PLANE) / Math.PI * Textures.SKY_WIDTH);
+		}
+		this.floorOffset = new int[](Level.CELLS);
+		this.ceilingOffset = new int[](Level.CELLS);
+		this.cellShade = new int[](Level.CELLS);
+		this.visible = new Thing[](512);
+		this.visibleDepth = new float[](512);
+		this.visibleX = new float[](512);
+	}
+
+	/*
+		The view from x, y facing angle, with the eye eye cells above the
+		floor (0.5 is half a wall) and the horizon pitch pixels below the
+		middle. flash brightens every cell by that many shades.
+	*/
+	method render(Level level, Vector<Thing> things, float x, float y, float angle, float eye, int pitch, int flash, int tint) : void {
+		this.posX = x;
+		this.posY = y;
+		this.dirX = Math.cos(angle);
+		this.dirY = Math.sin(angle);
+		this.planeX = -this.dirY * PLANE;
+		this.planeY = this.dirX * PLANE;
+		this.eye = eye;
+		this.horizon = VIEW / 2 + pitch;
+		this.colormap = Palette.colormaps[tint];
+
+		this.prepare(level, angle, flash);
+		this.drawFlats(level);
+		this.drawWalls(level);
+		this.drawSprites(level, things);
+	}
+
+	// per cell: where its floor and ceiling textures are this frame, and how dark it is
+	method prepare(Level level, float angle, int flash) : void {
+		int frame = (level.tick / 6) % Textures.FRAMES;
+		int flicker = Noise.value(level.tick / 4, 0, 99) > 0.7 ? 10 : 0;
+		for(int cell = 0; cell < Level.CELLS; cell++) {
+			int floor = level.floor[cell];
+			if(floor >= Textures.SLIME) {
+				floor = floor - (floor - Textures.SLIME) % Textures.FRAMES + frame;
+			}
+			this.floorOffset[cell] = floor * 4096;
+			int ceiling = level.ceiling[cell];
+			this.ceilingOffset[cell] = ceiling < 0 ? -1 : ceiling * 4096;
+			int shade = level.light[cell] - flash;
+			if(level.flicker[cell]) {
+				shade += flicker;
+			}
+			this.cellShade[cell] = shade < 0 ? 0 : shade > 31 ? 31 : shade;
+		}
+		int turn = <int>Math.floor(angle / Math.PI * Textures.SKY_WIDTH);
+		for(int x = 0; x < WIDTH; x++) {
+			this.skyColumn[x] = ((turn + this.skyOffset[x]) & (Textures.SKY_WIDTH - 1)) * Textures.SKY_HEIGHT;
+		}
+	}
+
+	method drawFlats(Level level) : void {
+		int[] pixels = this.pixels;
+		int[] colormap = this.colormap;
+		int[] shades = this.cellShade;
+		int[] skyColumn = this.skyColumn;
+		char[] flats = Textures.flats;
+		char[] sky = level.hellSky ? Textures.hellSky : Textures.sky;
+		int horizon = this.horizon;
+		float leftX = this.dirX - this.planeX;
+		float leftY = this.dirY - this.planeY;
+		float spanX = 2.0 * this.planeX / WIDTH;
+		float spanY = 2.0 * this.planeY / WIDTH;
+
+		for(int y = 0; y < VIEW; y++) {
+			int[] offsets;
+			float distance;
+			if(y >= horizon) {
+				offsets = this.floorOffset;
+				distance = this.eye * SCALE / (y - horizon + 0.5);
+			} else {
+				offsets = this.ceilingOffset;
+				distance = (1.0 - this.eye) * SCALE / (horizon - y - 0.5);
+			}
+			int shade = <int>(distance * FOG);
+			if(shade > 31) {
+				shade = 31;
+			}
+			int fx = <int>((this.posX + distance * (leftX + 0.5 * spanX)) * 65536.0);
+			int fy = <int>((this.posY + distance * (leftY + 0.5 * spanY)) * 65536.0);
+			int sx = <int>(distance * spanX * 65536.0);
+			int sy = <int>(distance * spanY * 65536.0);
+			int skyRow = Textures.SKY_HEIGHT - (horizon - y);
+			if(skyRow < 0) {
+				skyRow = 0;
+			}
+			int line = y * WIDTH;
+			for(int x = 0; x < WIDTH; x++) {
+				int ry = fy >> 10;
+				int cell = (ry & 0xfc0) | ((fx >> 16) & 63);
+				int base = offsets[cell];
+				if(base >= 0) {
+					pixels[line + x] = colormap[(shade + shades[cell]) << 8 | flats[base + (((fx >> 4) & 0xfc0) | (ry & 63))]];
+				} else {
+					pixels[line + x] = colormap[sky[skyColumn[x] + skyRow]];
+				}
+				fx += sx;
+				fy += sy;
+			}
+		}
+	}
+
+	method drawWalls(Level level) : void {
+		int[] pixels = this.pixels;
+		int[] colormap = this.colormap;
+		int[] shades = this.cellShade;
+		int[] kinds = level.kind;
+		int[] textures = level.texture;
+		char[] walls = Textures.walls;
+		float posX = this.posX;
+		float posY = this.posY;
+		int startX = <int>posX;
+		int startY = <int>posY;
+		float eye = this.eye;
+		int horizon = this.horizon;
+
+		for(int x = 0; x < WIDTH; x++) {
+			float rdx = this.dirX + this.planeX * this.cameraX[x];
+			float rdy = this.dirY + this.planeY * this.cameraX[x];
+			int mapX = startX;
+			int mapY = startY;
+			float ddx = rdx == 0.0 ? 1000000000.0 : Math.abs(1.0 / rdx);
+			float ddy = rdy == 0.0 ? 1000000000.0 : Math.abs(1.0 / rdy);
+			int stepX = rdx < 0.0 ? -1 : 1;
+			int stepY = rdy < 0.0 ? -1 : 1;
+			float sideX = rdx < 0.0 ? (posX - mapX) * ddx : (mapX + 1.0 - posX) * ddx;
+			float sideY = rdy < 0.0 ? (posY - mapY) * ddy : (mapY + 1.0 - posY) * ddy;
+			int lightCell = mapY << 6 | mapX;
+			int side = 0;
+			float distance = 0.0;
+			float u = 0.0;
+			int texture = 0;
+			float entry = 0.0;
+
+			for(int steps = 0; steps < 200; steps++) {
+				if(sideX < sideY) {
+					entry = sideX;
+					sideX += ddx;
+					mapX += stepX;
+					side = 0;
+				} else {
+					entry = sideY;
+					sideY += ddy;
+					mapY += stepY;
+					side = 1;
+				}
+				int cell = mapY << 6 | mapX;
+				int kind = kinds[cell];
+				if(kind == Level.EMPTY) {
+					lightCell = cell;
+					continue;
+				}
+				if(kind == Level.WALL) {
+					distance = entry;
+					u = side == 0 ? posY + distance * rdy : posX + distance * rdx;
+					u -= Math.floor(u);
+					if((side == 0 && rdx > 0.0) || (side == 1 && rdy < 0.0)) {
+						u = 1.0 - u;
+					}
+					texture = kinds[lightCell] == Level.DOOR ? Textures.JAMB : textures[cell];
+					break;
+				}
+				float exit = sideX < sideY ? sideX : sideY;
+				if(kind == Level.DOOR) {
+					float open = level.door[cell];
+					float hit;
+					float along;
+					int vertical = level.doorVertical[cell];
+					if(vertical) {
+						hit = (mapX + 0.5 - posX) / rdx;
+						along = posY + hit * rdy - mapY;
+					} else {
+						hit = (mapY + 0.5 - posY) / rdy;
+						along = posX + hit * rdx - mapX;
+					}
+					if(hit >= entry && hit <= exit && along >= open && along < 1.0) {
+						distance = hit;
+						u = along - open;
+						side = vertical ? 0 : 1;
+						texture = textures[cell];
+						break;
+					}
+					lightCell = cell;
+					continue;
+				}
+				if(kind == Level.PUSHING) {
+					// the moving block, cut to this cell
+					int px = level.pushCell & 63;
+					int py = level.pushCell >> 6;
+					float x0 = px + level.pushDX * level.pushOffset;
+					float y0 = py + level.pushDY * level.pushOffset;
+					if(x0 < mapX) {
+						x0 = mapX;
+					}
+					if(y0 < mapY) {
+						y0 = mapY;
+					}
+					float x1 = px + 1.0 + level.pushDX * level.pushOffset;
+					float y1 = py + 1.0 + level.pushDY * level.pushOffset;
+					if(x1 > mapX + 1.0) {
+						x1 = mapX + 1.0;
+					}
+					if(y1 > mapY + 1.0) {
+						y1 = mapY + 1.0;
+					}
+					if(x0 < x1 && y0 < y1) {
+						float tx0 = ((rdx < 0.0 ? x1 : x0) - posX) / rdx;
+						float ty0 = ((rdy < 0.0 ? y1 : y0) - posY) / rdy;
+						float tx1 = ((rdx < 0.0 ? x0 : x1) - posX) / rdx;
+						float ty1 = ((rdy < 0.0 ? y0 : y1) - posY) / rdy;
+						float near = tx0 > ty0 ? tx0 : ty0;
+						float far = tx1 < ty1 ? tx1 : ty1;
+						if(near <= far && near >= entry - 0.0001) {
+							distance = near;
+							side = tx0 > ty0 ? 0 : 1;
+							u = side == 0 ? posY + distance * rdy : posX + distance * rdx;
+							u -= Math.floor(u);
+							texture = textures[cell];
+							break;
+						}
+					}
+					lightCell = cell;
+					continue;
+				}
+			}
+			if(distance < 0.02) {
+				distance = 0.02;
+			}
+			this.depth[x] = distance;
+			level.seen[mapY << 6 | mapX] = true;
+
+			float top = horizon - (1.0 - eye) * SCALE / distance;
+			float bottom = horizon + eye * SCALE / distance;
+			int y0 = <int>Math.ceil(top - 0.5);
+			int y1 = <int>Math.ceil(bottom - 0.5);
+			if(y0 < 0) {
+				y0 = 0;
+			}
+			if(y1 > VIEW) {
+				y1 = VIEW;
+			}
+			int step = <int>(64.0 * 65536.0 / (bottom - top));
+			int position = <int>((y0 + 0.5 - top) * step);
+			int shade = <int>(distance * FOG);
+			if(shade > 31) {
+				shade = 31;
+			}
+			shade += shades[lightCell] + side * 2;
+			if(shade > 63) {
+				shade = 63;
+			}
+			shade <<= 8;
+			int column = texture * 4096 + (<int>(u * 64.0) & 63) * 64;
+			for(int y = y0; y < y1; y++) {
+				pixels[y * WIDTH + x] = colormap[shade | walls[column + ((position >> 16) & 63)]];
+				position += step;
+			}
+		}
+	}
+
+	method drawSprites(Level level, Vector<Thing> things) : void {
+		float invDet = 1.0 / (this.planeX * this.dirY - this.dirX * this.planeY);
+		int count = 0;
+		for(int i = 0; i < things.size() && count < this.visible.count; i++) {
+			Thing thing = things.get(i);
+			if(thing.removed || thing.sprite < 0) {
+				continue;
+			}
+			float dx = thing.x - this.posX;
+			float dy = thing.y - this.posY;
+			float depth = invDet * (this.planeX * dy - this.planeY * dx);
+			if(depth < 0.1) {
+				continue;
+			}
+			// insertion by depth, farthest first
+			int at = count;
+			while(at > 0 && this.visibleDepth[at - 1] < depth) {
+				this.visible[at] = this.visible[at - 1];
+				this.visibleDepth[at] = this.visibleDepth[at - 1];
+				this.visibleX[at] = this.visibleX[at - 1];
+				at--;
+			}
+			this.visible[at] = thing;
+			this.visibleDepth[at] = depth;
+			this.visibleX[at] = invDet * (this.dirY * dx - this.dirX * dy);
+			count++;
+		}
+		for(int i = 0; i < count; i++) {
+			Thing thing = this.visible[i];
+			int light = thing.bright ? 0 : this.cellShade[level.cell(thing.x, thing.y)];
+			this.drawSprite(Sprites.images[thing.sprite], Sprites.heights[thing.sprite], thing.z, this.visibleX[i], this.visibleDepth[i], light);
+			this.visible[i] = null;
+		}
+	}
+
+	// a sprite standing z above the floor, height cells tall, at view position across, depth
+	method drawSprite(Image image, float height, float z, float across, float depth, int light) : void {
+		int[] pixels = this.pixels;
+		int[] colormap = this.colormap;
+		float size = SCALE * height / depth;
+		float width = size * image.w / image.h;
+		float center = WIDTH / 2.0 * (1.0 + across / depth);
+		float bottom = this.horizon + (this.eye - z) * SCALE / depth;
+		float top = bottom - size;
+		float left = center - width / 2.0;
+		int x0 = <int>Math.ceil(left - 0.5);
+		int x1 = <int>Math.ceil(left + width - 0.5);
+		int y0 = <int>Math.ceil(top - 0.5);
+		int y1 = <int>Math.ceil(bottom - 0.5);
+		if(x0 < 0) {
+			x0 = 0;
+		}
+		if(x1 > WIDTH) {
+			x1 = WIDTH;
+		}
+		if(y0 < 0) {
+			y0 = 0;
+		}
+		if(y1 > VIEW) {
+			y1 = VIEW;
+		}
+		if(x0 >= x1 || y0 >= y1) {
+			return;
+		}
+		int shade = <int>(depth * FOG);
+		if(shade > 31) {
+			shade = 31;
+		}
+		shade += light;
+		if(shade > 63) {
+			shade = 63;
+		}
+		shade <<= 8;
+		char[] p = image.p;
+		int h = image.h;
+		int step = <int>(h * 65536.0 / size);
+		int start = <int>((y0 + 0.5 - top) * step);
+		float columns = image.w / width;
+		for(int x = x0; x < x1; x++) {
+			if(this.depth[x] <= depth) {
+				continue;
+			}
+			int u = <int>((x + 0.5 - left) * columns);
+			if(u < 0 || u >= image.w) {
+				continue;
+			}
+			int base = u * h;
+			int position = start;
+			for(int y = y0; y < y1; y++) {
+				int c = p[base + (position >> 16)];
+				if(c != 0) {
+					pixels[y * WIDTH + x] = colormap[shade | c];
+				}
+				position += step;
+			}
+		}
+	}
+
+	// a picture at x, y on the screen, 1 pixel per pixel, at a light level
+	method blit(Image image, int x, int y, int shade, int[] colormap) : void {
+		int[] pixels = this.pixels;
+		int x0 = x < 0 ? -x : 0;
+		int y0 = y < 0 ? -y : 0;
+		int x1 = x + image.w > WIDTH ? WIDTH - x : image.w;
+		int y1 = y + image.h > HEIGHT ? HEIGHT - y : image.h;
+		shade <<= 8;
+		for(int i = x0; i < x1; i++) {
+			int base = i * image.h;
+			for(int j = y0; j < y1; j++) {
+				int c = image.p[base + j];
+				if(c != 0) {
+					pixels[(y + j) * WIDTH + x + i] = colormap[shade | c];
+				}
+			}
+		}
+	}
+
+	// a rectangle of one color
+	method fill(int x, int y, int w, int h, int color) : void {
+		for(int j = y < 0 ? 0 : y; j < y + h && j < HEIGHT; j++) {
+			for(int i = x < 0 ? 0 : x; i < x + w && i < WIDTH; i++) {
+				this.pixels[j * WIDTH + i] = color;
+			}
+		}
+	}
+
+	// darkens the screen from y0 to y1, for menus over the view
+	method dim(int y0, int y1, int amount) : void {
+		for(int i = y0 * WIDTH; i < y1 * WIDTH; i++) {
+			int c = this.pixels[i];
+			this.pixels[i] = ((c >> amount) & (0xff >> amount) * 0x010101);
+		}
+	}
+}

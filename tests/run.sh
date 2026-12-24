@@ -16,6 +16,9 @@
 #                                print tests/minicraft/expected.txt, which is what
 #                                the original Java game prints for the same keys
 #                                and random seeds
+#   tests/fps/script.txt         games/fps plays it without a window and must print
+#                                tests/fps/expected.txt, the same on the interpreter
+#                                and natively
 #   -s                           programs compiled with it have no method or class
 #                                names, run the same and call methods #index in errors
 #   chipc                        compiles itself to the same bytecode, and gives the
@@ -171,6 +174,22 @@ else
 	sed 's/^/        /' "$BUILD/compile.txt" | head -5
 fi
 
+echo "fps"
+if $CHIP compile games/fps/Main.chip -o "$BUILD/fps.bin" > "$BUILD/compile.txt" 2>&1; then
+	script=$(cat tests/fps/script.txt)
+	check_output "fps" tests/fps $CHIP run "$BUILD/fps.bin" --test "$script"
+	if [ "$NATIVE" = 1 ]; then
+		if $NATIVE_COMPILER "$BUILD/fps.bin" -o "$BUILD/fps.native" > "$BUILD/native.txt" 2>&1; then
+			check_output "fps (native)" tests/fps "$BUILD/fps.native" --test "$script"
+		else
+			fail "fps (native)" "chip-native failed"
+		fi
+	fi
+else
+	fail "fps" "does not compile"
+	sed 's/^/        /' "$BUILD/compile.txt" | head -5
+fi
+
 echo "strip"
 for name in inheritance generics objects strings; do
 	dir=tests/$name
@@ -235,7 +254,7 @@ if [ -f chipc.bin ]; then
 	# for every test, chipc and chip compile give the same bytecode, errors and status, with and without -s
 	same=0
 	different=""
-	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip games/minicraft/Main.chip; do
+	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip games/minicraft/Main.chip games/fps/Main.chip; do
 		matches=1
 		for strip in "" -s; do
 			$CHIP compile "$file" $strip -o "$BUILD/c.bin" > "$BUILD/c.txt" 2>&1

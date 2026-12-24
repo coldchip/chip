@@ -1,0 +1,452 @@
+import Math;
+import String;
+import Random;
+import Vector;
+import Level;
+import Sprites;
+import Textures;
+import Things;
+import Monsters;
+import Player;
+import Input;
+
+/*
+	One level being played: the map, the player and every thing in it,
+	advanced one tick (1/60 s) at a time. All the randomness comes from
+	random, so with the same input a level plays the same way every time.
+
+	What stands on the map's floor, by character:
+
+	    s i d g O     soldier, imp, demon, gunner, overlord
+	    + * @         stimpack, medikit, mega sphere
+	    a A           armor, mega armor
+	    c x           clip, box of bullets
+	    h j           4 shells, box of shells
+	    k q           rocket, box of rockets
+	    e E           energy cell, cell pack
+	    3 4 5 6       shotgun, chaingun, rocket launcher, plasma rifle
+	    r b y         red, blue and yellow keycards
+	    o l p t n     barrel, lamp, pillar, tree, torch
+	    m u           a dead marine, a pool of blood
+*/
+class World {
+	const int EASY = 0;
+	const int NORMAL = 1;
+	const int HARD = 2;
+
+	Level level;
+	Player player;
+	Vector<Thing> things;
+	Vector<Thing> spawned;
+	Random random;
+	int difficulty;
+	int tick;
+	int last;
+
+	int kills;
+	int totalKills;
+	int items;
+	int totalItems;
+	int secrets;
+
+	String message;
+	int messageTime;
+	int lighten;
+	int exiting;
+	int finished;
+	int bossDead;
+	int flowCell;
+
+	method constructor(Level level, Player player, int difficulty, int seed) : void {
+		this.level = level;
+		this.player = player;
+		this.difficulty = difficulty;
+		this.random = new Random(seed);
+		this.things = new Vector<Thing>();
+		this.spawned = new Vector<Thing>();
+		this.flowCell = -1;
+		player.world = this;
+		player.place(level);
+		this.things.add(player);
+		int monsters = 0;
+		for(int i = 0; i < level.spawns.size(); i += 3) {
+			char c = <char>level.spawns.get(i);
+			float x = level.spawns.get(i + 1) + 0.5;
+			float y = level.spawns.get(i + 2) + 0.5;
+			Thing thing = this.create(c);
+			if(thing == null) {
+				continue;
+			}
+			if(thing.monster()) {
+				// easy leaves out every third monster but the overlord
+				monsters++;
+				if(difficulty == EASY && monsters % 3 == 0 && (<Monster>thing).type != Monster.BOSS) {
+					continue;
+				}
+				this.totalKills++;
+			} else if(thing instanceof Pickup) {
+				this.totalItems++;
+			}
+			thing.x = x;
+			thing.y = y;
+			this.add(thing);
+		}
+		this.flush();
+	}
+
+	method create(char c) : Thing {
+		switch(c) {
+			case 's':
+				return new Monster(Monster.SOLDIER);
+			case 'i':
+				return new Monster(Monster.IMP);
+			case 'd':
+				return new Monster(Monster.DEMON);
+			case 'g':
+				return new Monster(Monster.GUNNER);
+			case 'O':
+				return new Monster(Monster.BOSS);
+			case '+':
+				return new Pickup(Pickup.STIMPACK);
+			case '*':
+				return new Pickup(Pickup.MEDKIT);
+			case '@':
+				return new Pickup(Pickup.MEGA);
+			case 'a':
+				return new Pickup(Pickup.ARMOR);
+			case 'A':
+				return new Pickup(Pickup.MEGA_ARMOR);
+			case 'c':
+				return new Pickup(Pickup.CLIP);
+			case 'x':
+				return new Pickup(Pickup.BULLETS);
+			case 'h':
+				return new Pickup(Pickup.SHELLS);
+			case 'j':
+				return new Pickup(Pickup.SHELL_BOX);
+			case 'k':
+				return new Pickup(Pickup.ROCKET);
+			case 'q':
+				return new Pickup(Pickup.ROCKET_BOX);
+			case 'e':
+				return new Pickup(Pickup.CELL);
+			case 'E':
+				return new Pickup(Pickup.CELL_PACK);
+			case '3':
+				return new Pickup(Pickup.SHOTGUN);
+			case '4':
+				return new Pickup(Pickup.CHAINGUN);
+			case '5':
+				return new Pickup(Pickup.LAUNCHER);
+			case '6':
+				return new Pickup(Pickup.PLASMA);
+			case 'r':
+				return new Pickup(Pickup.RED_KEY);
+			case 'b':
+				return new Pickup(Pickup.BLUE_KEY);
+			case 'y':
+				return new Pickup(Pickup.YELLOW_KEY);
+			case 'o':
+				return new Decoration(Decoration.BARREL);
+			case 'l':
+				return new Decoration(Decoration.LAMP);
+			case 'p':
+				return new Decoration(Decoration.PILLAR);
+			case 't':
+				return new Decoration(Decoration.TREE);
+			case 'n':
+				return new Decoration(Decoration.TORCH);
+			case 'm':
+				return new Decoration(Decoration.CORPSE);
+			case 'u':
+				return new Decoration(Decoration.BLOOD);
+		}
+		return null;
+	}
+
+	// joins the level at the end of this tick
+	method add(Thing thing) : void {
+		thing.world = this;
+		this.spawned.add(thing);
+	}
+
+	method flush() : void {
+		for(int i = 0; i < this.spawned.size(); i++) {
+			this.things.add(this.spawned.get(i));
+		}
+		this.spawned.clear();
+	}
+
+	method effect(float x, float y, float z, int first, int frames, int speed, int bright) : void {
+		Effect effect = new Effect(first, frames, speed);
+		effect.x = x;
+		effect.y = y;
+		effect.z = z;
+		effect.bright = bright;
+		this.add(effect);
+	}
+
+	method say(char[] text) : void {
+		if(text != null) {
+			this.message = new String(text);
+			this.messageTime = 180;
+		}
+	}
+
+	method update(Input input) : void {
+		this.tick++;
+		Level level = this.level;
+		level.update();
+		if(this.lighten > 0) {
+			this.lighten--;
+		}
+		if(this.messageTime > 0) {
+			this.messageTime--;
+		}
+
+		// paths to the player, again when they move to another cell and now and then
+		int cell = level.cell(this.player.x, this.player.y);
+		if(cell != this.flowCell || this.tick % 30 == 0) {
+			level.flow(cell);
+			this.flowCell = cell;
+		}
+
+		this.player.update(this, input);
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(!thing.removed && thing != this.player) {
+				thing.tick();
+			}
+		}
+		// drop what is gone, keep the order of the rest
+		int kept = 0;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(!thing.removed) {
+				this.things.set(kept++, thing);
+			}
+		}
+		while(this.things.size() > kept) {
+			this.things.pop();
+		}
+		this.flush();
+
+		if(this.exiting > 0 && ++this.exiting > 50) {
+			this.finished = true;
+		}
+	}
+
+	// whether another solid thing is in the way of mover at x, y
+	method bumps(Thing mover, float x, float y) : int {
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing other = this.things.get(i);
+			if(other == mover || !other.solid || other.removed) {
+				continue;
+			}
+			float dx = other.x - x;
+			float dy = other.y - y;
+			float r = other.radius + mover.radius;
+			if(dx * dx + dy * dy < r * r) {
+				// moving away from it is allowed, so things never stay stuck together
+				float ox = other.x - mover.x;
+				float oy = other.y - mover.y;
+				if(dx * dx + dy * dy < ox * ox + oy * oy) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// the shootable thing within r of x, y, other than ignore, or null
+	method thingAt(float x, float y, float r, Thing ignore) : Thing {
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(thing == ignore || !thing.shootable || thing.removed) {
+				continue;
+			}
+			float dx = thing.x - x;
+			float dy = thing.y - y;
+			float reach = thing.radius + r;
+			if(dx * dx + dy * dy < reach * reach) {
+				return thing;
+			}
+		}
+		return null;
+	}
+
+	/*
+		A bullet from shooter along angle: it hits the nearest shootable
+		thing whose circle the line crosses before a wall, or the wall.
+		Returns what it hit.
+	*/
+	method hitscan(Thing shooter, float angle, int damage) : Thing {
+		float dx = Math.cos(angle);
+		float dy = Math.sin(angle);
+		float wall = this.level.trace(shooter.x, shooter.y, dx, dy, 64.0);
+		Thing best = null;
+		float bestDistance = wall;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(thing == shooter || !thing.shootable || thing.removed) {
+				continue;
+			}
+			float tx = thing.x - shooter.x;
+			float ty = thing.y - shooter.y;
+			float along = tx * dx + ty * dy;
+			if(along <= 0.0 || along >= bestDistance) {
+				continue;
+			}
+			float across = tx * dy - ty * dx;
+			if(Math.abs(across) < thing.radius) {
+				best = thing;
+				bestDistance = along;
+			}
+		}
+		float hx = shooter.x + dx * (bestDistance - 0.08);
+		float hy = shooter.y + dy * (bestDistance - 0.08);
+		if(best != null) {
+			best.hurt(damage, shooter);
+			this.effect(hx, hy, best.monster() || best == this.player ? 0.3 : 0.25, best.monster() ? Sprites.SPLAT : Sprites.PUFF, 3, 4, false);
+		} else {
+			this.effect(hx, hy, 0.3 + (this.random.nextDouble() - 0.5) * 0.1, Sprites.PUFF, 3, 4, false);
+		}
+		return best;
+	}
+
+	// a monster shooting at the player: a little off, more so on easy
+	method monsterShot(Monster monster, float angle, int damage) : void {
+		float spread = this.difficulty == EASY ? 0.22 : this.difficulty == NORMAL ? 0.16 : 0.11;
+		this.hitscan(monster, angle + (this.random.nextDouble() - 0.5) * spread, damage);
+	}
+
+	// a knife: the nearest monster in front within range
+	method melee(Thing attacker, float angle, float range, int damage) : int {
+		Thing best = null;
+		float bestDistance = range;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(thing == attacker || !thing.shootable || thing.removed) {
+				continue;
+			}
+			float d = thing.distanceTo(attacker.x, attacker.y) - thing.radius;
+			if(d >= bestDistance) {
+				continue;
+			}
+			float off = Math.atan2(thing.y - attacker.y, thing.x - attacker.x) - angle;
+			while(off > Math.PI) {
+				off -= 2.0 * Math.PI;
+			}
+			while(off < -Math.PI) {
+				off += 2.0 * Math.PI;
+			}
+			if(Math.abs(off) < 0.5 && this.level.canSee(attacker.x, attacker.y, thing.x, thing.y)) {
+				best = thing;
+				bestDistance = d;
+			}
+		}
+		if(best == null) {
+			return false;
+		}
+		best.hurt(damage, attacker);
+		this.effect(best.x - Math.cos(angle) * best.radius, best.y - Math.sin(angle) * best.radius, 0.35, best.monster() ? Sprites.SPLAT : Sprites.PUFF, 3, 4, false);
+		return true;
+	}
+
+	// an explosion: everything in reach and in sight of it is hurt, less the farther it is
+	method explode(float x, float y, float radius, int damage, Thing source) : void {
+		this.effect(x, y, 0.0, Sprites.EXPLOSION, 4, 5, true);
+		this.lighten = 4;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(!thing.shootable || thing.removed) {
+				continue;
+			}
+			float d = thing.distanceTo(x, y) - thing.radius;
+			if(d < 0.0) {
+				d = 0.0;
+			}
+			if(d < radius && this.level.canSee(x, y, thing.x, thing.y)) {
+				thing.hurt(<int>(damage * (1.0 - d / radius)), source);
+			}
+		}
+		this.level.noise(this.level.cell(x, y), 16);
+		this.wake();
+	}
+
+	// monsters in the cells the last noise reached wake up
+	method wake() : void {
+		Level level = this.level;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(thing.monster() && level.heard[level.cell(thing.x, thing.y)] == level.noises) {
+				(<Monster>thing).alert();
+			}
+		}
+	}
+
+	method drop(Thing at, int kind) : void {
+		Pickup pickup = new Pickup(kind);
+		pickup.x = at.x;
+		pickup.y = at.y;
+		pickup.dropped = true;
+		this.add(pickup);
+	}
+
+	method bossKilled() : void {
+		this.bossDead = true;
+		this.say("The overlord is dead!");
+	}
+
+	// the player pressed use: open the door, push the wall or flip the switch in front
+	method use() : void {
+		Player player = this.player;
+		Level level = this.level;
+		float dx = Math.cos(player.angle);
+		float dy = Math.sin(player.angle);
+		for(float reach = 0.3; reach <= 1.3; reach += 0.1) {
+			int cell = level.cell(player.x + dx * reach, player.y + dy * reach);
+			int kind = level.kind[cell];
+			if(kind == Level.DOOR) {
+				int key = level.doorKey[cell];
+				if(key != 0 && !player.keys[key]) {
+					this.say(key == Level.RED ? "You need a red keycard to open this door." : key == Level.BLUE ? "You need a blue keycard to open this door." : "You need a yellow keycard to open this door.");
+					return;
+				}
+				if(level.doorState[cell] == Level.OPEN) {
+					level.doorTimer[cell] = 0;
+					level.doorState[cell] = Level.CLOSING;
+				} else {
+					level.openDoor(cell);
+				}
+				return;
+			}
+			if(kind == Level.WALL) {
+				if(level.secret[cell]) {
+					// it slides away along the direction the player mostly faces
+					int sx = Math.abs(dx) > Math.abs(dy) ? (dx > 0.0 ? 1 : -1) : 0;
+					int sy = sx == 0 ? (dy > 0.0 ? 1 : -1) : 0;
+					if(level.push(cell, sx, sy)) {
+						this.secrets++;
+						this.say("A secret is revealed!");
+					}
+				} else if(level.texture[cell] == Textures.EXIT && this.exiting == 0) {
+					level.texture[cell] = Textures.EXIT_ON;
+					this.exiting = 1;
+				}
+				return;
+			}
+		}
+	}
+
+	method monstersLeft() : int {
+		int left = 0;
+		for(int i = 0; i < this.things.size(); i++) {
+			Thing thing = this.things.get(i);
+			if(thing.monster() && (<Monster>thing).alive()) {
+				left++;
+			}
+		}
+		return left;
+	}
+}

@@ -9,3 +9,5 @@ a.native
 *.o
 games/minicraft/minicraft
 games/minicraft/minicraft.bin
+games/fps/fps
+games/fps/fps.bin

@@ -1,0 +1,323 @@
+import Math;
+import String;
+import Convert;
+import Palette;
+import Image;
+import Font;
+import Textures;
+import Renderer;
+import Level;
+import Things;
+import Player;
+import World;
+import Weapons;
+
+/*
+	What is drawn over the view: the weapon in hand, the status bar with
+	ammo, health, weapons, face, armor and keys, messages, the crosshair
+	and the automap.
+*/
+class Hud {
+	const int BAR = 168;
+
+	int[] background;
+	Image[] keyIcons;
+	int lookTimer;
+	int look;
+
+	method constructor() : void {
+		// the bar: steel with dark sunken boxes for the numbers
+		this.background = new int[](Renderer.WIDTH * 32);
+		int[] colormap = Palette.colormaps[Palette.NORMAL];
+		for(int y = 0; y < 32; y++) {
+			for(int x = 0; x < Renderer.WIDTH; x++) {
+				int texel = Textures.walls[Textures.METAL * 4096 + (x & 63) * 64 + (y + 16)];
+				int shade = y == 0 ? 0 : y == 1 ? 2 : 6;
+				this.background[y * Renderer.WIDTH + x] = colormap[shade << 8 | texel];
+			}
+		}
+		int[] boxes = new int[](12);
+		boxes[0] = 3;
+		boxes[1] = 60;
+		boxes[2] = 66;
+		boxes[3] = 128;
+		boxes[4] = 134;
+		boxes[5] = 180;
+		boxes[6] = 186;
+		boxes[7] = 218;
+		boxes[8] = 224;
+		boxes[9] = 286;
+		boxes[10] = 292;
+		boxes[11] = 317;
+		for(int b = 0; b < 6; b++) {
+			for(int y = 3; y < 30; y++) {
+				for(int x = boxes[b * 2]; x < boxes[b * 2 + 1]; x++) {
+					int edge = y == 3 || x == boxes[b * 2];
+					int light = y == 29 || x == boxes[b * 2 + 1] - 1;
+					this.background[y * Renderer.WIDTH + x] = edge ? 0x101418 : light ? 0x8a96a6 : 0x1c2026;
+				}
+			}
+		}
+		this.keyIcons = new Image[](4);
+		for(int k = 1; k <= 3; k++) {
+			Image icon = new Image(10, 7);
+			int ramp = k == Level.RED ? Palette.RED : k == Level.BLUE ? Palette.BLUE : Palette.GOLD;
+			icon.box(0, 0, 10, 7, ramp, 0.75);
+			icon.rect(2, 2, 6, 1, Palette.color(Palette.GRAY, 0.95));
+			this.keyIcons[k] = icon;
+		}
+	}
+
+	method weapon(Renderer renderer, Player player, World world) : void {
+		if(player.dead) {
+			return;
+		}
+		int w = player.weapon;
+		Image image = Weapons.frames[w][player.frame];
+		int drop = 0;
+		if(player.switching > 0) {
+			drop = player.switching < 10 ? player.switching * 10 : (20 - player.switching) * 10;
+		}
+		int x = 160 - image.w / 2 + <int>(Math.sin(player.bobPhase * 0.5) * 8.0 * Math.min(1.0, Math.abs(player.bob) * 3.0 + 0.2) * (Math.abs(player.bob) > 0.05 ? 1.0 : 0.0));
+		int y = Renderer.VIEW - image.h + 6 + drop + <int>(Math.abs(player.bob) * 6.0);
+		int cell = world.level.cell(player.x, player.y);
+		int shade = renderer.cellShade[cell] + 2;
+		if(player.flash > 0) {
+			shade = 0;
+		}
+		renderer.blit(image, x, y, shade, renderer.colormap);
+		if(player.flash > 0 && player.frame > 0 && w != Weapons.KNIFE) {
+			renderer.blit(Weapons.flashes[w], x, y, 0, renderer.colormap);
+		}
+	}
+
+	method crosshair(Renderer renderer) : void {
+		int[] pixels = renderer.pixels;
+		int c = Renderer.VIEW / 2 * Renderer.WIDTH + 160;
+		for(int i = 2; i <= 4; i++) {
+			pixels[c + i] = 0x60ff60;
+			pixels[c - i] = 0x60ff60;
+			pixels[c + i * Renderer.WIDTH] = 0x60ff60;
+			pixels[c - i * Renderer.WIDTH] = 0x60ff60;
+		}
+	}
+
+	// a seven segment number, its right edge at x
+	method number(int[] pixels, int right, int y, int value, int color) : void {
+		int x = right;
+		do {
+			int d = value % 10;
+			value /= 10;
+			x -= 12;
+			this.digit(pixels, x, y, d, color);
+		} while(value > 0);
+	}
+
+	method digit(int[] pixels, int x, int y, int d, int color) : void {
+		// segments: top, top left, top right, middle, bottom left, bottom right, bottom
+		char[] masks = "\x77\x24\x5d\x6d\x2e\x6b\x7b\x25\x7f\x6f";
+		int m = masks[d];
+		if(m & 1) {
+			this.bar(pixels, x + 1, y, 8, 2, color);
+		}
+		if(m & 2) {
+			this.bar(pixels, x, y + 1, 2, 8, color);
+		}
+		if(m & 4) {
+			this.bar(pixels, x + 8, y + 1, 2, 8, color);
+		}
+		if(m & 8) {
+			this.bar(pixels, x + 1, y + 8, 8, 2, color);
+		}
+		if(m & 16) {
+			this.bar(pixels, x, y + 9, 2, 8, color);
+		}
+		if(m & 32) {
+			this.bar(pixels, x + 8, y + 9, 2, 8, color);
+		}
+		if(m & 64) {
+			this.bar(pixels, x + 1, y + 16, 8, 2, color);
+		}
+	}
+
+	method bar(int[] pixels, int x, int y, int w, int h, int color) : void {
+		for(int j = y; j < y + h; j++) {
+			for(int i = x; i < x + w; i++) {
+				pixels[j * Renderer.WIDTH + i] = color;
+			}
+		}
+	}
+
+	method status(Renderer renderer, Player player, World world) : void {
+		int[] pixels = renderer.pixels;
+		int W = Renderer.WIDTH;
+		for(int i = 0; i < 32 * W; i++) {
+			pixels[BAR * W + i] = this.background[i];
+		}
+		int red = 0xe83c28;
+		int type = Weapons.ammo(player.weapon);
+		if(type != Weapons.NO_AMMO) {
+			this.number(pixels, 56, BAR + 3, player.ammo[type], red);
+		}
+		Font.draw(pixels, W, Renderer.HEIGHT, 18, BAR + 22, "AMMO", 0xa0a8b0, 1);
+
+		this.number(pixels, 116, BAR + 3, player.health, player.health > 25 ? red : 0xff2020);
+		Font.draw(pixels, W, Renderer.HEIGHT, 117, BAR + 9, "%", red, 1);
+		Font.draw(pixels, W, Renderer.HEIGHT, 79, BAR + 22, "HEALTH", 0xa0a8b0, 1);
+
+		for(int w = 0; w < Weapons.COUNT; w++) {
+			int color = w == player.weapon ? 0xffffff : player.weapons[w] ? 0xf0c040 : 0x404850;
+			char[] digit = new char[](1);
+			digit[0] = <char>('1' + w);
+			Font.draw(pixels, W, Renderer.HEIGHT, 141 + (w % 3) * 13, BAR + 6 + (w / 3) * 10, digit, color, 1);
+		}
+		Font.draw(pixels, W, Renderer.HEIGHT, 143, BAR + 22, "ARMS", 0xa0a8b0, 1);
+
+		this.face(renderer, player, world);
+
+		this.number(pixels, 276, BAR + 3, player.armor, player.armorClass == 2 ? 0x5a8cff : red);
+		Font.draw(pixels, W, Renderer.HEIGHT, 277, BAR + 9, "%", red, 1);
+		Font.draw(pixels, W, Renderer.HEIGHT, 238, BAR + 22, "ARMOR", 0xa0a8b0, 1);
+
+		int[] colormap = Palette.colormaps[Palette.NORMAL];
+		for(int k = 1; k <= 3; k++) {
+			if(player.keys[k]) {
+				renderer.blit(this.keyIcons[k], 299, BAR + 1 + k * 8, 0, colormap);
+			}
+		}
+	}
+
+	// the player's face: looking around, hurt, grinning at new weapons, dead
+	method face(Renderer renderer, Player player, World world) : void {
+		int[] pixels = renderer.pixels;
+		if(--this.lookTimer <= 0) {
+			this.lookTimer = 60 + world.random.nextInt(60);
+			this.look = world.random.nextInt(3) - 1;
+		}
+		int cx = 202;
+		int cy = BAR + 16;
+		float hurt = 1.0 - player.health / 100.0;
+		for(int y = -12; y <= 12; y++) {
+			for(int x = -10; x <= 10; x++) {
+				float dx = x / 9.5;
+				float dy = y / 12.0;
+				if(dx * dx + dy * dy > 1.0) {
+					continue;
+				}
+				int color = Palette.rgb[Palette.color(Palette.SKIN, 0.62 - dx * 0.15 - dy * 0.1)];
+				if(y < -5 + (x * x) / 30) {
+					color = Palette.rgb[Palette.color(Palette.GREEN, 0.4 - dy * 0.15)];
+				}
+				if(hurt > 0.4 && Noise.value(x, y, 7) < (hurt - 0.4) * 0.6) {
+					color = 0x8c1010;
+				}
+				pixels[(cy + y) * Renderer.WIDTH + cx + x] = color;
+			}
+		}
+		int eye = 0x000000;
+		if(player.dead) {
+			for(int i = -2; i <= 2; i++) {
+				pixels[(cy - 1 + i) * Renderer.WIDTH + cx - 5 + i] = eye;
+				pixels[(cy - 1 - i) * Renderer.WIDTH + cx - 5 + i] = eye;
+				pixels[(cy - 1 + i) * Renderer.WIDTH + cx + 5 + i] = eye;
+				pixels[(cy - 1 - i) * Renderer.WIDTH + cx + 5 + i] = eye;
+			}
+			this.bar(pixels, cx - 4, cy + 7, 9, 2, 0x401010);
+			return;
+		}
+		int look = player.pain > 0 ? 0 : this.look;
+		this.bar(pixels, cx - 6, cy - 2, 4, 3, 0xffffff);
+		this.bar(pixels, cx + 3, cy - 2, 4, 3, 0xffffff);
+		this.bar(pixels, cx - 5 + look, cy - 2, 2, 3, eye);
+		this.bar(pixels, cx + 4 + look, cy - 2, 2, 3, eye);
+		if(player.pain > 20) {
+			this.bar(pixels, cx - 4, cy + 5, 9, 3, 0x300808);
+		} else if(player.bonus > 0) {
+			this.bar(pixels, cx - 5, cy + 5, 11, 2, 0xffffff);
+			this.bar(pixels, cx - 5, cy + 7, 11, 1, 0x501010);
+		} else {
+			this.bar(pixels, cx - 3, cy + 6, 7, 1, 0x501010);
+		}
+	}
+
+	method message(Renderer renderer, World world) : void {
+		if(world.messageTime > 0 && world.message != null) {
+			Font.shadow(renderer.pixels, Renderer.WIDTH, Renderer.HEIGHT, 4, 4, world.message, 0xf0f0f0, 1);
+		}
+	}
+
+	// the walls seen so far, north up, around the player
+	method automap(Renderer renderer, World world) : void {
+		int[] pixels = renderer.pixels;
+		Level level = world.level;
+		Player player = world.player;
+		int W = Renderer.WIDTH;
+		int scale = 5;
+		for(int i = 0; i < W * Renderer.VIEW; i++) {
+			pixels[i] = ((pixels[i] >> 2) & 0x3f3f3f);
+		}
+		float ox = 160.0 - player.x * scale;
+		float oy = Renderer.VIEW / 2.0 - player.y * scale;
+		for(int cell = 0; cell < Level.CELLS; cell++) {
+			int x = cell & 63;
+			int y = cell >> 6;
+			int sx = <int>(ox + x * scale);
+			int sy = <int>(oy + y * scale);
+			if(sx < -scale || sy < -scale || sx >= W || sy >= Renderer.VIEW) {
+				continue;
+			}
+			int kind = level.kind[cell];
+			if(!level.seen[cell]) {
+				continue;
+			}
+			if(kind == Level.WALL || kind == Level.PUSHING) {
+				int color = level.texture[cell] == Textures.EXIT || level.texture[cell] == Textures.EXIT_ON ? 0x40ff40 : 0xc8c8c8;
+				if(x > 0 && level.kind[cell - 1] != Level.WALL) {
+					this.line(pixels, sx, sy, 1, scale, color);
+				}
+				if(x < 63 && level.kind[cell + 1] != Level.WALL) {
+					this.line(pixels, sx + scale - 1, sy, 1, scale, color);
+				}
+				if(y > 0 && level.kind[cell - 64] != Level.WALL) {
+					this.line(pixels, sx, sy, scale, 1, color);
+				}
+				if(y < 63 && level.kind[cell + 64] != Level.WALL) {
+					this.line(pixels, sx, sy + scale - 1, scale, 1, color);
+				}
+			} else if(kind == Level.DOOR) {
+				int key = level.doorKey[cell];
+				int color = key == Level.RED ? 0xff4040 : key == Level.BLUE ? 0x4060ff : key == Level.YELLOW ? 0xffe040 : 0xc09040;
+				if(level.doorVertical[cell]) {
+					this.line(pixels, sx + scale / 2, sy, 1, scale, color);
+				} else {
+					this.line(pixels, sx, sy + scale / 2, scale, 1, color);
+				}
+			}
+		}
+		// the player as an arrow
+		float dx = Math.cos(player.angle);
+		float dy = Math.sin(player.angle);
+		for(int i = -4; i <= 6; i++) {
+			this.plot(pixels, <int>(160.0 + dx * i), <int>(Renderer.VIEW / 2.0 + dy * i), 0x40ff40);
+		}
+		for(int i = 1; i <= 3; i++) {
+			this.plot(pixels, <int>(160.0 + dx * (6 - i) - dy * i), <int>(Renderer.VIEW / 2.0 + dy * (6 - i) + dx * i), 0x40ff40);
+			this.plot(pixels, <int>(160.0 + dx * (6 - i) + dy * i), <int>(Renderer.VIEW / 2.0 + dy * (6 - i) - dx * i), 0x40ff40);
+		}
+		Font.shadow(pixels, W, Renderer.HEIGHT, 4, Renderer.VIEW - 10, level.name, 0xf0c040, 1);
+	}
+
+	method line(int[] pixels, int x, int y, int w, int h, int color) : void {
+		for(int j = y; j < y + h; j++) {
+			for(int i = x; i < x + w; i++) {
+				this.plot(pixels, i, j, color);
+			}
+		}
+	}
+
+	method plot(int[] pixels, int x, int y, int color) : void {
+		if(x >= 0 && y >= 0 && x < Renderer.WIDTH && y < Renderer.VIEW) {
+			pixels[y * Renderer.WIDTH + x] = color;
+		}
+	}
+}

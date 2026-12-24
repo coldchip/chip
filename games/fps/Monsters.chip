@@ -1,0 +1,319 @@
+import Math;
+import Random;
+import Sprites;
+import Level;
+import Things;
+import World;
+import Player;
+
+/*
+	The monsters. Each waits until it sees or hears the player, then
+	chases them along the shortest path the level's flow field gives,
+	opening doors on the way, and attacks: soldiers and gunners shoot,
+	imps throw fireballs and claw, demons bite, the overlord fires rockets.
+	A hit can stun them for a moment.
+*/
+class Monster extends Thing {
+	const int SOLDIER = 0;
+	const int IMP = 1;
+	const int DEMON = 2;
+	const int GUNNER = 3;
+	const int BOSS = 4;
+
+	const int IDLE = 0;
+	const int CHASE = 1;
+	const int AIM = 2;
+	const int ATTACK = 3;
+	const int PAIN = 4;
+	const int DYING = 5;
+	const int DEAD = 6;
+
+	int type;
+	int state;
+	int timer;
+	int base;
+	float speed;
+	int painChance;
+	int cooldown;
+	int reaction;
+	int shots;
+	int walk;
+	int sees;
+	int stuck;
+	float aimAngle;
+
+	method constructor(int type) : void {
+		this.type = type;
+		this.solid = true;
+		this.shootable = true;
+		switch(type) {
+			case SOLDIER:
+				this.health = 30;
+				this.speed = 0.032;
+				this.radius = 0.28;
+				this.painChance = 200;
+				this.base = Sprites.SOLDIER;
+			case IMP:
+				this.health = 60;
+				this.speed = 0.03;
+				this.radius = 0.3;
+				this.painChance = 200;
+				this.base = Sprites.IMP;
+			case DEMON:
+				this.health = 150;
+				this.speed = 0.065;
+				this.radius = 0.38;
+				this.painChance = 180;
+				this.base = Sprites.DEMON;
+			case GUNNER:
+				this.health = 70;
+				this.speed = 0.03;
+				this.radius = 0.32;
+				this.painChance = 170;
+				this.base = Sprites.GUNNER;
+			default:
+				this.health = 2500;
+				this.speed = 0.035;
+				this.radius = 0.6;
+				this.painChance = 12;
+				this.base = Sprites.BOSS;
+		}
+		this.sprite = this.base;
+	}
+
+	method monster() : int {
+		return true;
+	}
+
+	method alive() : int {
+		return this.state != DYING && this.state != DEAD;
+	}
+
+	// wakes up and goes after the player
+	method alert() : void {
+		if(this.state == IDLE) {
+			this.state = CHASE;
+			this.reaction = 8 + this.world.random.nextInt(20);
+		}
+	}
+
+	method canSeePlayer() : int {
+		Player player = this.world.player;
+		float dx = player.x - this.x;
+		float dy = player.y - this.y;
+		return dx * dx + dy * dy < 900.0 && this.world.level.canSee(this.x, this.y, player.x, player.y);
+	}
+
+	method tick() : void {
+		World world = this.world;
+		if(this.state == DEAD) {
+			return;
+		}
+		if(this.state == DYING) {
+			this.timer++;
+			int frame = this.timer / 7;
+			if(frame >= 3) {
+				this.state = DEAD;
+				this.sprite = this.base + Sprites.DEAD;
+			} else {
+				this.sprite = this.base + Sprites.DIE + frame;
+			}
+			return;
+		}
+		world.level.occupy(this.x, this.y, this.radius);
+		Player player = world.player;
+
+		if(this.state == IDLE) {
+			if((world.tick + <int>(this.x * 7.0)) % 5 == 0 && !player.dead && this.canSeePlayer()) {
+				this.alert();
+			}
+			return;
+		}
+		if(this.state == PAIN) {
+			if(--this.timer <= 0) {
+				this.state = CHASE;
+			}
+			return;
+		}
+		if(this.state == AIM) {
+			this.aimAngle = Math.atan2(player.y - this.y, player.x - this.x);
+			if(--this.timer <= 0) {
+				this.state = ATTACK;
+				this.sprite = this.base + Sprites.ATTACK;
+				this.shots = this.type == GUNNER ? 4 : this.type == BOSS ? 3 : 1;
+				this.attack();
+				this.timer = this.type == GUNNER ? 6 : this.type == BOSS ? 14 : 10;
+			}
+			return;
+		}
+		if(this.state == ATTACK) {
+			if(--this.timer <= 0) {
+				if(--this.shots > 0 && !player.dead) {
+					this.attack();
+					this.timer = this.type == GUNNER ? 6 : 14;
+					this.sprite = this.base + (this.shots % 2 == 0 ? Sprites.AIM : Sprites.ATTACK);
+				} else {
+					this.state = CHASE;
+					this.cooldown = this.attackDelay();
+				}
+			}
+			return;
+		}
+
+		// chasing
+		if(this.cooldown > 0) {
+			this.cooldown--;
+		}
+		if(this.reaction > 0) {
+			this.reaction--;
+		}
+		if(player.dead) {
+			this.sprite = this.base + Sprites.WALK;
+			return;
+		}
+		if(world.tick % 4 == 0) {
+			this.sees = this.canSeePlayer();
+		}
+		float dx = player.x - this.x;
+		float dy = player.y - this.y;
+		float distance = Math.sqrt(dx * dx + dy * dy);
+		if(this.reaction == 0 && this.cooldown == 0 && this.sees) {
+			int melee = this.type == DEMON || (this.type == IMP && distance < 1.2);
+			if(melee ? distance < this.radius + 0.75 : this.type != DEMON && world.random.nextInt(1000) < 1000 / (12 + <int>(distance * 3.0))) {
+				this.state = AIM;
+				this.timer = this.type == DEMON ? 8 : this.type == BOSS ? 18 : 14;
+				this.sprite = this.base + Sprites.AIM;
+				return;
+			}
+		}
+		this.move(world, distance);
+		this.walk++;
+		this.sprite = this.base + Sprites.WALK + (this.walk / 10) % 2;
+	}
+
+	method attackDelay() : int {
+		World world = this.world;
+		int delay = this.type == DEMON ? 20 : 35 + world.random.nextInt(50);
+		if(world.difficulty == 0) {
+			delay = delay * 3 / 2;
+		} else if(world.difficulty == 2) {
+			delay = delay * 2 / 3;
+		}
+		return delay;
+	}
+
+	// steps toward the player along the flow field, or straight at them when in sight and close
+	method move(World world, float distance) : void {
+		Level level = world.level;
+		Player player = world.player;
+		float speed = this.speed * (world.difficulty == 2 ? 1.15 : 1.0);
+		float tx = player.x;
+		float ty = player.y;
+		int here = level.cell(this.x, this.y);
+		if(!this.sees || distance > 5.0 || this.stuck > 0) {
+			int best = -1;
+			int bestDistance = level.distance[here];
+			for(int k = 0; k < 9; k++) {
+				int ox = k % 3 - 1;
+				int oy = k / 3 - 1;
+				int next = here + oy * Level.SIZE + ox;
+				int d = level.distance[next];
+				if(k == 4 || d < 0 || (bestDistance >= 0 && d >= bestDistance)) {
+					continue;
+				}
+				// no cutting corners
+				if(ox != 0 && oy != 0 && (level.solid(here + ox) || level.solid(here + oy * Level.SIZE))) {
+					continue;
+				}
+				best = next;
+				bestDistance = d;
+			}
+			if(best >= 0) {
+				if(level.kind[best] == Level.DOOR && level.door[best] < 0.9) {
+					level.openDoor(best);
+				}
+				tx = (best & 63) + 0.5;
+				ty = (best >> 6) + 0.5;
+			}
+			if(this.stuck > 0) {
+				this.stuck--;
+			}
+		}
+		float mx = tx - this.x;
+		float my = ty - this.y;
+		float length = Math.sqrt(mx * mx + my * my);
+		if(length < 0.01 || distance < this.radius + player.radius + 0.1) {
+			return;
+		}
+		mx = mx / length * speed;
+		my = my / length * speed;
+		int moved = false;
+		if(!level.blocked(this.x + mx, this.y, this.radius) && !world.bumps(this, this.x + mx, this.y)) {
+			this.x += mx;
+			moved = true;
+		}
+		if(!level.blocked(this.x, this.y + my, this.radius) && !world.bumps(this, this.x, this.y + my)) {
+			this.y += my;
+			moved = true;
+		}
+		if(!moved) {
+			this.stuck = 30;
+		}
+	}
+
+	method attack() : void {
+		World world = this.world;
+		Player player = world.player;
+		float angle = this.aimAngle;
+		switch(this.type) {
+			case SOLDIER, GUNNER:
+				world.monsterShot(this, angle, 3 * (1 + world.random.nextInt(5)));
+			case IMP:
+				if(this.distanceTo(player.x, player.y) < this.radius + 1.0) {
+					player.hurt(3 * (1 + world.random.nextInt(8)), this);
+				} else {
+					world.add(new Projectile(Projectile.FIREBALL, this, angle, 0.16, 3 * (1 + world.random.nextInt(8)), 0.0));
+				}
+			case DEMON:
+				if(this.distanceTo(player.x, player.y) < this.radius + 0.9) {
+					player.hurt(4 * (1 + world.random.nextInt(10)), this);
+				}
+			default:
+				float spread = (world.random.nextDouble() - 0.5) * 0.12;
+				world.add(new Projectile(Projectile.BOSS_SHOT, this, angle + spread, 0.22, 20 + world.random.nextInt(40), 1.6));
+		}
+	}
+
+	method hurt(int damage, Thing source) : void {
+		if(!this.alive()) {
+			return;
+		}
+		World world = this.world;
+		this.health -= damage;
+		if(this.health <= 0) {
+			this.state = DYING;
+			this.timer = 0;
+			this.solid = false;
+			this.shootable = false;
+			this.sprite = this.base + Sprites.DIE;
+			world.kills++;
+			if(this.type == SOLDIER) {
+				world.drop(this, Pickup.CLIP);
+			} else if(this.type == GUNNER) {
+				world.drop(this, Pickup.BULLETS);
+			} else if(this.type == BOSS) {
+				world.bossKilled();
+			}
+			return;
+		}
+		if(this.state == IDLE) {
+			this.alert();
+			this.reaction = 0;
+		}
+		if(world.random.nextInt(256) < this.painChance) {
+			this.state = PAIN;
+			this.timer = 8;
+			this.sprite = this.base + Sprites.PAIN;
+		}
+	}
+}

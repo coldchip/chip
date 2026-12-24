@@ -1,0 +1,436 @@
+import Math;
+import String;
+import Convert;
+import Window;
+import Palette;
+import Font;
+import Textures;
+import Renderer;
+import Hud;
+import Level;
+import Maps;
+import Things;
+import Monsters;
+import Player;
+import World;
+import Weapons;
+import Input;
+
+/*
+	The game around the levels: the title screen and its menus, playing,
+	the pause menu, the tally after each level, dying and starting the
+	level over, and the end.
+*/
+class Game {
+	const int TITLE = 0;
+	const int SKILL = 1;
+	const int HELP = 2;
+	const int PLAYING = 3;
+	const int PAUSED = 4;
+	const int TALLY = 5;
+	const int VICTORY = 6;
+
+	int state;
+	int choice;
+	int running;
+	int ticks;
+	int difficulty;
+	int levelIndex;
+	int automap;
+	int stateTime;
+	int victoryTime;
+	int seed;
+
+	Renderer renderer;
+	Hud hud;
+	Input input;
+	Player player;
+	World world;
+	World demo;
+	float demoAngle;
+
+	// the player as the level started, for starting over after dying
+	Player saved;
+	// the tally of the level just finished, and of the whole game
+	int[] tally;
+	int[] total;
+
+	method constructor() : void {
+		this.renderer = new Renderer();
+		this.hud = new Hud();
+		this.input = new Input();
+		this.player = new Player();
+		this.saved = new Player();
+		this.tally = new int[](6);
+		this.total = new int[](6);
+		this.running = true;
+		this.difficulty = World.NORMAL;
+		this.seed = 1;
+		this.title();
+	}
+
+	method title() : void {
+		this.state = TITLE;
+		this.choice = 0;
+		this.world = null;
+		this.demo = new World(Maps.load(0), new Player(), World.NORMAL, 1);
+		this.demoAngle = this.demo.player.angle;
+	}
+
+	method newGame(int difficulty) : void {
+		this.difficulty = difficulty;
+		this.player.reset();
+		this.levelIndex = 0;
+		for(int i = 0; i < 6; i++) {
+			this.total[i] = 0;
+		}
+		this.startLevel();
+	}
+
+	method startLevel() : void {
+		this.player.revive();
+		this.copy(this.player, this.saved);
+		this.world = new World(Maps.load(this.levelIndex), this.player, this.difficulty, this.seed + this.levelIndex * 7919);
+		this.world.say((new String("Entering ") + this.world.level.name).getBytes());
+		this.state = PLAYING;
+		this.stateTime = 0;
+		this.victoryTime = 0;
+		this.automap = false;
+		this.demo = null;
+		this.input.releaseAll();
+	}
+
+	method restartLevel() : void {
+		this.copy(this.saved, this.player);
+		this.startLevel();
+	}
+
+	// health, armor, ammo and weapons from one player to another
+	method copy(Player from, Player to) : void {
+		to.health = from.health;
+		to.armor = from.armor;
+		to.armorClass = from.armorClass;
+		for(int i = 0; i < 4; i++) {
+			to.ammo[i] = from.ammo[i];
+		}
+		for(int w = 0; w < Weapons.COUNT; w++) {
+			to.weapons[w] = from.weapons[w];
+		}
+		to.weapon = from.weapon;
+	}
+
+	// whether the mouse should turn the view now
+	method wantsMouse() : int {
+		return this.state == PLAYING;
+	}
+
+	method menuItems() : int {
+		switch(this.state) {
+			case TITLE:
+				return 3;
+			case SKILL:
+				return 3;
+			case PAUSED:
+				return 4;
+		}
+		return 0;
+	}
+
+	// a key or button going down (code) or up (-code)
+	method event(int code) : void {
+		int down = code > 0;
+		int key = down ? code : -code;
+		if(this.state == PLAYING) {
+			if(down && key == Key.ESCAPE) {
+				this.state = PAUSED;
+				this.choice = 0;
+				this.input.releaseAll();
+				return;
+			}
+			if(down && key == Key.TAB) {
+				this.automap = !this.automap;
+				return;
+			}
+			if(down && this.player.dead && this.player.deathTime > 50 && (key == Key.ENTER || key == Key.SPACE || key == Key.MOUSE_LEFT || key == Key.CONTROL || key == 'e')) {
+				this.restartLevel();
+				return;
+			}
+			this.input.key(key, down);
+			return;
+		}
+		if(!down) {
+			return;
+		}
+		if(this.state == HELP) {
+			this.state = this.world != null ? PAUSED : TITLE;
+			return;
+		}
+		if(this.state == TALLY) {
+			if(this.stateTime > 30) {
+				this.levelIndex++;
+				if(this.levelIndex >= Maps.COUNT) {
+					this.state = VICTORY;
+					this.stateTime = 0;
+				} else {
+					this.startLevel();
+				}
+			}
+			return;
+		}
+		if(this.state == VICTORY) {
+			if(this.stateTime > 60) {
+				this.title();
+			}
+			return;
+		}
+		int items = this.menuItems();
+		if(key == Key.UP || key == 'w' || key == Key.WHEEL_UP) {
+			this.choice = (this.choice + items - 1) % items;
+		} else if(key == Key.DOWN || key == 's' || key == Key.WHEEL_DOWN) {
+			this.choice = (this.choice + 1) % items;
+		} else if(key == Key.ESCAPE) {
+			if(this.state == PAUSED) {
+				this.state = PLAYING;
+			} else if(this.state == SKILL) {
+				this.state = TITLE;
+				this.choice = 0;
+			}
+		} else if(key == Key.ENTER || key == Key.SPACE || key == Key.MOUSE_LEFT) {
+			this.choose();
+		}
+	}
+
+	method choose() : void {
+		if(this.state == TITLE) {
+			if(this.choice == 0) {
+				this.state = SKILL;
+				this.choice = 1;
+			} else if(this.choice == 1) {
+				this.state = HELP;
+			} else {
+				this.running = false;
+			}
+		} else if(this.state == SKILL) {
+			this.newGame(this.choice);
+		} else if(this.state == PAUSED) {
+			if(this.choice == 0) {
+				this.state = PLAYING;
+			} else if(this.choice == 1) {
+				this.restartLevel();
+			} else if(this.choice == 2) {
+				this.state = HELP;
+			} else {
+				this.title();
+			}
+		}
+	}
+
+	// one tick, 1/60 of a second
+	method tick() : void {
+		this.ticks++;
+		this.stateTime++;
+		if(this.demo != null) {
+			this.demoAngle += 0.0025;
+			this.demo.tick++;
+			this.demo.level.update();
+		}
+		if(this.state != PLAYING) {
+			return;
+		}
+		World world = this.world;
+		this.input.prepare();
+		world.update(this.input);
+		if(world.finished) {
+			this.finishLevel();
+		} else if(world.bossDead && Maps.final(this.levelIndex) && ++this.victoryTime > 240) {
+			this.finishLevel();
+		}
+	}
+
+	method finishLevel() : void {
+		World world = this.world;
+		this.tally[0] = world.kills;
+		this.tally[1] = world.totalKills;
+		this.tally[2] = world.items;
+		this.tally[3] = world.totalItems;
+		this.tally[4] = world.secrets;
+		this.tally[5] = world.level.secretCount;
+		for(int i = 0; i < 6; i++) {
+			this.total[i] += this.tally[i];
+		}
+		this.state = TALLY;
+		this.stateTime = 0;
+	}
+
+	method render() : void {
+		Renderer renderer = this.renderer;
+		int[] pixels = renderer.pixels;
+		if(this.state == PLAYING || this.state == PAUSED || (this.state == HELP && this.world != null)) {
+			this.renderPlay();
+			if(this.state == PAUSED) {
+				renderer.dim(0, Renderer.HEIGHT, 1);
+				this.menu("PAUSED", "RESUME", "RESTART LEVEL", "CONTROLS", "QUIT TO TITLE");
+			} else if(this.state == HELP) {
+				this.help();
+			}
+			return;
+		}
+		if(this.state == TALLY || this.state == VICTORY) {
+			this.renderTally();
+			return;
+		}
+		// the title, over a slow look around the first level
+		World demo = this.demo;
+		renderer.render(demo.level, demo.things, demo.player.x, demo.player.y, this.demoAngle, 0.5, 0, 0, Palette.NORMAL);
+		renderer.dim(0, Renderer.HEIGHT, 1);
+		this.logo();
+		if(this.state == TITLE) {
+			this.menu(null, "NEW GAME", "CONTROLS", "QUIT", null);
+		} else if(this.state == SKILL) {
+			this.menu("CHOOSE YOUR SKILL", "EASY", "NORMAL", "HARD", null);
+			char[] about = this.choice == 0 ? "FEWER MONSTERS, MORE AMMO, HALF THE DAMAGE" : this.choice == 1 ? "AS IT WAS MEANT TO BE PLAYED" : "FASTER, ANGRIER, DEADLIER MONSTERS";
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 186, about, 0xa0a0a0, 1);
+		} else {
+			this.help();
+		}
+	}
+
+	method renderPlay() : void {
+		Renderer renderer = this.renderer;
+		World world = this.world;
+		Player player = this.player;
+		int tint = Palette.NORMAL;
+		if(player.pain > 0) {
+			tint = Palette.PAIN + Math.min(Palette.PAIN_LEVELS - 1, player.pain / 12);
+		} else if(player.bonus > 0) {
+			tint = Palette.BONUS + (player.bonus > 3 ? 1 : 0);
+		}
+		renderer.render(world.level, world.things, player.x, player.y, player.angle, player.eye, <int>player.pitch, world.lighten > 0 ? 6 : 0, tint);
+		if(this.automap) {
+			this.hud.automap(renderer, world);
+		} else {
+			this.hud.weapon(renderer, player, world);
+			if(!player.dead) {
+				this.hud.crosshair(renderer);
+			}
+		}
+		this.hud.status(renderer, player, world);
+		this.hud.message(renderer, world);
+		int[] pixels = renderer.pixels;
+		if(player.dead && player.deathTime > 50) {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 60, "YOU DIED", 0xff3020, 3);
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 92, "PRESS FIRE TO TRY AGAIN", 0xe0e0e0, 1);
+		}
+		if(world.bossDead && Maps.final(this.levelIndex)) {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 60, "THE OVERLORD IS DEAD", 0xf0c040, 2);
+		}
+	}
+
+	method logo() : void {
+		int[] pixels = this.renderer.pixels;
+		int left = 160 - Font.width("OUTPOST 9", 5) / 2;
+		Font.draw(pixels, Renderer.WIDTH, Renderer.HEIGHT, left + 3, 23, "OUTPOST 9", 0x200000, 5);
+		Font.draw(pixels, Renderer.WIDTH, Renderer.HEIGHT, left, 20, "OUTPOST 9", 0xd83018, 5);
+		// a lighter top half
+		for(int y = 20; y < 20 + 15; y++) {
+			for(int x = 0; x < Renderer.WIDTH; x++) {
+				if(pixels[y * Renderer.WIDTH + x] == 0xd83018) {
+					pixels[y * Renderer.WIDTH + x] = 0xff8040;
+				}
+			}
+		}
+		Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 62, "A FIRST PERSON SHOOTER WRITTEN IN CHIP", 0xc0c0c0, 1);
+	}
+
+	method menu(char[] heading, char[] a, char[] b, char[] c, char[] d) : void {
+		int[] pixels = this.renderer.pixels;
+		int y = 92;
+		if(heading != null) {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 76, heading, 0xf0c040, 2);
+			y = 102;
+		}
+		for(int i = 0; i < 4; i++) {
+			char[] item = i == 0 ? a : i == 1 ? b : i == 2 ? c : d;
+			if(item == null) {
+				continue;
+			}
+			int selected = i == this.choice;
+			int color = selected ? 0xffffff : 0x909090;
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, y + i * 18, item, color, 2);
+			if(selected && (this.ticks / 16) % 2 == 0) {
+				int w = Font.width(item, 2);
+				Font.draw(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160 - w / 2 - 20, y + i * 18, ">", 0xff4020, 2);
+				Font.draw(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160 + w / 2 + 8, y + i * 18, "<", 0xff4020, 2);
+			}
+		}
+	}
+
+	method help() : void {
+		Renderer renderer = this.renderer;
+		int[] pixels = renderer.pixels;
+		renderer.dim(0, Renderer.HEIGHT, 2);
+		Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 10, "CONTROLS", 0xf0c040, 2);
+		int y = 34;
+		this.helpLine(y, "W A S D, ARROWS", "MOVE, TURN");
+		this.helpLine(y + 12, "MOUSE", "TURN AND LOOK");
+		this.helpLine(y + 24, "LEFT BUTTON, CTRL", "FIRE");
+		this.helpLine(y + 36, "E, SPACE, RIGHT BUTTON", "OPEN DOORS, USE SWITCHES");
+		this.helpLine(y + 48, "1 - 6, WHEEL, Q, R", "CHOOSE A WEAPON");
+		this.helpLine(y + 60, "SHIFT", "WALK");
+		this.helpLine(y + 72, "ALT + ARROWS", "SIDESTEP");
+		this.helpLine(y + 84, "TAB", "MAP");
+		this.helpLine(y + 96, "ESC", "MENU");
+		Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 150, "FIND THE EXIT SWITCH ON EVERY LEVEL. WALLS", 0xb0b0b0, 1);
+		Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 160, "THAT LOOK ODD MAY HIDE SECRETS: TRY TO USE THEM.", 0xb0b0b0, 1);
+		Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 184, "PRESS ANY KEY", 0x808080, 1);
+	}
+
+	method helpLine(int y, char[] keys, char[] action) : void {
+		int[] pixels = this.renderer.pixels;
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160 - 6 - Font.width(keys, 1), y, keys, 0xffffff, 1);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 166, y, action, 0x90c0ff, 1);
+	}
+
+	// a percentage that counts up while the tally shows
+	method percent(int done, int all, int start) : String {
+		int value = all == 0 ? 100 : done * 100 / all;
+		int shown = Math.min(value, Math.max(0, (this.stateTime - start) * 2));
+		return new String() + shown + "%";
+	}
+
+	method renderTally() : void {
+		Renderer renderer = this.renderer;
+		int[] pixels = renderer.pixels;
+		// a dark background of stone
+		int[] colormap = Palette.colormaps[Palette.NORMAL];
+		for(int y = 0; y < Renderer.HEIGHT; y++) {
+			for(int x = 0; x < Renderer.WIDTH; x++) {
+				int texel = Textures.walls[Textures.BRICK * 4096 + (x & 63) * 64 + (y & 63)];
+				pixels[y * Renderer.WIDTH + x] = colormap[(20 << 8) | texel];
+			}
+		}
+		int[] numbers = this.state == VICTORY ? this.total : this.tally;
+		if(this.state == VICTORY) {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 18, "VICTORY", 0xf0c040, 4);
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 54, "THE OVERLORD IS DEAD AND OUTPOST 9 IS SAFE.", 0xe0e0e0, 1);
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 66, "THANK YOU FOR PLAYING.", 0xe0e0e0, 1);
+		} else {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 18, this.world.level.name, 0xf0c040, 2);
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 40, "COMPLETED", 0xe0e0e0, 2);
+		}
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 90, 90, "KILLS", 0xff4030, 2);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 90, 112, "ITEMS", 0xff4030, 2);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 90, 134, "SECRETS", 0xff4030, 2);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 190, 90, this.percent(numbers[0], numbers[1], 20), 0xffffff, 2);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 190, 112, this.percent(numbers[2], numbers[3], 70), 0xffffff, 2);
+		Font.shadow(pixels, Renderer.WIDTH, Renderer.HEIGHT, 190, 134, this.percent(numbers[4], numbers[5], 120), 0xffffff, 2);
+		if(this.state == TALLY && this.world != null) {
+			int seconds = this.world.tick / 60;
+			String time = new String("TIME ") + seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 160, time, 0xc0c0c0, 1);
+		}
+		if((this.ticks / 20) % 2 == 0 && this.stateTime > 60) {
+			Font.centered(pixels, Renderer.WIDTH, Renderer.HEIGHT, 160, 184, "PRESS ENTER", 0x909090, 1);
+		}
+	}
+}

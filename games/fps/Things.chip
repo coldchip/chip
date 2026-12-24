@@ -1,0 +1,258 @@
+import Math;
+import Sprites;
+import World;
+import Player;
+
+/*
+	Anything in the level that is not a wall: the player, monsters,
+	pickups, decorations, projectiles and effects. x, y is the center,
+	radius the size for collisions and hits, z how high above the floor its
+	sprite starts.
+*/
+class Thing {
+	World world;
+	float x;
+	float y;
+	float z;
+	float radius;
+	int sprite;
+	int bright;
+	int solid;
+	int shootable;
+	int health;
+	int removed;
+
+	method constructor() : void {
+		this.sprite = -1;
+		this.radius = 0.3;
+	}
+
+	method tick() : void {
+	}
+
+	method hurt(int damage, Thing source) : void {
+	}
+
+	method monster() : int {
+		return false;
+	}
+
+	method distanceTo(float x, float y) : float {
+		float dx = x - this.x;
+		float dy = y - this.y;
+		return Math.sqrt(dx * dx + dy * dy);
+	}
+}
+
+// something the player picks up by walking over it
+class Pickup extends Thing {
+	const int STIMPACK = 0;
+	const int MEDKIT = 1;
+	const int MEGA = 2;
+	const int ARMOR = 3;
+	const int MEGA_ARMOR = 4;
+	const int CLIP = 5;
+	const int BULLETS = 6;
+	const int SHELLS = 7;
+	const int SHELL_BOX = 8;
+	const int ROCKET = 9;
+	const int ROCKET_BOX = 10;
+	const int CELL = 11;
+	const int CELL_PACK = 12;
+	const int SHOTGUN = 13;
+	const int CHAINGUN = 14;
+	const int LAUNCHER = 15;
+	const int PLASMA = 16;
+	const int RED_KEY = 17;
+	const int BLUE_KEY = 18;
+	const int YELLOW_KEY = 19;
+	// dropped by monsters, not counted as items of the level
+	int dropped;
+	int kind;
+
+	method constructor(int kind) : void {
+		this.kind = kind;
+		this.sprite = Sprites.STIMPACK + kind;
+		this.radius = 0.35;
+		this.bright = kind == MEGA || kind == CELL || kind == CELL_PACK;
+	}
+
+	method tick() : void {
+		Player player = this.world.player;
+		if(player.dead) {
+			return;
+		}
+		float dx = player.x - this.x;
+		float dy = player.y - this.y;
+		if(dx * dx + dy * dy < 0.4 && player.take(this.kind)) {
+			this.removed = true;
+			if(!this.dropped) {
+				this.world.items++;
+			}
+		}
+	}
+}
+
+// things that stand around: lamps, pillars, trees, torches, corpses and barrels that explode
+class Decoration extends Thing {
+	const int BARREL = 0;
+	const int LAMP = 1;
+	const int PILLAR = 2;
+	const int TREE = 3;
+	const int TORCH = 4;
+	const int CORPSE = 5;
+	const int BLOOD = 6;
+
+	int kind;
+	int fuse;
+	Thing blamed;
+
+	method constructor(int kind) : void {
+		this.kind = kind;
+		this.solid = kind <= TORCH;
+		this.radius = kind == BARREL ? 0.3 : kind == TREE ? 0.25 : 0.2;
+		switch(kind) {
+			case BARREL:
+				this.sprite = Sprites.BARREL;
+				this.shootable = true;
+				this.health = 20;
+			case LAMP:
+				this.sprite = Sprites.LAMP;
+				this.bright = true;
+			case PILLAR:
+				this.sprite = Sprites.PILLAR;
+			case TREE:
+				this.sprite = Sprites.TREE;
+			case TORCH:
+				this.sprite = Sprites.TORCH;
+				this.bright = true;
+			case CORPSE:
+				this.sprite = Sprites.CORPSE;
+			default:
+				this.sprite = Sprites.BLOOD;
+		}
+	}
+
+	method tick() : void {
+		if(this.kind == TORCH) {
+			this.sprite = Sprites.TORCH + (this.world.tick / 8) % 2;
+		}
+		if(this.fuse > 0 && --this.fuse == 0) {
+			this.removed = true;
+			this.world.explode(this.x, this.y, 2.5, 120, this.blamed);
+		}
+	}
+
+	method hurt(int damage, Thing source) : void {
+		if(this.kind != BARREL || this.fuse > 0) {
+			return;
+		}
+		this.health -= damage;
+		if(this.health <= 0) {
+			// a moment later, so barrels next to it go off one after another
+			this.fuse = 6;
+			this.blamed = source;
+			this.shootable = false;
+		}
+	}
+}
+
+// a fireball, rocket or plasma bolt
+class Projectile extends Thing {
+	const int FIREBALL = 0;
+	const int ROCKET = 1;
+	const int PLASMA = 2;
+	const int BOSS_SHOT = 3;
+
+	int kind;
+	float dx;
+	float dy;
+	Thing owner;
+	int damage;
+	float splash;
+	int life;
+
+	method constructor(int kind, Thing owner, float angle, float speed, int damage, float splash) : void {
+		this.kind = kind;
+		this.owner = owner;
+		this.dx = Math.cos(angle) * speed;
+		this.dy = Math.sin(angle) * speed;
+		this.damage = damage;
+		this.splash = splash;
+		this.radius = 0.12;
+		this.bright = kind != ROCKET;
+		this.z = 0.32;
+		this.x = owner.x + Math.cos(angle) * (owner.radius + 0.15);
+		this.y = owner.y + Math.sin(angle) * (owner.radius + 0.15);
+		this.life = 600;
+		this.sprite = kind == FIREBALL ? Sprites.FIREBALL : kind == ROCKET ? Sprites.ROCKET : kind == PLASMA ? Sprites.PLASMA : Sprites.BOSS_SHOT;
+	}
+
+	method tick() : void {
+		World world = this.world;
+		if(--this.life <= 0) {
+			this.removed = true;
+			return;
+		}
+		if(this.kind == FIREBALL || this.kind == PLASMA) {
+			this.sprite = (this.kind == FIREBALL ? Sprites.FIREBALL : Sprites.PLASMA) + (world.tick / 4) % 2;
+		}
+		if(this.kind == ROCKET && world.tick % 3 == 0) {
+			world.effect(this.x - this.dx, this.y - this.dy, this.z + 0.05, Sprites.PUFF, 3, 4, false);
+		}
+		for(int step = 0; step < 4; step++) {
+			this.x += this.dx / 4.0;
+			this.y += this.dy / 4.0;
+			if(world.level.solidAt(this.x, this.y)) {
+				this.x -= this.dx / 4.0;
+				this.y -= this.dy / 4.0;
+				this.burst(null);
+				return;
+			}
+			Thing hit = world.thingAt(this.x, this.y, this.radius, this.owner);
+			if(hit != null) {
+				hit.hurt(this.damage, this.owner);
+				this.burst(hit);
+				return;
+			}
+		}
+	}
+
+	method burst(Thing hit) : void {
+		this.removed = true;
+		World world = this.world;
+		if(this.splash > 0.0) {
+			world.explode(this.x, this.y, this.splash, this.damage, this.owner);
+		} else if(this.kind == PLASMA) {
+			world.effect(this.x, this.y, this.z - 0.08, Sprites.SPARK, 2, 4, true);
+		} else {
+			world.effect(this.x, this.y, this.z - 0.2, Sprites.EXPLOSION, 3, 4, true);
+		}
+	}
+}
+
+// a short animation: smoke, blood, explosions
+class Effect extends Thing {
+	int first;
+	int frames;
+	int speed;
+	int age;
+
+	method constructor(int first, int frames, int speed) : void {
+		this.first = first;
+		this.frames = frames;
+		this.speed = speed;
+		this.sprite = first;
+	}
+
+	method tick() : void {
+		this.age++;
+		int frame = this.age / this.speed;
+		if(frame >= this.frames) {
+			this.removed = true;
+		} else {
+			this.sprite = this.first + frame;
+			this.z += 0.004;
+		}
+	}
+}

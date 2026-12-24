@@ -1,0 +1,224 @@
+import Math;
+import Palette;
+
+/*
+	A picture of palette indexes, stored column by column (index x * h + y)
+	because walls and sprites are drawn in columns. 0 is clear. The drawing
+	methods are for generating the art and clip to the picture.
+*/
+class Image {
+	int w;
+	int h;
+	char[] p;
+
+	method constructor(int w, int h) : void {
+		this.w = w;
+		this.h = h;
+		this.p = new char[](w * h);
+	}
+
+	method get(int x, int y) : int {
+		if(x < 0 || y < 0 || x >= this.w || y >= this.h) {
+			return 0;
+		}
+		return this.p[x * this.h + y];
+	}
+
+	method set(int x, int y, int c) : void {
+		if(x >= 0 && y >= 0 && x < this.w && y < this.h) {
+			this.p[x * this.h + y] = <char>c;
+		}
+	}
+
+	method fill(int c) : void {
+		for(int i = 0; i < this.p.count; i++) {
+			this.p[i] = <char>c;
+		}
+	}
+
+	method rect(int x, int y, int w, int h, int c) : void {
+		for(int i = x; i < x + w; i++) {
+			for(int j = y; j < y + h; j++) {
+				this.set(i, j, c);
+			}
+		}
+	}
+
+	// a filled ellipse around cx, cy
+	method ellipse(float cx, float cy, float rx, float ry, int c) : void {
+		for(int x = <int>(cx - rx - 1.0); x <= <int>(cx + rx + 1.0); x++) {
+			for(int y = <int>(cy - ry - 1.0); y <= <int>(cy + ry + 1.0); y++) {
+				float dx = (x + 0.5 - cx) / rx;
+				float dy = (y + 0.5 - cy) / ry;
+				if(dx * dx + dy * dy <= 1.0) {
+					this.set(x, y, c);
+				}
+			}
+		}
+	}
+
+	// an ellipse shaded like a ball lit from the upper left
+	method ball(float cx, float cy, float rx, float ry, int ramp, float bright) : void {
+		for(int x = <int>(cx - rx - 1.0); x <= <int>(cx + rx + 1.0); x++) {
+			for(int y = <int>(cy - ry - 1.0); y <= <int>(cy + ry + 1.0); y++) {
+				float dx = (x + 0.5 - cx) / rx;
+				float dy = (y + 0.5 - cy) / ry;
+				float d = dx * dx + dy * dy;
+				if(d <= 1.0) {
+					float nz = Math.sqrt(1.0 - d);
+					float lit = 0.5 + 0.5 * (-0.45 * dx - 0.55 * dy + 0.7 * nz);
+					this.set(x, y, Palette.color(ramp, bright * (0.35 + 0.75 * lit)));
+				}
+			}
+		}
+	}
+
+	// a rectangle with a lighter top and left edge and a darker bottom and right edge
+	method box(int x, int y, int w, int h, int ramp, float bright) : void {
+		for(int i = 0; i < w; i++) {
+			for(int j = 0; j < h; j++) {
+				float b = bright;
+				if(i == 0 || j == 0) {
+					b = bright * 1.25;
+				} else if(i == w - 1 || j == h - 1) {
+					b = bright * 0.6;
+				}
+				this.set(x + i, y + j, Palette.color(ramp, b));
+			}
+		}
+	}
+
+	// a cylinder lying along y, shaded across x
+	method tube(int x, int y, int w, int h, int ramp, float bright) : void {
+		for(int i = 0; i < w; i++) {
+			float u = (i + 0.5) / w * 2.0 - 1.0;
+			float lit = Math.sqrt(1.0 - u * u) * 0.8 + 0.2 - 0.25 * u;
+			for(int j = 0; j < h; j++) {
+				this.set(x + i, y + j, Palette.color(ramp, bright * lit));
+			}
+		}
+	}
+
+	method line(float x0, float y0, float x1, float y1, int c) : void {
+		float dx = x1 - x0;
+		float dy = y1 - y0;
+		int steps = <int>(Math.max(Math.abs(dx), Math.abs(dy)) * 2.0) + 1;
+		for(int i = 0; i <= steps; i++) {
+			float t = <float>i / steps;
+			this.set(<int>Math.floor(x0 + dx * t), <int>Math.floor(y0 + dy * t), c);
+		}
+	}
+
+	method thickLine(float x0, float y0, float x1, float y1, float r, int c) : void {
+		float dx = x1 - x0;
+		float dy = y1 - y0;
+		int steps = <int>(Math.max(Math.abs(dx), Math.abs(dy))) + 1;
+		for(int i = 0; i <= steps; i++) {
+			float t = <float>i / steps;
+			this.ellipse(x0 + dx * t, y0 + dy * t, r, r, c);
+		}
+	}
+
+	method triangle(float x0, float y0, float x1, float y1, float x2, float y2, int c) : void {
+		int left = <int>Math.floor(Math.min(x0, Math.min(x1, x2)));
+		int right = <int>Math.floor(Math.max(x0, Math.max(x1, x2)));
+		int top = <int>Math.floor(Math.min(y0, Math.min(y1, y2)));
+		int bottom = <int>Math.floor(Math.max(y0, Math.max(y1, y2)));
+		float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+		if(area == 0.0) {
+			return;
+		}
+		for(int x = left; x <= right; x++) {
+			for(int y = top; y <= bottom; y++) {
+				float px = x + 0.5;
+				float py = y + 0.5;
+				float a = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area;
+				float b = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area;
+				if(a >= 0.0 && b >= 0.0 && a + b <= 1.0) {
+					this.set(x, y, c);
+				}
+			}
+		}
+	}
+
+	// moves each drawn pixel's level up or down by noise, within its ramp
+	method grain(int amount, int seed) : void {
+		for(int x = 0; x < this.w; x++) {
+			for(int y = 0; y < this.h; y++) {
+				int c = this.get(x, y);
+				if(c == 0) {
+					continue;
+				}
+				int level = (c & 15) + <int>((Noise.value(x, y, seed) - 0.5) * 2.0 * amount + 0.5);
+				if(level < 1) {
+					level = 1;
+				}
+				if(level > 15) {
+					level = 15;
+				}
+				this.set(x, y, (c & 0xf0) | level);
+			}
+		}
+	}
+
+	// a dark edge around everything drawn, so sprites stand out
+	method outline() : void {
+		Image copy = this.copy();
+		for(int x = 0; x < this.w; x++) {
+			for(int y = 0; y < this.h; y++) {
+				if(copy.get(x, y) == 0 && (copy.get(x - 1, y) != 0 || copy.get(x + 1, y) != 0 || copy.get(x, y - 1) != 0 || copy.get(x, y + 1) != 0)) {
+					this.set(x, y, Palette.color(Palette.GRAY, 0.05));
+				}
+			}
+		}
+	}
+
+	method copy() : Image {
+		Image copy = new Image(this.w, this.h);
+		for(int i = 0; i < this.p.count; i++) {
+			copy.p[i] = this.p[i];
+		}
+		return copy;
+	}
+
+	// another image's drawn pixels over this one, its top left at x, y, mirrored if flip
+	method draw(Image other, int x, int y, int flip) : void {
+		for(int i = 0; i < other.w; i++) {
+			for(int j = 0; j < other.h; j++) {
+				int c = other.p[i * other.h + j];
+				if(c != 0) {
+					this.set(flip ? x + other.w - 1 - i : x + i, y + j, c);
+				}
+			}
+		}
+	}
+
+	// this picture mirrored left to right
+	method mirrored() : Image {
+		Image m = new Image(this.w, this.h);
+		m.draw(this, 0, 0, true);
+		return m;
+	}
+
+	// every pixel of a ramp changed to another ramp
+	method recolor(int from, int to) : void {
+		for(int i = 0; i < this.p.count; i++) {
+			int c = this.p[i];
+			if(c != 0 && c >> 4 == from) {
+				this.p[i] = <char>(to << 4 | (c & 15));
+			}
+		}
+	}
+
+	// every pixel brightened or darkened by levels
+	method brighten(int levels) : void {
+		for(int i = 0; i < this.p.count; i++) {
+			int c = this.p[i];
+			if(c != 0) {
+				int level = (c & 15) + levels;
+				level = level < 1 ? 1 : level > 15 ? 15 : level;
+				this.p[i] = <char>((c & 0xf0) | level);
+			}
+		}
+	}
+}
