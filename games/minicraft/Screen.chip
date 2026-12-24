@@ -1,0 +1,262 @@
+import String;
+import File;
+import Png;
+
+/*
+	A screen is a buffer of palette indexes, 0 to 255, where 255 is
+	transparent. Sprites come from the 256 x 256 sprite sheet in 8 x 8
+	tiles of 4 shades, and every render picks the 4 palette colors of
+	the shades, packed into an int by Color.get.
+*/
+class Screen {
+	const int BIT_MIRROR_X = 0x01;
+	const int BIT_MIRROR_Y = 0x02;
+
+	int xOffset;
+	int yOffset;
+
+	int w;
+	int h;
+	int[] pixels;
+
+	SpriteSheet sheet;
+
+	// ordered dithering of the light, in 4 x 4 cells
+	int[] dither;
+
+	method constructor(int w, int h, SpriteSheet sheet) : void {
+		this.sheet = sheet;
+		this.w = w;
+		this.h = h;
+		this.pixels = new int[](w * h);
+
+		char[] dither = "\x00\x08\x02\x0a\x0c\x04\x0e\x06\x03\x0b\x01\x09\x0f\x07\x0d\x05";
+		this.dither = new int[](16);
+		for(int i = 0; i < 16; i++) {
+			this.dither[i] = dither[i];
+		}
+	}
+
+	method clear(int color) : void {
+		for(int i = 0; i < this.pixels.count; i++) {
+			this.pixels[i] = color;
+		}
+	}
+
+	// draws sprite 'tile' (32 per row of the sheet) at xp, yp, mirrored by 'bits'
+	method render(int xp, int yp, int tile, int colors, int bits) : void {
+		xp -= this.xOffset;
+		yp -= this.yOffset;
+		int mirrorX = (bits & BIT_MIRROR_X) > 0;
+		int mirrorY = (bits & BIT_MIRROR_Y) > 0;
+
+		int xTile = tile % 32;
+		int yTile = tile / 32;
+		int toffs = xTile * 8 + yTile * 8 * this.sheet.width;
+
+		char[] sheet = this.sheet.pixels;
+		int sheetWidth = this.sheet.width;
+		int[] pixels = this.pixels;
+
+		for(int y = 0; y < 8; y++) {
+			int ys = y;
+			if(mirrorY) {
+				ys = 7 - y;
+			}
+			if(y + yp < 0 || y + yp >= this.h) {
+				continue;
+			}
+			for(int x = 0; x < 8; x++) {
+				if(x + xp < 0 || x + xp >= this.w) {
+					continue;
+				}
+
+				int xs = x;
+				if(mirrorX) {
+					xs = 7 - x;
+				}
+				int col = (colors >> (sheet[xs + ys * sheetWidth + toffs] * 8)) & 255;
+				if(col < 255) {
+					pixels[(x + xp) + (y + yp) * this.w] = col;
+				}
+			}
+		}
+	}
+
+	method setOffset(int xOffset, int yOffset) : void {
+		this.xOffset = xOffset;
+		this.yOffset = yOffset;
+	}
+
+	// darkens the pixels where the light in screen2 is dim
+	method overlay(Screen screen2, int xa, int ya) : void {
+		int[] oPixels = screen2.pixels;
+		int i = 0;
+		for(int y = 0; y < this.h; y++) {
+			for(int x = 0; x < this.w; x++) {
+				if(oPixels[i] / 10 <= this.dither[((x + xa) & 3) + ((y + ya) & 3) * 4]) {
+					this.pixels[i] = 0;
+				}
+				i++;
+			}
+		}
+	}
+
+	// adds a circle of light of radius r around x, y
+	method renderLight(int x, int y, int r) : void {
+		x -= this.xOffset;
+		y -= this.yOffset;
+		int x0 = x - r;
+		int x1 = x + r;
+		int y0 = y - r;
+		int y1 = y + r;
+
+		if(x0 < 0) {
+			x0 = 0;
+		}
+		if(y0 < 0) {
+			y0 = 0;
+		}
+		if(x1 > this.w) {
+			x1 = this.w;
+		}
+		if(y1 > this.h) {
+			y1 = this.h;
+		}
+		for(int yy = y0; yy < y1; yy++) {
+			int yd = yy - y;
+			yd = yd * yd;
+			for(int xx = x0; xx < x1; xx++) {
+				int xd = xx - x;
+				int dist = xd * xd + yd;
+				if(dist <= r * r) {
+					int br = 255 - dist * 255 / (r * r);
+					if(this.pixels[xx + yy * this.w] < br) {
+						this.pixels[xx + yy * this.w] = br;
+					}
+				}
+			}
+		}
+	}
+}
+
+// the sprites: one shade, 0 to 3, per pixel
+class SpriteSheet {
+	int width;
+	int height;
+	char[] pixels;
+
+	method constructor(Image image) : void {
+		this.width = image.width;
+		this.height = image.height;
+		this.pixels = new char[](this.width * this.height);
+		for(int i = 0; i < this.pixels.count; i++) {
+			this.pixels[i] = <char>((image.pixels[i] & 0xff) / 64);
+		}
+	}
+
+	// icons.png next to the executable, in games/minicraft or in the current directory; null if there is none
+	method load() : SpriteSheet {
+		String executable = File.realpath(new String("/proc/self/exe"));
+		String[] candidates = new String[](3);
+		if(executable != null) {
+			candidates[0] = executable.substring(0, executable.lastIndexOf('/') + 1) + "icons.png";
+		}
+		candidates[1] = new String("games/minicraft/icons.png");
+		candidates[2] = new String("icons.png");
+		for(int i = 0; i < candidates.count; i++) {
+			if(candidates[i] != null && File.readable(candidates[i])) {
+				Image image = Png.read(candidates[i]);
+				if(image != null) {
+					return new SpriteSheet(image);
+				}
+			}
+		}
+		return null;
+	}
+}
+
+// colors are written as three digits from 0 to 5 for red, green and blue: 530 is orange, -1 is transparent
+class Color {
+	// the 4 palette indexes of a sprite's shades
+	method get(int a, int b, int c, int d) : int {
+		return (Color.get(d) << 24) + (Color.get(c) << 16) + (Color.get(b) << 8) + Color.get(a);
+	}
+
+	method get(int d) : int {
+		if(d < 0) {
+			return 255;
+		}
+		int r = d / 100 % 10;
+		int g = d / 10 % 10;
+		int b = d % 10;
+		return r * 36 + g * 6 + b;
+	}
+}
+
+class Font {
+	static char[] chars;
+
+	method draw(char[] msg, Screen screen, int x, int y, int col) : void {
+		Font.draw(msg, msg.count, screen, x, y, col);
+	}
+
+	method draw(String msg, Screen screen, int x, int y, int col) : void {
+		Font.draw(msg.buffer, msg.count, screen, x, y, col);
+	}
+
+	// letters in upper case; characters the font does not have are left out
+	method draw(char[] msg, int length, Screen screen, int x, int y, int col) : void {
+		if(Font.chars == null) {
+			Font.chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ      0123456789.,!?'\"-+=/\\%()<>:;     ";
+		}
+		for(int i = 0; i < length; i++) {
+			char c = msg[i];
+			if(c >= 'a' && c <= 'z') {
+				c = <char>(c - 'a' + 'A');
+			}
+			int ix = -1;
+			for(int j = 0; j < Font.chars.count && ix < 0; j++) {
+				if(Font.chars[j] == c) {
+					ix = j;
+				}
+			}
+			if(ix >= 0) {
+				screen.render(x + i * 8, y, ix + 30 * 32, col, 0);
+			}
+		}
+	}
+
+	// a frame of 8 x 8 cells from x0, y0 to x1, y1 with a title on top
+	method renderFrame(Screen screen, char[] title, int x0, int y0, int x1, int y1) : void {
+		Font.renderFrame(screen, new String(title), x0, y0, x1, y1);
+	}
+
+	method renderFrame(Screen screen, String title, int x0, int y0, int x1, int y1) : void {
+		for(int y = y0; y <= y1; y++) {
+			for(int x = x0; x <= x1; x++) {
+				if(x == x0 && y == y0) {
+					screen.render(x * 8, y * 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+				} else if(x == x1 && y == y0) {
+					screen.render(x * 8, y * 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 1);
+				} else if(x == x0 && y == y1) {
+					screen.render(x * 8, y * 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 2);
+				} else if(x == x1 && y == y1) {
+					screen.render(x * 8, y * 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 3);
+				} else if(y == y0) {
+					screen.render(x * 8, y * 8, 1 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+				} else if(y == y1) {
+					screen.render(x * 8, y * 8, 1 + 13 * 32, Color.get(-1, 1, 5, 445), 2);
+				} else if(x == x0) {
+					screen.render(x * 8, y * 8, 2 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+				} else if(x == x1) {
+					screen.render(x * 8, y * 8, 2 + 13 * 32, Color.get(-1, 1, 5, 445), 1);
+				} else {
+					screen.render(x * 8, y * 8, 2 + 13 * 32, Color.get(5, 5, 5, 5), 1);
+				}
+			}
+		}
+
+		Font.draw(title, screen, x0 * 8 + 8, y0 * 8, Color.get(5, 5, 5, 550));
+	}
+}

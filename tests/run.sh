@@ -10,6 +10,10 @@
 #                                first line: // expect: <text>
 #   tests/errors/runtime/*.chip  must compile, then stop with the message in the
 #                                first line, on the interpreter and natively
+#   tests/minicraft/script.txt   games/minicraft plays it without a window and must
+#                                print tests/minicraft/expected.txt, which is what
+#                                the original Java game prints for the same keys
+#                                and random seeds
 #   chipc                        compiles itself to the same bytecode, and gives the
 #                                same output as chip compile for every file above
 #
@@ -146,6 +150,22 @@ for file in tests/errors/runtime/*.chip; do
 	done
 done
 
+echo "minicraft"
+if $CHIP compile games/minicraft/Main.chip -o "$BUILD/minicraft.bin" > "$BUILD/compile.txt" 2>&1; then
+	script=$(cat tests/minicraft/script.txt)
+	check_output "minicraft" tests/minicraft $CHIP run "$BUILD/minicraft.bin" --test "$script"
+	if [ "$NATIVE" = 1 ]; then
+		if $NATIVE_COMPILER "$BUILD/minicraft.bin" -o "$BUILD/minicraft.native" > "$BUILD/native.txt" 2>&1; then
+			check_output "minicraft (native)" tests/minicraft "$BUILD/minicraft.native" --test "$script"
+		else
+			fail "minicraft (native)" "chip-native failed"
+		fi
+	fi
+else
+	fail "minicraft" "does not compile"
+	sed 's/^/        /' "$BUILD/compile.txt" | head -5
+fi
+
 echo "self-hosted compiler"
 if [ -f chipc.bin ]; then
 	# chipc.bin is chipc as built by the C compiler; built by itself it must not change
@@ -173,7 +193,7 @@ if [ -f chipc.bin ]; then
 	# for every test, chipc and chip compile give the same bytecode, errors and status
 	same=0
 	different=""
-	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip; do
+	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip games/minicraft/Main.chip; do
 		$CHIP compile "$file" -o "$BUILD/c.bin" > "$BUILD/c.txt" 2>&1
 		c_status=$?
 		$CHIPC "$file" -o "$BUILD/s.bin" > "$BUILD/s.txt" 2>&1

@@ -1,0 +1,325 @@
+import Console;
+import String;
+import System;
+import Window;
+import Screen;
+import InputHandler;
+import Level;
+import Tile;
+import Player;
+import Menu;
+
+// the game: five levels, the player, the menus, ticking and drawing
+class Game {
+	const int WIDTH = 160;
+	const int HEIGHT = 120;
+	const int SCALE = 3;
+
+	int running;
+	int hasFocus;
+	Screen screen;
+	Screen lightScreen;
+	InputHandler input;
+	int[] colors;          // the 216 colors of the palette as 0xRRGGBB
+	int[] pixels;          // the frame shown in the window
+	int tickCount;
+	int gameTime;
+
+	Level level;
+	Level[] levels;
+	int currentLevel;
+	Player player;
+	Menu menu;
+	int playerDeadTime;
+	int pendingLevelChange;
+	int wonTimer;
+	int hasWon;
+
+	method constructor() : void {
+		this.hasFocus = true;
+		this.input = new InputHandler();
+		this.colors = new int[](256);
+		this.pixels = new int[](WIDTH * HEIGHT);
+		this.levels = new Level[](5);
+		this.currentLevel = 3;
+	}
+
+	method setMenu(Menu menu) : void {
+		this.menu = menu;
+		if(menu != null) {
+			menu.init(this, this.input);
+		}
+	}
+
+	method resetGame() : void {
+		this.playerDeadTime = 0;
+		this.wonTimer = 0;
+		this.gameTime = 0;
+		this.hasWon = false;
+
+		this.levels = new Level[](5);
+		this.currentLevel = 3;
+
+		this.levels[4] = new Level(128, 128, 1, null);
+		this.levels[3] = new Level(128, 128, 0, this.levels[4]);
+		this.levels[2] = new Level(128, 128, -1, this.levels[3]);
+		this.levels[1] = new Level(128, 128, -2, this.levels[2]);
+		this.levels[0] = new Level(128, 128, -3, this.levels[1]);
+
+		this.level = this.levels[this.currentLevel];
+		this.player = new Player(this, this.input);
+		this.player.findStartPos(this.level);
+
+		this.level.add(this.player);
+
+		for(int i = 0; i < 5; i++) {
+			this.levels[i].trySpawn(5000);
+		}
+	}
+
+	method init(SpriteSheet sheet) : void {
+		int pp = 0;
+		for(int r = 0; r < 6; r++) {
+			for(int g = 0; g < 6; g++) {
+				for(int b = 0; b < 6; b++) {
+					int rr = (r * 255 / 5);
+					int gg = (g * 255 / 5);
+					int bb = (b * 255 / 5);
+					int mid = (rr * 30 + gg * 59 + bb * 11) / 100;
+
+					int r1 = ((rr + mid * 1) / 2) * 230 / 255 + 10;
+					int g1 = ((gg + mid * 1) / 2) * 230 / 255 + 10;
+					int b1 = ((bb + mid * 1) / 2) * 230 / 255 + 10;
+					this.colors[pp++] = r1 << 16 | g1 << 8 | b1;
+				}
+			}
+		}
+
+		this.screen = new Screen(WIDTH, HEIGHT, sheet);
+		this.lightScreen = new Screen(WIDTH, HEIGHT, sheet);
+
+		this.resetGame();
+		this.setMenu(new TitleMenu());
+	}
+
+	// 60 ticks a second, a frame as often as possible, until the window is closed
+	method run() : void {
+		int lastTime = System.nanoTime();
+		float unprocessed = 0;
+		float nsPerTick = 1000000000.0 / 60;
+		int frames = 0;
+		int ticks = 0;
+		int lastTimer = lastTime;
+
+		this.running = true;
+		while(this.running) {
+			this.handleEvents();
+
+			int now = System.nanoTime();
+			unprocessed += (now - lastTime) / nsPerTick;
+			lastTime = now;
+			while(unprocessed >= 1) {
+				ticks++;
+				this.tick();
+				unprocessed -= 1;
+			}
+			System.sleep(2);
+
+			frames++;
+			this.render();
+			Window.draw(this.pixels);
+
+			if(now - lastTimer > 1000000000) {
+				lastTimer += 1000000000;
+				Console.writeln(new String() + ticks + " ticks, " + frames + " fps");
+				frames = 0;
+				ticks = 0;
+			}
+		}
+	}
+
+	method handleEvents() : void {
+		for(int event = Window.event(); event != 0; event = Window.event()) {
+			if(event == Key.CLOSE) {
+				this.running = false;
+			} else if(event == Key.FOCUS_IN) {
+				this.hasFocus = true;
+			} else if(event == Key.FOCUS_OUT) {
+				this.hasFocus = false;
+			} else if(event > 0) {
+				this.input.toggle(event, true);
+			} else {
+				this.input.toggle(-event, false);
+			}
+		}
+	}
+
+	method tick() : void {
+		this.tickCount++;
+		if(!this.hasFocus) {
+			this.input.releaseAll();
+			return;
+		}
+
+		if(!this.player.removed && !this.hasWon) {
+			this.gameTime++;
+		}
+
+		this.input.tick();
+		if(this.menu != null) {
+			this.menu.tick();
+			return;
+		}
+
+		if(this.player.removed) {
+			this.playerDeadTime++;
+			if(this.playerDeadTime > 60) {
+				this.setMenu(new DeadMenu());
+			}
+		} else if(this.pendingLevelChange != 0) {
+			this.setMenu(new LevelTransitionMenu(this.pendingLevelChange));
+			this.pendingLevelChange = 0;
+		}
+		if(this.wonTimer > 0) {
+			if(--this.wonTimer == 0) {
+				this.setMenu(new WonMenu());
+			}
+		}
+		this.level.tick();
+		Tile.tickCount++;
+	}
+
+	method changeLevel(int dir) : void {
+		this.level.remove(this.player);
+		this.currentLevel += dir;
+		this.level = this.levels[this.currentLevel];
+		this.player.x = (this.player.x >> 4) * 16 + 8;
+		this.player.y = (this.player.y >> 4) * 16 + 8;
+		this.level.add(this.player);
+	}
+
+	// draws the frame into pixels
+	method render() : void {
+		int xScroll = this.player.x - this.screen.w / 2;
+		int yScroll = this.player.y - (this.screen.h - 8) / 2;
+		if(xScroll < 16) {
+			xScroll = 16;
+		}
+		if(yScroll < 16) {
+			yScroll = 16;
+		}
+		if(xScroll > this.level.w * 16 - this.screen.w - 16) {
+			xScroll = this.level.w * 16 - this.screen.w - 16;
+		}
+		if(yScroll > this.level.h * 16 - this.screen.h - 16) {
+			yScroll = this.level.h * 16 - this.screen.h - 16;
+		}
+		if(this.currentLevel > 3) {
+			// the sky level has clouds far below
+			int col = Color.get(20, 20, 121, 121);
+			for(int y = 0; y < 14; y++) {
+				for(int x = 0; x < 24; x++) {
+					this.screen.render(x * 8 - ((xScroll / 4) & 7), y * 8 - ((yScroll / 4) & 7), 0, col, 0);
+				}
+			}
+		}
+
+		this.level.renderBackground(this.screen, xScroll, yScroll);
+		this.level.renderSprites(this.screen, xScroll, yScroll);
+
+		if(this.currentLevel < 3) {
+			// underground, only what lights reach is visible
+			this.lightScreen.clear(0);
+			this.level.renderLight(this.lightScreen, xScroll, yScroll);
+			this.screen.overlay(this.lightScreen, xScroll, yScroll);
+		}
+
+		this.renderGui();
+
+		if(!this.hasFocus) {
+			this.renderFocusNagger();
+		}
+
+		for(int y = 0; y < this.screen.h; y++) {
+			for(int x = 0; x < this.screen.w; x++) {
+				int cc = this.screen.pixels[x + y * this.screen.w];
+				if(cc < 255) {
+					this.pixels[x + y * WIDTH] = this.colors[cc];
+				}
+			}
+		}
+	}
+
+	method renderGui() : void {
+		for(int y = 0; y < 2; y++) {
+			for(int x = 0; x < 20; x++) {
+				this.screen.render(x * 8, this.screen.h - 16 + y * 8, 0 + 12 * 32, Color.get(0, 0, 0, 0), 0);
+			}
+		}
+
+		for(int i = 0; i < 10; i++) {
+			if(i < this.player.health) {
+				this.screen.render(i * 8, this.screen.h - 16, 0 + 12 * 32, Color.get(0, 200, 500, 533), 0);
+			} else {
+				this.screen.render(i * 8, this.screen.h - 16, 0 + 12 * 32, Color.get(0, 100, 0, 0), 0);
+			}
+
+			if(this.player.staminaRechargeDelay > 0) {
+				if(this.player.staminaRechargeDelay / 4 % 2 == 0) {
+					this.screen.render(i * 8, this.screen.h - 8, 1 + 12 * 32, Color.get(0, 555, 0, 0), 0);
+				} else {
+					this.screen.render(i * 8, this.screen.h - 8, 1 + 12 * 32, Color.get(0, 110, 0, 0), 0);
+				}
+			} else {
+				if(i < this.player.stamina) {
+					this.screen.render(i * 8, this.screen.h - 8, 1 + 12 * 32, Color.get(0, 220, 550, 553), 0);
+				} else {
+					this.screen.render(i * 8, this.screen.h - 8, 1 + 12 * 32, Color.get(0, 110, 0, 0), 0);
+				}
+			}
+		}
+		if(this.player.activeItem != null) {
+			this.player.activeItem.renderInventory(this.screen, 10 * 8, this.screen.h - 16);
+		}
+
+		if(this.menu != null) {
+			this.menu.render(this.screen);
+		}
+	}
+
+	method renderFocusNagger() : void {
+		char[] msg = "Click to focus!";
+		int xx = (WIDTH - msg.count * 8) / 2;
+		int yy = (HEIGHT - 8) / 2;
+		int w = msg.count;
+		int h = 1;
+
+		this.screen.render(xx - 8, yy - 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+		this.screen.render(xx + w * 8, yy - 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 1);
+		this.screen.render(xx - 8, yy + 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 2);
+		this.screen.render(xx + w * 8, yy + 8, 0 + 13 * 32, Color.get(-1, 1, 5, 445), 3);
+		for(int x = 0; x < w; x++) {
+			this.screen.render(xx + x * 8, yy - 8, 1 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+			this.screen.render(xx + x * 8, yy + 8, 1 + 13 * 32, Color.get(-1, 1, 5, 445), 2);
+		}
+		for(int y = 0; y < h; y++) {
+			this.screen.render(xx - 8, yy + y * 8, 2 + 13 * 32, Color.get(-1, 1, 5, 445), 0);
+			this.screen.render(xx + w * 8, yy + y * 8, 2 + 13 * 32, Color.get(-1, 1, 5, 445), 1);
+		}
+
+		if((this.tickCount / 20) % 2 == 0) {
+			Font.draw(msg, this.screen, xx, yy, Color.get(5, 333, 333, 333));
+		} else {
+			Font.draw(msg, this.screen, xx, yy, Color.get(5, 555, 555, 555));
+		}
+	}
+
+	method scheduleLevelChange(int dir) : void {
+		this.pendingLevelChange = dir;
+	}
+
+	method won() : void {
+		this.wonTimer = 60 * 3;
+		this.hasWon = true;
+	}
+}

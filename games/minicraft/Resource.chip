@@ -1,0 +1,124 @@
+import String;
+import System;
+import Vector;
+import Screen;
+import Level;
+import Tile;
+import Player;
+
+// what resource items are made of: wood, stone, food, seeds, ore
+class Resource {
+	static Resource wood;
+	static Resource stone;
+	static Resource flower;
+	static Resource acorn;
+	static Resource dirt;
+	static Resource sand;
+	static Resource cactusFlower;
+	static Resource seeds;
+	static Resource wheat;
+	static Resource bread;
+	static Resource apple;
+
+	static Resource coal;
+	static Resource ironOre;
+	static Resource goldOre;
+	static Resource ironIngot;
+	static Resource goldIngot;
+
+	static Resource slime;
+	static Resource glass;
+	static Resource cloth;
+	static Resource cloud;
+	static Resource gem;
+
+	String name;
+	int sprite;
+	int color;
+
+	// called by Tile.init(): plants need their tiles
+	method init() : void {
+		Resource.wood = new Resource("Wood", 1 + 4 * 32, Color.get(-1, 200, 531, 430));
+		Resource.stone = new Resource("Stone", 2 + 4 * 32, Color.get(-1, 111, 333, 555));
+		Resource.flower = new PlantableResource("Flower", 0 + 4 * 32, Color.get(-1, 10, 444, 330), Tile.flower).on(Tile.grass);
+		Resource.acorn = new PlantableResource("Acorn", 3 + 4 * 32, Color.get(-1, 100, 531, 320), Tile.treeSapling).on(Tile.grass);
+		Resource.dirt = new PlantableResource("Dirt", 2 + 4 * 32, Color.get(-1, 100, 322, 432), Tile.dirt).on(Tile.hole).on(Tile.water).on(Tile.lava);
+		Resource.sand = new PlantableResource("Sand", 2 + 4 * 32, Color.get(-1, 110, 440, 550), Tile.sand).on(Tile.grass).on(Tile.dirt);
+		Resource.cactusFlower = new PlantableResource("Cactus", 4 + 4 * 32, Color.get(-1, 10, 40, 50), Tile.cactusSapling).on(Tile.sand);
+		Resource.seeds = new PlantableResource("Seeds", 5 + 4 * 32, Color.get(-1, 10, 40, 50), Tile.wheat).on(Tile.farmland);
+		Resource.wheat = new Resource("Wheat", 6 + 4 * 32, Color.get(-1, 110, 330, 550));
+		Resource.bread = new FoodResource("Bread", 8 + 4 * 32, Color.get(-1, 110, 330, 550), 2, 5);
+		Resource.apple = new FoodResource("Apple", 9 + 4 * 32, Color.get(-1, 100, 300, 500), 1, 5);
+
+		Resource.coal = new Resource("COAL", 10 + 4 * 32, Color.get(-1, 0, 111, 111));
+		Resource.ironOre = new Resource("I.ORE", 10 + 4 * 32, Color.get(-1, 100, 322, 544));
+		Resource.goldOre = new Resource("G.ORE", 10 + 4 * 32, Color.get(-1, 110, 440, 553));
+		Resource.ironIngot = new Resource("IRON", 11 + 4 * 32, Color.get(-1, 100, 322, 544));
+		Resource.goldIngot = new Resource("GOLD", 11 + 4 * 32, Color.get(-1, 110, 330, 553));
+
+		Resource.slime = new Resource("SLIME", 10 + 4 * 32, Color.get(-1, 10, 30, 50));
+		Resource.glass = new Resource("glass", 12 + 4 * 32, Color.get(-1, 555, 555, 555));
+		Resource.cloth = new Resource("cloth", 1 + 4 * 32, Color.get(-1, 25, 252, 141));
+		Resource.cloud = new PlantableResource("cloud", 2 + 4 * 32, Color.get(-1, 222, 555, 444), Tile.cloud).on(Tile.infiniteFall);
+		Resource.gem = new Resource("gem", 13 + 4 * 32, Color.get(-1, 101, 404, 545));
+	}
+
+	method constructor(char[] name, int sprite, int color) : void {
+		if(name.count > 6) {
+			System.panic("Name cannot be longer than six characters!");
+		}
+		this.name = new String(name);
+		this.sprite = sprite;
+		this.color = color;
+	}
+
+	// using the resource on a tile; whether it was used up
+	method interactOn(Tile tile, Level level, int xt, int yt, Player player, int attackDir) : int {
+		return false;
+	}
+}
+
+class FoodResource extends Resource {
+	int heal;
+	int staminaCost;
+
+	method constructor(char[] name, int sprite, int color, int heal, int staminaCost) : void {
+		super(name, sprite, color);
+		this.heal = heal;
+		this.staminaCost = staminaCost;
+	}
+
+	method interactOn(Tile tile, Level level, int xt, int yt, Player player, int attackDir) : int {
+		if(player.health < player.maxHealth && player.payStamina(this.staminaCost)) {
+			player.heal(this.heal);
+			return true;
+		}
+		return false;
+	}
+}
+
+// a resource that turns the tiles it is used on into targetTile
+class PlantableResource extends Resource {
+	Vector<Tile> sourceTiles;
+	Tile targetTile;
+
+	method constructor(char[] name, int sprite, int color, Tile targetTile) : void {
+		super(name, sprite, color);
+		this.sourceTiles = new Vector<Tile>();
+		this.targetTile = targetTile;
+	}
+
+	// adds a tile it can be planted on
+	method on(Tile tile) : PlantableResource {
+		this.sourceTiles.add(tile);
+		return this;
+	}
+
+	method interactOn(Tile tile, Level level, int xt, int yt, Player player, int attackDir) : int {
+		if(this.sourceTiles.contains(tile)) {
+			level.setTile(xt, yt, this.targetTile, 0);
+			return true;
+		}
+		return false;
+	}
+}

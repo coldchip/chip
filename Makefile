@@ -17,6 +17,7 @@ RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_window.c src/runtime
 
 HEADERS      = $(wildcard src/*.h)
 CHIP_SOURCES = $(wildcard compiler/*.chip) $(wildcard libchip/*.chip)
+GAME_SOURCES = $(wildcard games/minicraft/*.chip) $(wildcard libchip/*.chip)
 
 all: chip chip-native libchiprt.a chipc
 
@@ -53,10 +54,19 @@ bootstrap: chipc.bin
 	cmp build/bootstrap/stage2.bin build/bootstrap/stage3.bin
 	@echo "bootstrap ok: chipc compiles itself to the same bytecode as chip compile"
 
+# Minicraft, ported from Java: make minicraft, then run games/minicraft/minicraft
+games/minicraft/minicraft.bin: chip $(GAME_SOURCES)
+	./chip compile games/minicraft/Main.chip -o $@
+
+games/minicraft/minicraft: games/minicraft/minicraft.bin chip-native libchiprt.a
+	./chip-native games/minicraft/minicraft.bin -o $@
+
+minicraft: games/minicraft/minicraft
+
 test: all
 	@sh tests/run.sh
 
 clean:
-	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native
+	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native games/minicraft/minicraft games/minicraft/minicraft.bin
 
-.PHONY: all bootstrap test clean
+.PHONY: all bootstrap minicraft test clean

@@ -1,0 +1,1108 @@
+import Random;
+import Screen;
+import Level;
+import Tile;
+import Entity;
+import Player;
+import Mobs;
+import Item;
+import Resource;
+
+class GrassTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToGrass = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(level.grassColor, level.grassColor, level.grassColor + 111, level.grassColor + 111);
+		int transitionColor = Color.get(level.grassColor - 111, level.grassColor, level.grassColor + 111, level.dirtColor);
+
+		int u = !level.getTile(x, y - 1).connectsToGrass;
+		int d = !level.getTile(x, y + 1).connectsToGrass;
+		int l = !level.getTile(x - 1, y).connectsToGrass;
+		int r = !level.getTile(x + 1, y).connectsToGrass;
+
+		if(!u && !l) {
+			screen.render(x * 16 + 0, y * 16 + 0, 0, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 11 : 12) + (u ? 0 : 1) * 32, transitionColor, 0);
+		}
+
+		if(!u && !r) {
+			screen.render(x * 16 + 8, y * 16 + 0, 1, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 13 : 12) + (u ? 0 : 1) * 32, transitionColor, 0);
+		}
+
+		if(!d && !l) {
+			screen.render(x * 16 + 0, y * 16 + 8, 2, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 11 : 12) + (d ? 2 : 1) * 32, transitionColor, 0);
+		}
+		if(!d && !r) {
+			screen.render(x * 16 + 8, y * 16 + 8, 3, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 13 : 12) + (d ? 2 : 1) * 32, transitionColor, 0);
+		}
+	}
+
+	// grass spreads to dirt
+	method tick(Level level, int xt, int yt) : void {
+		if(this.random.nextInt(40) != 0) {
+			return;
+		}
+
+		int xn = xt;
+		int yn = yt;
+
+		if(this.random.nextBoolean()) {
+			xn += this.random.nextInt(2) * 2 - 1;
+		} else {
+			yn += this.random.nextInt(2) * 2 - 1;
+		}
+
+		if(level.getTile(xn, yn) == Tile.dirt) {
+			level.setTile(xn, yn, this, 0);
+		}
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.dirt, 0);
+					if(this.random.nextInt(5) == 0) {
+						this.drop(level, xt, yt, Resource.seeds);
+						return true;
+					}
+				}
+			}
+			if(tool.type == ToolType.hoe) {
+				if(player.payStamina(4 - tool.level)) {
+					if(this.random.nextInt(5) == 0) {
+						this.drop(level, xt, yt, Resource.seeds);
+						return true;
+					}
+					level.setTile(xt, yt, Tile.farmland, 0);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+class RockTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		RockTile.renderRock(screen, level, this, x, y, Color.get(444, 444, 333, 333), Color.get(111, 444, 555, level.dirtColor));
+	}
+
+	// rock and hard rock: corners and edges where the neighbours are of another kind
+	method renderRock(Screen screen, Level level, Tile tile, int x, int y, int col, int transitionColor) : void {
+		int u = level.getTile(x, y - 1) != tile;
+		int d = level.getTile(x, y + 1) != tile;
+		int l = level.getTile(x - 1, y) != tile;
+		int r = level.getTile(x + 1, y) != tile;
+
+		int ul = level.getTile(x - 1, y - 1) != tile;
+		int dl = level.getTile(x - 1, y + 1) != tile;
+		int ur = level.getTile(x + 1, y - 1) != tile;
+		int dr = level.getTile(x + 1, y + 1) != tile;
+
+		if(!u && !l) {
+			if(!ul) {
+				screen.render(x * 16 + 0, y * 16 + 0, 0, col, 0);
+			} else {
+				screen.render(x * 16 + 0, y * 16 + 0, 7 + 0 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 6 : 5) + (u ? 2 : 1) * 32, transitionColor, 3);
+		}
+
+		if(!u && !r) {
+			if(!ur) {
+				screen.render(x * 16 + 8, y * 16 + 0, 1, col, 0);
+			} else {
+				screen.render(x * 16 + 8, y * 16 + 0, 8 + 0 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 4 : 5) + (u ? 2 : 1) * 32, transitionColor, 3);
+		}
+
+		if(!d && !l) {
+			if(!dl) {
+				screen.render(x * 16 + 0, y * 16 + 8, 2, col, 0);
+			} else {
+				screen.render(x * 16 + 0, y * 16 + 8, 7 + 1 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 6 : 5) + (d ? 0 : 1) * 32, transitionColor, 3);
+		}
+		if(!d && !r) {
+			if(!dr) {
+				screen.render(x * 16 + 8, y * 16 + 8, 3, col, 0);
+			} else {
+				screen.render(x * 16 + 8, y * 16 + 8, 8 + 1 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 4 : 5) + (d ? 0 : 1) * 32, transitionColor, 3);
+		}
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.hurt(level, x, y, dmg);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.pickaxe) {
+				if(player.payStamina(4 - tool.level)) {
+					this.hurt(level, xt, yt, this.random.nextInt(10) + (tool.level) * 5 + 10);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, int dmg) : void {
+		int damage = level.getData(x, y) + dmg;
+		this.smash(level, x, y, dmg);
+		if(damage >= 50) {
+			int count = this.random.nextInt(4) + 1;
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.stone);
+			}
+			count = this.random.nextInt(2);
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.coal);
+			}
+			level.setTile(x, y, Tile.dirt, 0);
+		} else {
+			level.setData(x, y, damage);
+		}
+	}
+
+	// damage heals over time
+	method tick(Level level, int xt, int yt) : void {
+		int damage = level.getData(xt, yt);
+		if(damage > 0) {
+			level.setData(xt, yt, damage - 1);
+		}
+	}
+}
+
+// only a gem pickaxe breaks hard rock
+class HardRockTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		RockTile.renderRock(screen, level, this, x, y, Color.get(334, 334, 223, 223), Color.get(1, 334, 445, level.dirtColor));
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.hurt(level, x, y, 0);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.pickaxe && tool.level == 4) {
+				if(player.payStamina(4 - tool.level)) {
+					this.hurt(level, xt, yt, this.random.nextInt(10) + (tool.level) * 5 + 10);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, int dmg) : void {
+		int damage = level.getData(x, y) + dmg;
+		this.smash(level, x, y, dmg);
+		if(damage >= 200) {
+			int count = this.random.nextInt(4) + 1;
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.stone);
+			}
+			count = this.random.nextInt(2);
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.coal);
+			}
+			level.setTile(x, y, Tile.dirt, 0);
+		} else {
+			level.setData(x, y, damage);
+		}
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		int damage = level.getData(xt, yt);
+		if(damage > 0) {
+			level.setData(xt, yt, damage - 1);
+		}
+	}
+}
+
+// water and lava: animated, with edges toward sand and dirt; they flow into holes
+class LiquidTile extends Tile {
+	Random wRandom;
+
+	method constructor(int id) : void {
+		super(id);
+		this.wRandom = new Random();
+	}
+
+	method connects(Tile tile) : int {
+		return false;
+	}
+
+	method render(Screen screen, Level level, int x, int y, int col, int transitionColor1, int transitionColor2) : void {
+		// the same pattern for a while, from a seed made of the time and the position
+		this.wRandom.setSeed((Tile.tickCount + (x / 2 - y) * 4311) / 10 * 54687121 + x * 3271612 + y * 3412987161);
+
+		int u = !this.connects(level.getTile(x, y - 1));
+		int d = !this.connects(level.getTile(x, y + 1));
+		int l = !this.connects(level.getTile(x - 1, y));
+		int r = !this.connects(level.getTile(x + 1, y));
+
+		int su = u && level.getTile(x, y - 1).connectsToSand;
+		int sd = d && level.getTile(x, y + 1).connectsToSand;
+		int sl = l && level.getTile(x - 1, y).connectsToSand;
+		int sr = r && level.getTile(x + 1, y).connectsToSand;
+
+		if(!u && !l) {
+			screen.render(x * 16 + 0, y * 16 + 0, this.wRandom.nextInt(4), col, this.wRandom.nextInt(4));
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 14 : 15) + (u ? 0 : 1) * 32, (su || sl) ? transitionColor2 : transitionColor1, 0);
+		}
+
+		if(!u && !r) {
+			screen.render(x * 16 + 8, y * 16 + 0, this.wRandom.nextInt(4), col, this.wRandom.nextInt(4));
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 16 : 15) + (u ? 0 : 1) * 32, (su || sr) ? transitionColor2 : transitionColor1, 0);
+		}
+
+		if(!d && !l) {
+			screen.render(x * 16 + 0, y * 16 + 8, this.wRandom.nextInt(4), col, this.wRandom.nextInt(4));
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 14 : 15) + (d ? 2 : 1) * 32, (sd || sl) ? transitionColor2 : transitionColor1, 0);
+		}
+		if(!d && !r) {
+			screen.render(x * 16 + 8, y * 16 + 8, this.wRandom.nextInt(4), col, this.wRandom.nextInt(4));
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 16 : 15) + (d ? 2 : 1) * 32, (sd || sr) ? transitionColor2 : transitionColor1, 0);
+		}
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return e.canSwim();
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		int xn = xt;
+		int yn = yt;
+
+		if(this.random.nextBoolean()) {
+			xn += this.random.nextInt(2) * 2 - 1;
+		} else {
+			yn += this.random.nextInt(2) * 2 - 1;
+		}
+
+		if(level.getTile(xn, yn) == Tile.hole) {
+			level.setTile(xn, yn, this, 0);
+		}
+	}
+}
+
+class WaterTile extends LiquidTile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToSand = true;
+		this.connectsToWater = true;
+	}
+
+	method connects(Tile tile) : int {
+		return tile.connectsToWater;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		this.render(screen, level, x, y, Color.get(5, 5, 115, 115), Color.get(3, 5, level.dirtColor - 111, level.dirtColor), Color.get(3, 5, level.sandColor - 110, level.sandColor));
+	}
+}
+
+class LavaTile extends LiquidTile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToSand = true;
+		this.connectsToLava = true;
+	}
+
+	method connects(Tile tile) : int {
+		return tile.connectsToLava;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		this.render(screen, level, x, y, Color.get(500, 500, 520, 550), Color.get(3, 500, level.dirtColor - 111, level.dirtColor), Color.get(3, 500, level.sandColor - 110, level.sandColor));
+	}
+
+	method getLightRadius(Level level, int x, int y) : int {
+		return 6;
+	}
+}
+
+class FlowerTile extends GrassTile {
+	method constructor(int id) : void {
+		super(id);
+		Tile.tiles[id] = this;
+		this.connectsToGrass = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		super.render(screen, level, x, y);
+
+		int data = level.getData(x, y);
+		int shape = (data / 16) % 2;
+		int flowerCol = Color.get(10, level.grassColor, 555, 440);
+
+		if(shape == 0) {
+			screen.render(x * 16 + 0, y * 16 + 0, 1 + 1 * 32, flowerCol, 0);
+		}
+		if(shape == 1) {
+			screen.render(x * 16 + 8, y * 16 + 0, 1 + 1 * 32, flowerCol, 0);
+		}
+		if(shape == 1) {
+			screen.render(x * 16 + 0, y * 16 + 8, 1 + 1 * 32, flowerCol, 0);
+		}
+		if(shape == 0) {
+			screen.render(x * 16 + 8, y * 16 + 8, 1 + 1 * 32, flowerCol, 0);
+		}
+	}
+
+	method interact(Level level, int x, int y, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					this.drop(level, x, y, Resource.flower);
+					this.drop(level, x, y, Resource.flower);
+					level.setTile(x, y, Tile.grass, 0);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		int count = this.random.nextInt(2) + 1;
+		for(int i = 0; i < count; i++) {
+			this.drop(level, x, y, Resource.flower);
+		}
+		level.setTile(x, y, Tile.grass, 0);
+	}
+}
+
+class TreeTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToGrass = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(10, 30, 151, level.grassColor);
+		int barkCol1 = Color.get(10, 30, 430, level.grassColor);
+		int barkCol2 = Color.get(10, 30, 320, level.grassColor);
+
+		int u = level.getTile(x, y - 1) == this;
+		int l = level.getTile(x - 1, y) == this;
+		int r = level.getTile(x + 1, y) == this;
+		int d = level.getTile(x, y + 1) == this;
+		int ul = level.getTile(x - 1, y - 1) == this;
+		int ur = level.getTile(x + 1, y - 1) == this;
+		int dl = level.getTile(x - 1, y + 1) == this;
+		int dr = level.getTile(x + 1, y + 1) == this;
+
+		if(u && ul && l) {
+			screen.render(x * 16 + 0, y * 16 + 0, 10 + 1 * 32, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, 9 + 0 * 32, col, 0);
+		}
+		if(u && ur && r) {
+			screen.render(x * 16 + 8, y * 16 + 0, 10 + 2 * 32, barkCol2, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, 10 + 0 * 32, col, 0);
+		}
+		if(d && dl && l) {
+			screen.render(x * 16 + 0, y * 16 + 8, 10 + 2 * 32, barkCol2, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, 9 + 1 * 32, barkCol1, 0);
+		}
+		if(d && dr && r) {
+			screen.render(x * 16 + 8, y * 16 + 8, 10 + 1 * 32, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, 10 + 3 * 32, barkCol2, 0);
+		}
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		int damage = level.getData(xt, yt);
+		if(damage > 0) {
+			level.setData(xt, yt, damage - 1);
+		}
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.hurt(level, x, y, dmg);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.axe) {
+				if(player.payStamina(4 - tool.level)) {
+					this.hurt(level, xt, yt, this.random.nextInt(10) + (tool.level) * 5 + 10);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, int dmg) : void {
+		int apples = this.random.nextInt(10) == 0 ? 1 : 0;
+		for(int i = 0; i < apples; i++) {
+			this.drop(level, x, y, Resource.apple);
+		}
+
+		int damage = level.getData(x, y) + dmg;
+		this.smash(level, x, y, dmg);
+		if(damage >= 20) {
+			int count = this.random.nextInt(2) + 1;
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.wood);
+			}
+			count = this.random.nextInt(this.random.nextInt(4) + 1);
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.acorn);
+			}
+			level.setTile(x, y, Tile.grass, 0);
+		} else {
+			level.setData(x, y, damage);
+		}
+	}
+}
+
+class DirtTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(level.dirtColor, level.dirtColor, level.dirtColor - 111, level.dirtColor - 111);
+		screen.render(x * 16 + 0, y * 16 + 0, 0, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, 1, col, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 2, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, 3, col, 0);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.hole, 0);
+					this.drop(level, xt, yt, Resource.dirt);
+					return true;
+				}
+			}
+			if(tool.type == ToolType.hoe) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.farmland, 0);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+class SandTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToSand = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(level.sandColor + 2, level.sandColor, level.sandColor - 110, level.sandColor - 110);
+		int transitionColor = Color.get(level.sandColor - 110, level.sandColor, level.sandColor - 110, level.dirtColor);
+
+		int u = !level.getTile(x, y - 1).connectsToSand;
+		int d = !level.getTile(x, y + 1).connectsToSand;
+		int l = !level.getTile(x - 1, y).connectsToSand;
+		int r = !level.getTile(x + 1, y).connectsToSand;
+
+		int steppedOn = level.getData(x, y) > 0;
+
+		if(!u && !l) {
+			if(!steppedOn) {
+				screen.render(x * 16 + 0, y * 16 + 0, 0, col, 0);
+			} else {
+				screen.render(x * 16 + 0, y * 16 + 0, 3 + 1 * 32, col, 0);
+			}
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 11 : 12) + (u ? 0 : 1) * 32, transitionColor, 0);
+		}
+
+		if(!u && !r) {
+			screen.render(x * 16 + 8, y * 16 + 0, 1, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 13 : 12) + (u ? 0 : 1) * 32, transitionColor, 0);
+		}
+
+		if(!d && !l) {
+			screen.render(x * 16 + 0, y * 16 + 8, 2, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 11 : 12) + (d ? 2 : 1) * 32, transitionColor, 0);
+		}
+		if(!d && !r) {
+			if(!steppedOn) {
+				screen.render(x * 16 + 8, y * 16 + 8, 3, col, 0);
+			} else {
+				screen.render(x * 16 + 8, y * 16 + 8, 3 + 1 * 32, col, 0);
+			}
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 13 : 12) + (d ? 2 : 1) * 32, transitionColor, 0);
+		}
+	}
+
+	// footprints fade
+	method tick(Level level, int x, int y) : void {
+		int d = level.getData(x, y);
+		if(d > 0) {
+			level.setData(x, y, d - 1);
+		}
+	}
+
+	method steppedOn(Level level, int x, int y, Entity entity) : void {
+		if(entity instanceof Mob) {
+			level.setData(x, y, 10);
+		}
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.dirt, 0);
+					this.drop(level, xt, yt, Resource.sand);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+class CactusTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToSand = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(20, 40, 50, level.sandColor);
+		screen.render(x * 16 + 0, y * 16 + 0, 8 + 2 * 32, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, 9 + 2 * 32, col, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 8 + 3 * 32, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, 9 + 3 * 32, col, 0);
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		int damage = level.getData(x, y) + dmg;
+		this.smash(level, x, y, dmg);
+		if(damage >= 10) {
+			int count = this.random.nextInt(2) + 1;
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, Resource.cactusFlower);
+			}
+			level.setTile(x, y, Tile.sand, 0);
+		} else {
+			level.setData(x, y, damage);
+		}
+	}
+
+	method bumpedInto(Level level, int x, int y, Entity entity) : void {
+		entity.hurt(this, x, y, 1);
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		int damage = level.getData(xt, yt);
+		if(damage > 0) {
+			level.setData(xt, yt, damage - 1);
+		}
+	}
+}
+
+class HoleTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+		this.connectsToSand = true;
+		this.connectsToWater = true;
+		this.connectsToLava = true;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(111, 111, 110, 110);
+		int transitionColor1 = Color.get(3, 111, level.dirtColor - 111, level.dirtColor);
+		int transitionColor2 = Color.get(3, 111, level.sandColor - 110, level.sandColor);
+
+		int u = !level.getTile(x, y - 1).connectsToLiquid();
+		int d = !level.getTile(x, y + 1).connectsToLiquid();
+		int l = !level.getTile(x - 1, y).connectsToLiquid();
+		int r = !level.getTile(x + 1, y).connectsToLiquid();
+
+		int su = u && level.getTile(x, y - 1).connectsToSand;
+		int sd = d && level.getTile(x, y + 1).connectsToSand;
+		int sl = l && level.getTile(x - 1, y).connectsToSand;
+		int sr = r && level.getTile(x + 1, y).connectsToSand;
+
+		if(!u && !l) {
+			screen.render(x * 16 + 0, y * 16 + 0, 0, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 14 : 15) + (u ? 0 : 1) * 32, (su || sl) ? transitionColor2 : transitionColor1, 0);
+		}
+
+		if(!u && !r) {
+			screen.render(x * 16 + 8, y * 16 + 0, 1, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 16 : 15) + (u ? 0 : 1) * 32, (su || sr) ? transitionColor2 : transitionColor1, 0);
+		}
+
+		if(!d && !l) {
+			screen.render(x * 16 + 0, y * 16 + 8, 2, col, 0);
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 14 : 15) + (d ? 2 : 1) * 32, (sd || sl) ? transitionColor2 : transitionColor1, 0);
+		}
+		if(!d && !r) {
+			screen.render(x * 16 + 8, y * 16 + 8, 3, col, 0);
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 16 : 15) + (d ? 2 : 1) * 32, (sd || sr) ? transitionColor2 : transitionColor1, 0);
+		}
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return e.canSwim();
+	}
+}
+
+// a plant on onType that grows into growsTo
+class SaplingTile extends Tile {
+	Tile onType;
+	Tile growsTo;
+
+	method constructor(int id, Tile onType, Tile growsTo) : void {
+		super(id);
+		this.onType = onType;
+		this.growsTo = growsTo;
+		this.connectsToSand = onType.connectsToSand;
+		this.connectsToGrass = onType.connectsToGrass;
+		this.connectsToWater = onType.connectsToWater;
+		this.connectsToLava = onType.connectsToLava;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		this.onType.render(screen, level, x, y);
+		int col = Color.get(10, 40, 50, -1);
+		screen.render(x * 16 + 4, y * 16 + 4, 11 + 3 * 32, col, 0);
+	}
+
+	method tick(Level level, int x, int y) : void {
+		int age = level.getData(x, y) + 1;
+		if(age > 100) {
+			level.setTile(x, y, this.growsTo, 0);
+		} else {
+			level.setData(x, y, age);
+		}
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		level.setTile(x, y, this.onType, 0);
+	}
+}
+
+class FarmTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(level.dirtColor - 121, level.dirtColor - 11, level.dirtColor, level.dirtColor + 111);
+		screen.render(x * 16 + 0, y * 16 + 0, 2 + 32, col, 1);
+		screen.render(x * 16 + 8, y * 16 + 0, 2 + 32, col, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 2 + 32, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, 2 + 32, col, 1);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.dirt, 0);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		int age = level.getData(xt, yt);
+		if(age < 5) {
+			level.setData(xt, yt, age + 1);
+		}
+	}
+
+	method steppedOn(Level level, int xt, int yt, Entity entity) : void {
+		if(this.random.nextInt(60) != 0) {
+			return;
+		}
+		if(level.getData(xt, yt) < 5) {
+			return;
+		}
+		level.setTile(xt, yt, Tile.dirt, 0);
+	}
+}
+
+class WheatTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int age = level.getData(x, y);
+		int col = Color.get(level.dirtColor - 121, level.dirtColor - 11, level.dirtColor, 50);
+		int icon = age / 10;
+		if(icon >= 3) {
+			col = Color.get(level.dirtColor - 121, level.dirtColor - 11, 50 + (icon) * 100, 40 + (icon - 3) * 2 * 100);
+			if(age == 50) {
+				col = Color.get(0, 0, 50 + (icon) * 100, 40 + (icon - 3) * 2 * 100);
+			}
+			icon = 3;
+		}
+
+		screen.render(x * 16 + 0, y * 16 + 0, 4 + 3 * 32 + icon, col, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, 4 + 3 * 32 + icon, col, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 4 + 3 * 32 + icon, col, 1);
+		screen.render(x * 16 + 8, y * 16 + 8, 4 + 3 * 32 + icon, col, 1);
+	}
+
+	method tick(Level level, int xt, int yt) : void {
+		if(this.random.nextInt(2) == 0) {
+			return;
+		}
+
+		int age = level.getData(xt, yt);
+		if(age < 50) {
+			level.setData(xt, yt, age + 1);
+		}
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(4 - tool.level)) {
+					level.setTile(xt, yt, Tile.dirt, 0);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method steppedOn(Level level, int xt, int yt, Entity entity) : void {
+		if(this.random.nextInt(60) != 0) {
+			return;
+		}
+		if(level.getData(xt, yt) < 2) {
+			return;
+		}
+		this.harvest(level, xt, yt);
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.harvest(level, x, y);
+	}
+
+	method harvest(Level level, int x, int y) : void {
+		int age = level.getData(x, y);
+
+		int count = this.random.nextInt(2);
+		for(int i = 0; i < count; i++) {
+			this.drop(level, x, y, Resource.seeds);
+		}
+
+		count = 0;
+		if(age == 50) {
+			count = this.random.nextInt(3) + 2;
+		} else if(age >= 40) {
+			count = this.random.nextInt(2) + 1;
+		}
+		for(int i = 0; i < count; i++) {
+			this.drop(level, x, y, Resource.wheat);
+		}
+
+		level.setTile(x, y, Tile.dirt, 0);
+	}
+}
+
+class StairsTile extends Tile {
+	int leadsUp;
+
+	method constructor(int id, int leadsUp) : void {
+		super(id);
+		this.leadsUp = leadsUp;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int color = Color.get(level.dirtColor, 0, 333, 444);
+		int xt = 0;
+		if(this.leadsUp) {
+			xt = 2;
+		}
+		screen.render(x * 16 + 0, y * 16 + 0, xt + 2 * 32, color, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, xt + 1 + 2 * 32, color, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, xt + 3 * 32, color, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, xt + 1 + 3 * 32, color, 0);
+	}
+}
+
+// the sky around the clouds, only the air wizard flies over it
+class InfiniteFallTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return e instanceof AirWizard;
+	}
+}
+
+class CloudTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int col = Color.get(444, 444, 555, 555);
+		int transitionColor = Color.get(333, 444, 555, -1);
+
+		int u = level.getTile(x, y - 1) == Tile.infiniteFall;
+		int d = level.getTile(x, y + 1) == Tile.infiniteFall;
+		int l = level.getTile(x - 1, y) == Tile.infiniteFall;
+		int r = level.getTile(x + 1, y) == Tile.infiniteFall;
+
+		int ul = level.getTile(x - 1, y - 1) == Tile.infiniteFall;
+		int dl = level.getTile(x - 1, y + 1) == Tile.infiniteFall;
+		int ur = level.getTile(x + 1, y - 1) == Tile.infiniteFall;
+		int dr = level.getTile(x + 1, y + 1) == Tile.infiniteFall;
+
+		if(!u && !l) {
+			if(!ul) {
+				screen.render(x * 16 + 0, y * 16 + 0, 17, col, 0);
+			} else {
+				screen.render(x * 16 + 0, y * 16 + 0, 7 + 0 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 0, (l ? 6 : 5) + (u ? 2 : 1) * 32, transitionColor, 3);
+		}
+
+		if(!u && !r) {
+			if(!ur) {
+				screen.render(x * 16 + 8, y * 16 + 0, 18, col, 0);
+			} else {
+				screen.render(x * 16 + 8, y * 16 + 0, 8 + 0 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 0, (r ? 4 : 5) + (u ? 2 : 1) * 32, transitionColor, 3);
+		}
+
+		if(!d && !l) {
+			if(!dl) {
+				screen.render(x * 16 + 0, y * 16 + 8, 20, col, 0);
+			} else {
+				screen.render(x * 16 + 0, y * 16 + 8, 7 + 1 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 0, y * 16 + 8, (l ? 6 : 5) + (d ? 0 : 1) * 32, transitionColor, 3);
+		}
+		if(!d && !r) {
+			if(!dr) {
+				screen.render(x * 16 + 8, y * 16 + 8, 19, col, 0);
+			} else {
+				screen.render(x * 16 + 8, y * 16 + 8, 8 + 1 * 32, transitionColor, 3);
+			}
+		} else {
+			screen.render(x * 16 + 8, y * 16 + 8, (r ? 4 : 5) + (d ? 0 : 1) * 32, transitionColor, 3);
+		}
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.shovel) {
+				if(player.payStamina(5)) {
+					int count = this.random.nextInt(2) + 1;
+					for(int i = 0; i < count; i++) {
+						this.drop(level, xt, yt, Resource.cloud);
+					}
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+// iron, gold and gems
+class OreTile extends Tile {
+	Resource toDrop;
+	int color;
+
+	method constructor(int id, Resource toDrop) : void {
+		super(id);
+		this.toDrop = toDrop;
+		this.color = toDrop.color & 0xffff00;
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		this.color = (this.toDrop.color & 0xffffff00) + Color.get(level.dirtColor);
+		screen.render(x * 16 + 0, y * 16 + 0, 17 + 1 * 32, this.color, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, 18 + 1 * 32, this.color, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 17 + 2 * 32, this.color, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, 18 + 2 * 32, this.color, 0);
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.hurt(level, x, y, 0);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.pickaxe) {
+				if(player.payStamina(6 - tool.level)) {
+					this.hurt(level, xt, yt, 1);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, int dmg) : void {
+		int damage = level.getData(x, y) + 1;
+		this.smash(level, x, y, dmg);
+		if(dmg > 0) {
+			int count = this.random.nextInt(2);
+			if(damage >= this.random.nextInt(10) + 3) {
+				level.setTile(x, y, Tile.dirt, 0);
+				count += 2;
+			} else {
+				level.setData(x, y, damage);
+			}
+			for(int i = 0; i < count; i++) {
+				this.drop(level, x, y, this.toDrop);
+			}
+		}
+	}
+
+	method bumpedInto(Level level, int x, int y, Entity entity) : void {
+		entity.hurt(this, x, y, 3);
+	}
+}
+
+class CloudCactusTile extends Tile {
+	method constructor(int id) : void {
+		super(id);
+	}
+
+	method render(Screen screen, Level level, int x, int y) : void {
+		int color = Color.get(444, 111, 333, 555);
+		screen.render(x * 16 + 0, y * 16 + 0, 17 + 1 * 32, color, 0);
+		screen.render(x * 16 + 8, y * 16 + 0, 18 + 1 * 32, color, 0);
+		screen.render(x * 16 + 0, y * 16 + 8, 17 + 2 * 32, color, 0);
+		screen.render(x * 16 + 8, y * 16 + 8, 18 + 2 * 32, color, 0);
+	}
+
+	method mayPass(Level level, int x, int y, Entity e) : int {
+		return e instanceof AirWizard;
+	}
+
+	method hurt(Level level, int x, int y, Mob source, int dmg, int attackDir) : void {
+		this.hurt(level, x, y, 0);
+	}
+
+	method interact(Level level, int xt, int yt, Player player, Item item, int attackDir) : int {
+		if(item instanceof ToolItem) {
+			ToolItem tool = <ToolItem>item;
+			if(tool.type == ToolType.pickaxe) {
+				if(player.payStamina(6 - tool.level)) {
+					this.hurt(level, xt, yt, 1);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	method hurt(Level level, int x, int y, int dmg) : void {
+		int damage = level.getData(x, y) + 1;
+		this.smash(level, x, y, dmg);
+		if(dmg > 0) {
+			if(damage >= 10) {
+				level.setTile(x, y, Tile.cloud, 0);
+			} else {
+				level.setData(x, y, damage);
+			}
+		}
+	}
+
+	method bumpedInto(Level level, int x, int y, Entity entity) : void {
+		if(entity instanceof AirWizard) {
+			return;
+		}
+		entity.hurt(this, x, y, 3);
+	}
+}

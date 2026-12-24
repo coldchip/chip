@@ -7,3 +7,5 @@ build/
 a.out
 a.native
 *.o
+games/minicraft/minicraft
+games/minicraft/minicraft.bin
