@@ -8,6 +8,8 @@ The compiler uses a recursive descent parser to build a syntax tree, checks it, 
 
 Chip is self-hosting: `compiler/` is the compiler again, written in Chip. Built by the C compiler, it compiles itself, and its output is byte-for-byte the bytecode the C compiler makes (see [Self-hosting](#self-hosting)).
 
+Chip runs Minicraft, the game Markus Persson (Notch) wrote for Ludum Dare 22, ported from Java in `games/minicraft/` (see [Minicraft](#minicraft)).
+
 Unlike JVM, the bytecodes here will be stripped of any labels and the position of jumps will be calculated during the code generation stage. This is to enable to code to be more independent and also discourages decompilation.
 
 Fibonacci in Chip
@@ -98,6 +100,9 @@ Runs every program in `tests/` on the interpreter and as a native executable, ch
 ```$ make bootstrap```<br />
 Compiles `chipc` with itself twice and checks that every stage gives the same bytecode.
 
+```$ make minicraft```<br />
+Builds the game `games/minicraft/minicraft`.
+
 # Running it
 
 ```
@@ -156,6 +161,61 @@ class Main {
 
 Fields are always accessed through `this` or another object. Calls without an object, like `length2()`, call the method on `this`. `Console.writeln(...)` calls a method without an object: inside it `this` is `null`.
 
+## Classes and inheritance
+
+A class can extend one other class. It inherits the fields, methods and constants, and a method with the same name and parameter types overrides the inherited one; it must return the same type. Calls run the method of the object's class, whatever the type of the variable.
+
+```
+class Shape {
+	static int count;
+
+	char[] name;
+
+	method constructor(char[] name) : void {
+		this.name = name;
+		Shape.count++;
+	}
+
+	method area() : int {
+		return 0;
+	}
+}
+
+class Rectangle extends Shape {
+	int width;
+	int height;
+
+	method constructor(int width, int height) : void {
+		super("rectangle");
+		this.width = width;
+		this.height = height;
+	}
+
+	method area() : int {
+		return this.width * this.height;
+	}
+}
+
+class Square extends Rectangle {
+	method constructor(int side) : void {
+		super(side, side);
+		this.name = "square";
+	}
+}
+
+Shape shape = new Square(4);
+Console.writeln(shape.area());               // 16, from Rectangle.area()
+Console.writeln(shape instanceof Rectangle); // 1
+Rectangle rectangle = <Rectangle>shape;      // checked when the program runs
+```
+
+- `super.name(...)` calls the parent's version of a method.
+- Constructors are not inherited. A constructor can start with `super(...)` to run one of the parent's; otherwise the parent's constructor without parameters runs first. A class without constructors runs its parent's constructor without parameters.
+- An object converts to any class it extends. A cast down, like `<Rectangle>shape`, stops the program with a runtime error if the object is not a `Rectangle`; `instanceof` tests it, and `null` is never an instance.
+- Generic classes cannot extend a class or be extended.
+
+Static fields like `Shape.count` belong to the class instead of each object, and are written with the class's name, inside the class too. They start as `0`, `0.0` or `null`, and have no initializers, so a program sets them up in a method it calls first.
+
 ## Generics
 
 Classes can have type parameters. Generics work by erasure, like Java's: `Vector<T>` is checked and compiled once, with `T` standing for any reference type, and `Vector<Token>` only exists while checking, so no casts are needed and nothing is checked at run time. Type arguments are classes or arrays, not `int`, `char` or `float`.
@@ -212,6 +272,7 @@ Variables, fields and array elements start as `0`, `0.0` or `null`.
 'a'  '\n'  '\x41'          // char
 "hello\tworld\n"           // char[]
 null
+true  false                // 1 and 0
 ```
 
 Escapes: `\n \r \t \0 \\ \' \" \xHH`. Comments are `// ...` and `/* ... */`.
@@ -228,7 +289,7 @@ From lowest to highest precedence:
 | `&&` | logical and, short-circuit |
 | `\|` `^` `&` | bitwise or, xor, and |
 | `== !=` | equality, also for references |
-| `< <= > >=` | comparison |
+| `< <= > >=` `instanceof` | comparison, class test |
 | `<< >>` | shifts (arithmetic `>>`, count taken modulo 64) |
 | `+ -` | addition, subtraction |
 | `* / %` | multiplication, division (truncates), remainder |
@@ -295,7 +356,7 @@ Objects and arrays are freed by a mark and sweep garbage collector. It runs when
 
 ## syscall
 
-Library code talks to the runtime with `syscall(number, arguments...) : type`. The syscalls are listed in `src/bytecode.h` and implemented in `src/runtime.c`: console and file I/O, sockets, the program's arguments and environment, clocks, random numbers, the garbage collector, and conversions between floats and text.
+Library code talks to the runtime with `syscall(number, arguments...) : type`. The syscalls are listed in `src/bytecode.h` and implemented in `src/runtime.c`, `src/runtime_math.c` and `src/runtime_window.c`: console and file I/O, sockets, the program's arguments and environment, clocks and sleeping, random numbers, the garbage collector, conversions between floats and text, math functions, and a window with keyboard events.
 
 # Standard library
 
@@ -305,16 +366,48 @@ Library code talks to the runtime with `syscall(number, arguments...) : type`. T
 | `String` | growable string: `append`, `+`, `equals`, `compare`, `indexOf`, `lastIndexOf`, `substring`, `split`, `getBytes`, `length` |
 | `Convert` | `string(int)`, `string(int, radix)`, `string(float)`, `integer(char[])`, `integer(String)`, `float(String)`, `bits(float)` |
 | `Array` | `copy` between `char[]` arrays |
-| `Vector<T>` | growable array: `add`, `get`, `set`, `last`, `pop`, `size`, `clear`; `IntVector` for `int` |
+| `Vector<T>` | growable array: `add`, `get`, `set`, `insert`, `removeAt`, `remove`, `indexOf`, `contains`, `addAll`, `removeAll`, `last`, `pop`, `size`, `clear`; `IntVector` for `int` |
 | `Map<T>` | hash map with `String` keys: `put`, `get`, `contains`, `size` |
 | `List<T>` | linked list: `add`, `get`, `size` |
 | `File` | `read`, `write`, `exists`, `readable`, `realpath` |
-| `System` | `argc`, `arg`, `getenv`, `exit`, `panic` |
-| `Math` | `min`, `max`, `sqrt` |
-| `Random` | `integer()`, `string(length)` |
+| `System` | `argc`, `arg`, `getenv`, `nanoTime`, `sleep`, `exit`, `panic` |
+| `Math` | `min`, `max`, `abs`, `sqrt`, `sin`, `cos`, `atan2`, `exp`, `log`, `pow`, `floor`, `PI`, `E` |
+| `Random` | `Random.integer()` and `Random.string(length)` from the runtime's generator; `new Random(seed)` is a generator that gives the numbers of Java's `java.util.Random`: `nextInt`, `nextFloat`, `nextDouble`, `nextBoolean`, `nextGaussian` |
+| `Window` | a window showing a framebuffer of `0xRRGGBB` pixels, scaled up: `open`, `draw`, `event` for the keyboard, `close`; `Key` names the keys. It uses X11 through libX11, loaded when the window opens |
+| `Png` | `Png.read(path)` decodes a PNG file to an `Image` of `0xAARRGGBB` pixels, with its own inflate |
 | `Socket` | TCP server sockets, `Client`, HTTP `Header` |
 | `GC` | `collect()` |
 | `Art` | ASCII art |
+
+# Minicraft
+
+`games/minicraft/` is Minicraft, the game Markus Persson (Notch) made in 48 hours for the Ludum Dare 22 competition in December 2011, ported from its Java source to Chip: about 70 classes and 5,700 lines, with a generated world of five levels, crafting, farming, monsters and the air wizard to defeat.
+
+```
+$ make minicraft
+$ games/minicraft/minicraft
+```
+
+The arrow keys or WASD move, C or space attacks and uses the item in hand, X or enter opens the inventory and uses furniture like the workbench. Close the window to quit. It needs an X11 display and libX11, which desktops have, Wayland ones through XWayland. The game runs at 60 ticks a second; the native build draws about 300 frames a second, and the interpreter, `chip run games/minicraft/minicraft.bin`, about 130.
+
+The port keeps the original's classes, methods and logic. Where Java has something Chip lacks, it does this instead:
+
+| Java | Chip |
+|---|---|
+| static initializers | static fields set up by `Tile.init()`, `ToolType.init()`, `LevelGen.init()` and `Crafting.init()` |
+| field initializers | assignments in the constructors |
+| the `ListItem` interface | a `ListItem` base class of `Item` and `Recipe` |
+| `clazz.newInstance()` in `FurnitureRecipe` | `Furniture.create()` |
+| `Tile...` varargs in `PlantableResource` | `new PlantableResource(...).on(tile)` |
+| `Collections.sort` | an insertion sort, stable like Java's |
+| labeled `continue` in `LevelGen` | `LevelGen.surrounded()` |
+| `java.util.Random` | libchip's `Random`, which gives the same numbers |
+
+Sound is left out. Octal literals like `050` in the original are written as the decimal numbers Java reads, `40`.
+
+Given the same seeds for its random number generators and the same keys, the port computes the same game as the original, pixel for pixel: during the port, a headless build of the Java original and the port played random keys for over two million ticks, across all five levels, and compared the game state and a checksum of the frame every 60 ticks. `minicraft --test <script>` plays such a script of keys without a window, see `games/minicraft/Main.chip`; `make test` plays `tests/minicraft/script.txt` and compares with what the Java original prints for it.
+
+Minicraft's code and its sprites, `icons.png`, are Markus Persson's. They were published for Ludum Dare without a license; the port is here for non-commercial testing of Chip.
 
 # Internals
 
@@ -351,7 +444,9 @@ X --- R
 
 ## Bytecode
 
-Instructions are one opcode byte, optionally followed by one operand encoded as a signed LEB128 number, so small operands take one byte. Jump targets are byte offsets in the method. The file holds a method table (name, code range, parameter and local counts), the string constants, then the code; `src/bytecode.h` describes the layout.
+Instructions are one opcode byte, optionally followed by one operand encoded as a signed LEB128 number, so small operands take one byte. Jump targets are byte offsets in the method. The file holds a method table (name, code range, parameter and local counts, virtual slot), the string constants, the class table, then the code; `src/bytecode.h` describes the layout.
+
+The class table lists every class with its parent, field count and vtable, depth first, so the classes extending a class come right after it and `instanceof` is one range check of the object's class index. Methods that a subclass overrides get a slot in the vtable; `callvirt` calls the method in the slot of the object's class, other calls are direct. Static fields are slots of their own, roots for the garbage collector.
 
 Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag telling the garbage collector whether it is a reference. A method's frame holds `this`, the parameters and the locals, followed by its operand stack. Arguments are pushed after the object, and the callee's frame starts at the object, so arguments are never copied.
 
@@ -364,8 +459,8 @@ Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag tell
 | floats | `fadd fsub fmul fdiv fmod fneg` |
 | comparisons | `eq ne lt le gt ge`, `feq fne flt fle fgt fge` |
 | conversions | `i2f f2i i2c r2i` |
-| control | `jmp`, `jz`, `jnz`, `call method`, `ret`, `syscall n` |
-| objects | `new fields`, `getfield n`, `putfield n` |
+| control | `jmp`, `jz`, `jnz`, `call method`, `callvirt method`, `ret`, `syscall n` |
+| objects | `new class`, `getfield n`, `putfield n`, `getstatic n`, `putstatic n`, `instanceof class`, `checkcast class` |
 | arrays | `newarray kind`, `aload`, `astore`, `baload`, `bastore` (char[]), `alen` |
 
 `dup_x1`, `dup_x2` and `dup2` let `a[i] += x` and `o.f++` evaluate the array, index and object once.
@@ -374,21 +469,24 @@ Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag tell
 
 `chip-native` turns each bytecode method into an assembly function. Because the verifier proves the stack depth at every instruction, every stack entry gets a fixed place in the frame, addressed from `%rbx`. While compiling a basic block it keeps a virtual stack of constants, copies of locals, `%rax` and comparison flags, and only writes entries to memory at the end of the block or before something that can run the garbage collector. `load x; push 1; add; store x` becomes `movq x, %rax; addq $1, %rax; movq %rax, x`, and a comparison followed by a jump becomes `cmp` and one conditional jump.
 
+A virtual call loads the object's class index, then the method from that class's vtable, and calls it. `instanceof` and casts compare the class index with the range of the class and its subclasses.
+
 Null references, division by zero and stack overflow are caught by the hardware (an access to the unmapped first page, a divide fault and a guard region after the slot stack) and turned into the same runtime errors the interpreter reports.
 
 The output is small: the runtime is compiled for size with each function in its own section, the linker drops what a program does not use, and the executable is linked without PIE and stripped. Typical sizes, dynamically linked against glibc:
 
 | Program | Bytecode | Executable |
 |---|---|---|
-| `tests/fib` | 1 KB | 8.9 KB |
-| `tests/objects` | 2.6 KB | 12.5 KB |
-| `tests/md5` | 4.9 KB | 23.5 KB |
+| `tests/fib` | 1.2 KB | 9 KB |
+| `tests/objects` | 3 KB | 12.6 KB |
+| `tests/md5` | 5.4 KB | 23.7 KB |
+| `games/minicraft` | 70 KB | 199 KB |
 
 A C "hello world" linked the same way is 5 KB. Native code runs a recursive `fib(32)` plus a 30 million iteration loop about 7 times faster than the interpreter.
 
 # Self-hosting
 
-`compiler/` is the Chip compiler written in Chip: about 3,900 lines in the same structure as the C compiler, which it follows decision for decision, down to the order of its error checks.
+`compiler/` is the Chip compiler written in Chip: about 4,400 lines in the same structure as the C compiler, which it follows decision for decision, down to the order of its error checks.
 
 | File | | C counterpart |
 |---|---|---|
@@ -413,6 +511,6 @@ chip run stage2.bin compiler/Main.chip -o stage3.bin stage 3: and again
 chip-native stage2.bin -o chipc                      or natively
 ```
 
-`chipc.bin`, `stage2.bin` and `stage3.bin` are identical, and `chipc` gives exactly the bytecode, error messages and exit status of `chip compile` for every file in `tests/`. `make bootstrap` and `make test` check both. Compiling itself takes `chipc` about 0.18 s on the interpreter and 0.07 s natively.
+`chipc.bin`, `stage2.bin` and `stage3.bin` are identical, and `chipc` gives exactly the bytecode, error messages and exit status of `chip compile` for every file in `tests/` and for Minicraft. `make bootstrap` and `make test` check both. Compiling itself takes `chipc` about 0.22 s on the interpreter and 0.08 s natively.
 
 `chipc` does not print bytecode (`-S`); use `chip disasm` on its output. It does not verify its output either, the interpreter and `chip-native` do that when they load it.
