@@ -356,7 +356,7 @@ Objects and arrays are freed by a mark and sweep garbage collector. It runs when
 
 ## syscall
 
-Library code talks to the runtime with `syscall(number, arguments...) : type`. The syscalls are listed in `src/bytecode.h` and implemented in `src/runtime.c`, `src/runtime_math.c` and `src/runtime_window.c`: console and file I/O, sockets, the program's arguments and environment, clocks and sleeping, random numbers, the garbage collector, conversions between floats and text, math functions, and a window with keyboard events.
+Library code talks to the runtime with `syscall(number, arguments...) : type`. The syscalls are listed in `src/bytecode.h` and implemented in `src/runtime.c` and `src/runtime_window.c`: console and file I/O, sockets, the program's arguments and environment, clocks and sleeping, random numbers, the garbage collector, conversions between floats and text, and a window with keyboard events. Math has no syscalls: `libchip/Math.chip` computes everything in Chip.
 
 # Standard library
 
@@ -364,14 +364,14 @@ Library code talks to the runtime with `syscall(number, arguments...) : type`. T
 |---|---|
 | `Console` | `write`, `writeln` for `char[]`, `String`, `char`, `int`, `float`; `error` to stderr; `read()` a line, `null` at the end of the input |
 | `String` | growable string: `append`, `+`, `equals`, `compare`, `indexOf`, `lastIndexOf`, `substring`, `split`, `getBytes`, `length` |
-| `Convert` | `string(int)`, `string(int, radix)`, `string(float)`, `integer(char[])`, `integer(String)`, `float(String)`, `bits(float)` |
+| `Convert` | `string(int)`, `string(int, radix)`, `string(float)`, `integer(char[])`, `integer(String)`, `float(String)` |
 | `Array` | `copy` between `char[]` arrays |
 | `Vector<T>` | growable array: `add`, `get`, `set`, `insert`, `removeAt`, `remove`, `indexOf`, `contains`, `addAll`, `removeAll`, `last`, `pop`, `size`, `clear`; `IntVector` for `int` |
 | `Map<T>` | hash map with `String` keys: `put`, `get`, `contains`, `size` |
 | `List<T>` | linked list: `add`, `get`, `size` |
 | `File` | `read`, `write`, `exists`, `readable`, `realpath` |
 | `System` | `argc`, `arg`, `getenv`, `nanoTime`, `sleep`, `exit`, `panic` |
-| `Math` | `min`, `max`, `abs`, `sqrt`, `sin`, `cos`, `atan2`, `exp`, `log`, `pow`, `floor`, `PI`, `E` |
+| `Math` | written in Chip without syscalls: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10` and `pow` are ports of fdlibm and give the same results as Java's `StrictMath` (`tests/math` compares them); `sqrt` is correctly rounded; `floor`, `ceil`, `round`, `min`, `max`, `abs`, `isNaN`, `isInfinite`; `bits` and `fromBits` between a float and its IEEE 754 bits; `PI`, `E` |
 | `Random` | `Random.integer()` and `Random.string(length)` from the runtime's generator; `new Random(seed)` is a generator that gives the numbers of Java's `java.util.Random`: `nextInt`, `nextFloat`, `nextDouble`, `nextBoolean`, `nextGaussian` |
 | `Window` | a window showing a framebuffer of `0xRRGGBB` pixels, scaled up: `open`, `draw`, `event` for the keyboard, `close`; `Key` names the keys. It uses X11 through libX11, loaded when the window opens |
 | `Png` | `Png.read(path)` decodes a PNG file to an `Image` of `0xAARRGGBB` pixels, with its own inflate |

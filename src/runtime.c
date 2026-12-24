@@ -512,8 +512,3 @@ void chip_sys_panic(slot_t *args, slot_t *top) {
 	object_t *message = arg_bytes(args, 0, "panic");
 	fatal("%.*s", (int)message->count, (const char *)message->slots);
 }
-
-/* the slot already holds the bits */
-void chip_sys_float_bits(slot_t *args, slot_t *top) {
-	args[0].is_ref = 0;
-}

@@ -10,6 +10,8 @@
 #                                first line: // expect: <text>
 #   tests/errors/runtime/*.chip  must compile, then stop with the message in the
 #                                first line, on the interpreter and natively
+#   tests/math/Reference.java    prints tests/math/expected.txt from Java's StrictMath,
+#                                which libchip/Math.chip must match bit for bit
 #   tests/minicraft/script.txt   games/minicraft plays it without a window and must
 #                                print tests/minicraft/expected.txt, which is what
 #                                the original Java game prints for the same keys

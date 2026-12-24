@@ -1,5 +1,6 @@
 import String;
 import Convert;
+import Math;
 import Vector;
 import Node;
 import Type;
@@ -400,7 +401,7 @@ class CodeGen {
 			case Node.NUMBER, Node.CHAR:
 				emit(Opcode.PUSH, node.value);
 			case Node.FLOAT:
-				emit(Opcode.FPUSH, Convert.bits(node.fvalue));
+				emit(Opcode.FPUSH, Math.bits(node.fvalue));
 			case Node.STRING:
 				emit(Opcode.LDC, this.program.constantIndex(node.token.text));
 			case Node.NULL:

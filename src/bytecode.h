@@ -212,19 +212,10 @@ typedef enum {
 	DEFINE_SYSCALL(74, SYS_REALPATH, 1, realpath) /* (char[] path): absolute path with links resolved, null if missing */ \
 	DEFINE_SYSCALL(75, SYS_PARSE_FLOAT, 1, parse_float) /* (char[] text): the float it spells, like C strtod */ \
 	DEFINE_SYSCALL(76, SYS_PANIC, 1, panic) /* (char[] message): stop with a runtime error */ \
-	DEFINE_SYSCALL(77, SYS_FLOAT_BITS, 1, float_bits) /* (float f): its IEEE 754 bits as an int */ \
 	DEFINE_SYSCALL(80, SYS_WINDOW_OPEN, 4, window_open) /* (char[] title, width, height, scale): 1 if a window opened */ \
 	DEFINE_SYSCALL(81, SYS_WINDOW_DRAW, 1, window_draw) /* (int[] pixels): show width * height 0xRRGGBB pixels */ \
 	DEFINE_SYSCALL(82, SYS_WINDOW_EVENT, 0, window_event) /* next event: key code if pressed, -code if released, 0 if none */ \
 	DEFINE_SYSCALL(83, SYS_WINDOW_CLOSE, 0, window_close) /* close the window */ \
-	DEFINE_SYSCALL(90, SYS_SQRT, 1, sqrt) /* (float x): its square root */ \
-	DEFINE_SYSCALL(91, SYS_SIN, 1, sin) /* (float x): sine of x radians */ \
-	DEFINE_SYSCALL(92, SYS_COS, 1, cos) /* (float x): cosine of x radians */ \
-	DEFINE_SYSCALL(93, SYS_ATAN2, 2, atan2) /* (float y, float x): angle of (x, y) in radians */ \
-	DEFINE_SYSCALL(94, SYS_EXP, 1, exp) /* (float x): e to the x */ \
-	DEFINE_SYSCALL(95, SYS_LOG, 1, log) /* (float x): natural logarithm */ \
-	DEFINE_SYSCALL(96, SYS_POW, 2, pow) /* (float x, float y): x to the y */ \
-	DEFINE_SYSCALL(97, SYS_FLOOR, 1, floor) /* (float x): largest integer value not above x */ \
 	DEFINE_SYSCALL(8000, SYS_ARRAY_COPY, 5, array_copy) /* (dst, dst offset, src, src offset, length) */ \
 	DEFINE_SYSCALL(34555, SYS_GC, 0, gc) /* run the garbage collector */ \
 	DEFINE_SYSCALL(34569, SYS_READ_LINE, 2, read_line) /* (char[] buffer, size): read a line from stdin, length without newline */ \

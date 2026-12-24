@@ -49,11 +49,6 @@ class Convert {
 		return syscall(75, text.getBytes()) : float;
 	}
 
-	// the IEEE 754 bits of a float
-	method bits(float f) : int {
-		return syscall(77, f) : int;
-	}
-
 	// parses an optional '-' and decimal digits, stopping at the first other character
 	method integer(char[] a) : int {
 		int result = 0;
