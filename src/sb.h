@@ -34,24 +34,24 @@
 #define SB_FAILURE				-1
 #define SB_MAX_FRAG_LENGTH		4096
 
-typedef struct _StringFragment {
-	struct _StringFragment	*next;
+typedef struct string_fragment_t {
+	struct string_fragment_t	*next;
 	int						length;
 	char					*str;
-} StringFragment;
+} string_fragment_t;
 
-typedef struct _StringBuilder {
-	struct _StringFragment	*root;
-	struct _StringFragment	*trunk;
+typedef struct string_builder_t {
+	struct string_fragment_t	*root;
+	struct string_fragment_t	*trunk;
 	int						length;
-} StringBuilder;
+} string_builder_t;
 
-StringBuilder	*sb_create();
-int				sb_empty(StringBuilder *sb);
-int				sb_append(StringBuilder *sb, const char *str);
-int				sb_appendf(StringBuilder *sb, const char *format, ...);
-char			*sb_concat(StringBuilder *sb);
-void 			sb_reset(StringBuilder *sb);
-void			sb_free(StringBuilder *sb);
+string_builder_t	*sb_create();
+int				sb_empty(string_builder_t *sb);
+int				sb_append(string_builder_t *sb, const char *str);
+int				sb_appendf(string_builder_t *sb, const char *format, ...);
+char			*sb_concat(string_builder_t *sb);
+void 			sb_reset(string_builder_t *sb);
+void			sb_free(string_builder_t *sb);
 
 #endif

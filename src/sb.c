@@ -34,36 +34,36 @@
 #include "sb.h"
 
 /*
- * sb_create returns a pointer to a new StringBuilder or NULL if memory is not
+ * sb_create returns a pointer to a new string_builder_t or NULL if memory is not
  * available.
  */
-StringBuilder *sb_create()
+string_builder_t *sb_create()
 {
-	StringBuilder *sb = (StringBuilder*) calloc(sizeof(StringBuilder), 1);
+	string_builder_t *sb = (string_builder_t*) calloc(sizeof(string_builder_t), 1);
 	return sb;
 }
 
 /*
- * sb_empty returns non-zero if the given StringBuilder is empty.
+ * sb_empty returns non-zero if the given string_builder_t is empty.
  */
-int sb_empty(StringBuilder *sb)
+int sb_empty(string_builder_t *sb)
 {
 	return (sb->root == NULL);
 }
 
 /*
- * sb_append adds a copy of the given string to a StringBuilder.
+ * sb_append adds a copy of the given string to a string_builder_t.
  */
-int sb_append(StringBuilder *sb, const char *str)
+int sb_append(string_builder_t *sb, const char *str)
 {
 	int				length = 0;
-	StringFragment	*frag = NULL;
+	string_fragment_t	*frag = NULL;
 
 	if (NULL == str || '\0' == *str)
 		return sb->length;
 
 	length = strlen(str);
-	frag = (StringFragment*) malloc(sizeof(StringFragment) + (sizeof(char) * length));
+	frag = (string_fragment_t*) malloc(sizeof(string_fragment_t) + (sizeof(char) * length));
 	if (NULL == frag)
 		return SB_FAILURE;
 
@@ -83,9 +83,9 @@ int sb_append(StringBuilder *sb, const char *str)
 }
 
 /*
- * sb_appendf adds a copy of the given formatted string to a StringBuilder.
+ * sb_appendf adds a copy of the given formatted string to a string_builder_t.
  */
-int sb_appendf(StringBuilder *sb, const char *format, ...)
+int sb_appendf(string_builder_t *sb, const char *format, ...)
 {
 	int			rc = 0;
 	char		buf[SB_MAX_FRAG_LENGTH];
@@ -103,17 +103,17 @@ int sb_appendf(StringBuilder *sb, const char *format, ...)
 
 /*
  * sb_concat returns a concatenation of strings that have been appended to the
- * StringBuilder. It is the callers responsibility to free the returned
+ * string_builder_t. It is the callers responsibility to free the returned
  * reference.
  *
- * The StringBuilder is not modified by this function and can therefore continue
+ * The string_builder_t is not modified by this function and can therefore continue
  * to be used.
  */
-char *sb_concat(StringBuilder *sb)
+char *sb_concat(string_builder_t *sb)
 {
 	char			*buf = NULL;
 	char			*c = NULL;
-	StringFragment	*frag = NULL;
+	string_fragment_t	*frag = NULL;
 
 	buf = (char *) malloc((sb->length + 1) * sizeof(char));
 	if (NULL == buf)
@@ -131,13 +131,13 @@ char *sb_concat(StringBuilder *sb)
 }
 
 /*
- * sb_reset resets the given StringBuilder, freeing all previously appended
+ * sb_reset resets the given string_builder_t, freeing all previously appended
  * strings.
  */
-void sb_reset(StringBuilder *sb)
+void sb_reset(string_builder_t *sb)
 {
-	StringFragment *frag = NULL;
-	StringFragment *next = NULL;
+	string_fragment_t *frag = NULL;
+	string_fragment_t *next = NULL;
 
 	frag = sb->root;
 	while(frag) {
@@ -152,9 +152,9 @@ void sb_reset(StringBuilder *sb)
 }
 
 /*
- * sb_free frees the given StringBuilder and all of its appended strings.
+ * sb_free frees the given string_builder_t and all of its appended strings.
  */
-void sb_free(StringBuilder *sb)
+void sb_free(string_builder_t *sb)
 {
 	sb_reset(sb);
 	free(sb);

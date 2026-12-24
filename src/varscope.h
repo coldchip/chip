@@ -3,18 +3,18 @@
 
 #include "type.h"
 
-typedef struct {
-	ListNode node;
+typedef struct var_t {
+	list_node_t node;
 	char *name;
-	Ty *type;
+	ty_t *type;
 	int offset;
-} Var;
+} var_t;
 
 void                 varscope_clear();
 void                 varscope_push();
 void                 varscope_pop();
 int                  varscope_size();
-Var *                varscope_add(char *name, Ty *type);
-Var                 *varscope_get(char *name);
+var_t *                varscope_add(char *name, ty_t *type);
+var_t                 *varscope_get(char *name);
 
 #endif

@@ -14,11 +14,11 @@ int main(int argc, char const *argv[]) {
 		if(strcmp(argv[1], "compile") == 0) {
 			char *input = read_file((char *)argv[2]);
 
-			List tokens;
+			list_t tokens;
 			list_clear(&tokens);
 			tokenize(input, &tokens);
 			
-			Node *nodes = parse(&tokens);
+			node_t *nodes = parse(&tokens);
 
 			semantic(nodes);
 

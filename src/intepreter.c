@@ -21,7 +21,7 @@
 #include "optimize.h"
 #include "intepreter.h"
 
-List objects;
+list_t objects;
 
 static char *constants[8192] = {};
 static char *codes;
@@ -82,10 +82,10 @@ int load_file(const char *name) {
 
 int allocs = 0;
 
-Object *new_object(int size) {
-	Object *o = malloc(sizeof(Object));
+object_t *new_object(int size) {
+	object_t *o = malloc(sizeof(object_t));
 	o->array = NULL;
-	o->varlist = malloc(sizeof(Slot) * size);
+	o->varlist = malloc(sizeof(slot_t) * size);
 	o->size = size;
 	o->type = 1;
 	o->is_marked = false;
@@ -101,7 +101,7 @@ Object *new_object(int size) {
 	return o;
 }
 
-void free_object(Object *object) {
+void free_object(object_t *object) {
 	if(object->array) {
 		free(object->array);
 	}
@@ -116,16 +116,16 @@ void free_object(Object *object) {
 	// printf("OBJECTS STILL REFRENCED: %i %li\n\n", allocs, list_size(&objects));
 }
 
-void gc(Slot *stack, int size) {
+void gc(slot_t *stack, int size) {
 	mark(stack, size);
 	sweep();
 }
 
-void mark(Slot *stack, int size) {
+void mark(slot_t *stack, int size) {
 	for(int y = 0; y < size; y++) {
-		Slot s = stack[y];
+		slot_t s = stack[y];
 		if(s.is_ref) {
-			Object *o = s.ref;
+			object_t *o = s.ref;
 			if(!o->is_marked) {
 				o->is_marked = true;
 				mark(o->varlist, o->size);
@@ -135,9 +135,9 @@ void mark(Slot *stack, int size) {
 }
 
 void sweep() {
-	ListNode *i = list_begin(&objects);
+	list_node_t *i = list_begin(&objects);
 	while(i != list_end(&objects)) {
-		Object *object = (Object*)i;
+		object_t *object = (object_t*)i;
 		i = list_next(i);
 
 		if(!object->is_marked) {
@@ -152,7 +152,7 @@ int64_t eval(int pc) {
 	clock_t begin;
 
 	/* stack */
-	Slot stack[128 * 1024] = {0};
+	slot_t stack[128 * 1024] = {0};
 	/* var pointer */
 	int64_t vp = 0;
 	/* stack pointer */
@@ -188,7 +188,7 @@ int64_t eval(int pc) {
 			}
 			break;
 			case OP_LOAD: {
-				Slot var = GET_VAR_SLOT(left);
+				slot_t var = GET_VAR_SLOT(left);
 				PUSH_STACK_SLOT(var);
 			}
 			break;
@@ -198,12 +198,12 @@ int64_t eval(int pc) {
 			case OP_LOAD_3:
 			case OP_LOAD_4:
 			case OP_LOAD_5: {
-				Slot var = GET_VAR_SLOT(op - OP_LOAD_0);
+				slot_t var = GET_VAR_SLOT(op - OP_LOAD_0);
 				PUSH_STACK_SLOT(var);
 			}
 			break;
 			case OP_STORE: {
-				Slot var = POP_STACK_SLOT();
+				slot_t var = POP_STACK_SLOT();
 				SET_VAR_SLOT(left, var);
 			}
 			break;
@@ -213,12 +213,12 @@ int64_t eval(int pc) {
 			case OP_STORE_3:
 			case OP_STORE_4:
 			case OP_STORE_5: {
-				Slot var = POP_STACK_SLOT();
+				slot_t var = POP_STACK_SLOT();
 				SET_VAR_SLOT(op - OP_STORE_0, var);
 			}
 			break;
 			case OP_DUP: {
-				Slot s = TOP_STACK_SLOT();
+				slot_t s = TOP_STACK_SLOT();
 				PUSH_STACK_SLOT(s);
 			}
 			break;
@@ -239,7 +239,7 @@ int64_t eval(int pc) {
 				char *str  = GET_CONST(left);
 				int   size = strlen(str);
 
-				Object *o = new_object(size + 1);
+				object_t *o = new_object(size + 1);
 				o->array = malloc(sizeof(char) * size);
 
 				memcpy(o->array, str, size);
@@ -253,14 +253,14 @@ int64_t eval(int pc) {
 			}
 			break;
 			case OP_LOAD_FIELD: {
-				Object *instance = POP_STACK_OBJECT();
-				Slot var = instance->varlist[left];
+				object_t *instance = POP_STACK_OBJECT();
+				slot_t var = instance->varlist[left];
 				PUSH_STACK_SLOT(var);
 			}
 			break;
 			case OP_STORE_FIELD: {
-				Object *instance = POP_STACK_OBJECT();
-				Slot var = POP_STACK_SLOT();
+				object_t *instance = POP_STACK_OBJECT();
+				slot_t var = POP_STACK_SLOT();
 				instance->varlist[left] = var;
 			}
 			break;
@@ -415,11 +415,11 @@ int64_t eval(int pc) {
 			case OP_CALL: {
 				int64_t arg_length = POP_STACK();
 
-				Slot args[arg_length];
+				slot_t args[arg_length];
 				for(int i = 0; i < arg_length; i++) {
 					args[i] = POP_STACK_SLOT();
 				}
-				Slot instance = POP_STACK_SLOT();
+				slot_t instance = POP_STACK_SLOT();
 
 				PUSH_FRAME(); 
 
@@ -444,7 +444,7 @@ int64_t eval(int pc) {
 
 					PUSH_STACK(0);
 				} else if(name == 2000) {
-					Object *arg = POP_STACK_OBJECT();
+					object_t *arg = POP_STACK_OBJECT();
 
 					for(int i = 0; i < 32; i++) {
 						printf("%02x\n", arg->array[i] & 0xff);
@@ -452,9 +452,9 @@ int64_t eval(int pc) {
 
 					PUSH_STACK(0);
 				} else if(name == 8000) {
-					Object  *dst        = POP_STACK_OBJECT();
+					object_t  *dst        = POP_STACK_OBJECT();
 					int64_t  dst_offset = POP_STACK();
-					Object  *src        = POP_STACK_OBJECT();
+					object_t  *src        = POP_STACK_OBJECT();
 					int64_t  src_offset = POP_STACK();
 					int64_t  b          = POP_STACK();
 
@@ -467,7 +467,7 @@ int64_t eval(int pc) {
 
 					PUSH_STACK(0);
 				} else if(name == 5) {
-					Object *arg = POP_STACK_OBJECT();
+					object_t *arg = POP_STACK_OBJECT();
 					free_object(arg);
 					PUSH_STACK(0);
 				} else if(name == 60) {
@@ -478,7 +478,7 @@ int64_t eval(int pc) {
 					PUSH_STACK(sockfd);
 				} else if(name == 61) {
 					int64_t fd   = POP_STACK();
-					Object  *ip   = POP_STACK_OBJECT();
+					object_t  *ip   = POP_STACK_OBJECT();
 					int64_t port = POP_STACK();
 					char ip_c[128];
 
@@ -503,7 +503,7 @@ int64_t eval(int pc) {
 					PUSH_STACK(newfd);
 				} else if(name == 63) {
 					int64_t fd = POP_STACK();
-					Object *buffer = POP_STACK_OBJECT();
+					object_t *buffer = POP_STACK_OBJECT();
 					int64_t size = POP_STACK();
 
 					int r = read((int)fd, buffer->array, size);
@@ -511,7 +511,7 @@ int64_t eval(int pc) {
 					PUSH_STACK(r);
 				} else if(name == 64) {
 					int64_t fd = POP_STACK();
-					Object *buffer = POP_STACK_OBJECT();
+					object_t *buffer = POP_STACK_OBJECT();
 					int64_t size = POP_STACK();
 
 					int w = write((int)fd, buffer->array, size);
@@ -535,11 +535,11 @@ int64_t eval(int pc) {
 					PUSH_STACK(rand());
 				} else if(name == 49935) {
 					double  number = POP_STACK_DOUBLE();
-					Object *buffer    = POP_STACK_OBJECT();
+					object_t *buffer    = POP_STACK_OBJECT();
 					int length = sprintf(buffer->array, "%f", number);
 					PUSH_STACK(length);
 				} else if(name == 34569) {
-					Object *buffer = POP_STACK_OBJECT();
+					object_t *buffer = POP_STACK_OBJECT();
 					int64_t size = POP_STACK();
 
 					int r = read(STDIN_FILENO, buffer->array, size);
@@ -555,7 +555,7 @@ int64_t eval(int pc) {
 			}
 			break;
 			case OP_ALLOC: {
-				Object *o = new_object((int)left);
+				object_t *o = new_object((int)left);
 				o->type = sizeof(o);
 				PUSH_STACK_OBJECT(o);
 			}
@@ -564,7 +564,7 @@ int64_t eval(int pc) {
 				int64_t count = POP_STACK();
 				int8_t  type  = (int8_t)left;
 
-				Object *instance = new_object(count * type);
+				object_t *instance = new_object(count * type);
 				instance->type = type;
 
 				instance->array = malloc(sizeof(char) * (count * type));
@@ -579,7 +579,7 @@ int64_t eval(int pc) {
 			break;
 			case OP_LOAD_ARRAY: {
 				int64_t index    = POP_STACK();
-				Object *instance = POP_STACK_OBJECT();
+				object_t *instance = POP_STACK_OBJECT();
 
 				if(index > instance->size - 1) {
 					printf("array out of bound access read error %li %i\n", index, instance->size - 1);
@@ -593,7 +593,7 @@ int64_t eval(int pc) {
 			break;
 			case OP_STORE_ARRAY: {
 				int64_t index = POP_STACK();
-				Object *instance = POP_STACK_OBJECT();
+				object_t *instance = POP_STACK_OBJECT();
 				int64_t value = POP_STACK();
 
 				if(index > instance->size - 1) {
@@ -620,7 +620,7 @@ int64_t eval(int pc) {
 			}
 			break;
 			case OP_RET: {
-				Slot ret_data = POP_STACK_SLOT();
+				slot_t ret_data = POP_STACK_SLOT();
 				int64_t ret_addr = POP_STACK();
 
 				POP_FRAME();

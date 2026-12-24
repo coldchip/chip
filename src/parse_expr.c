@@ -6,21 +6,21 @@
 #include "varscope.h"
 #include "type.h"
 
-Node *parse_expr(Token **current) {
-	Node *node = parse_assign(current);
+node_t *parse_expr(token_t **current) {
+	node_t *node = parse_assign(current);
 	return node;
 }
 
-static Node *parse_assign(Token **current) {
-	Node *node = parse_or(current);
+static node_t *parse_assign(token_t **current) {
+	node_t *node = parse_or(current);
 	if(consume_string(current, "=")) {
 		return new_node_binary(ND_ASSIGN, *current, node, parse_assign(current));
 	}
 	return node;
 }
 
-static Node *parse_or(Token **current) {
-	Node *node = parse_and(current);
+static node_t *parse_or(token_t **current) {
+	node_t *node = parse_and(current);
 	for(;;) {
 		if(consume_string(current, "||")) {
 			node = new_node_binary(ND_OR, *current, node, parse_and(current));
@@ -30,8 +30,8 @@ static Node *parse_or(Token **current) {
 	}
 }
 
-static Node *parse_and(Token **current) {
-	Node *node = parse_bitor(current);
+static node_t *parse_and(token_t **current) {
+	node_t *node = parse_bitor(current);
 	for(;;) {
 		if(consume_string(current, "&&")) {
 			node = new_node_binary(ND_AND, *current, node, parse_bitor(current));
@@ -41,8 +41,8 @@ static Node *parse_and(Token **current) {
 	}
 }
 
-static Node *parse_bitor(Token **current) {
-	Node *node = parse_bitxor(current);
+static node_t *parse_bitor(token_t **current) {
+	node_t *node = parse_bitxor(current);
 	for(;;) {
 		if(consume_string(current, "|")) {
 			node = new_node_binary(ND_BITOR, *current, node, parse_bitor(current));
@@ -52,8 +52,8 @@ static Node *parse_bitor(Token **current) {
 	}
 }
 
-static Node *parse_bitxor(Token **current) {
-	Node *node = parse_bitand(current);
+static node_t *parse_bitxor(token_t **current) {
+	node_t *node = parse_bitand(current);
 	for(;;) {
 		if(consume_string(current, "^")) {
 			node = new_node_binary(ND_BITXOR, *current, node, parse_bitor(current));
@@ -63,8 +63,8 @@ static Node *parse_bitxor(Token **current) {
 	}
 }
 
-static Node *parse_bitand(Token **current) {
-	Node *node = parse_equality(current);
+static node_t *parse_bitand(token_t **current) {
+	node_t *node = parse_equality(current);
 	for(;;) {
 		if(consume_string(current, "&")) {
 			node = new_node_binary(ND_BITAND, *current, node, parse_bitor(current));
@@ -74,8 +74,8 @@ static Node *parse_bitand(Token **current) {
 	}
 }
 
-static Node *parse_equality(Token **current) {
-	Node *node = parse_relational(current);
+static node_t *parse_equality(token_t **current) {
+	node_t *node = parse_relational(current);
 	for(;;) {
 		if(consume_string(current, "==")) {
 			node = new_node_binary(ND_EQ, *current, node, parse_relational(current));
@@ -85,8 +85,8 @@ static Node *parse_equality(Token **current) {
 	}
 }
 
-static Node *parse_relational(Token **current) {
-	Node *node = parse_shift(current);
+static node_t *parse_relational(token_t **current) {
+	node_t *node = parse_shift(current);
 	for(;;) {
 		if(consume_string(current, ">")) {
 			node = new_node_binary(ND_GT, *current, node, parse_shift(current));
@@ -100,8 +100,8 @@ static Node *parse_relational(Token **current) {
 	}
 }
 
-static Node *parse_shift(Token **current) {
-	Node *node = parse_add_sub(current);
+static node_t *parse_shift(token_t **current) {
+	node_t *node = parse_add_sub(current);
 	for(;;) {
 		if(consume_string(current, ">>")) {
 			node = new_node_binary(ND_SHR, *current, node, parse_add_sub(current));
@@ -115,8 +115,8 @@ static Node *parse_shift(Token **current) {
 	}
 }
 
-static Node *parse_add_sub(Token **current) {
-	Node *node = parse_mul_div(current);
+static node_t *parse_add_sub(token_t **current) {
+	node_t *node = parse_mul_div(current);
 	for(;;) {
 		if(consume_string(current, "+")) {
 			node = new_node_binary(ND_ADD, *current, node, parse_mul_div(current));
@@ -130,8 +130,8 @@ static Node *parse_add_sub(Token **current) {
 	}
 }
 
-static Node *parse_mul_div(Token **current) {
-	Node *node = parse_unary(current);
+static node_t *parse_mul_div(token_t **current) {
+	node_t *node = parse_unary(current);
 	for(;;) {
 		if(consume_string(current, "*")) {
 			node = new_node_binary(ND_MUL, *current, node, parse_unary(current));
@@ -149,24 +149,24 @@ static Node *parse_mul_div(Token **current) {
 	}
 }
 
-static Node *parse_unary(Token **current) {
+static node_t *parse_unary(token_t **current) {
 	if(consume_string(current, "-")) {
-		Node *node = new_node(ND_NEG, *current);
+		node_t *node = new_node(ND_NEG, *current);
 		node->body = parse_postfix(current);
 		return node;
 	}
 	if(consume_string(current, "!")) {
-		Node *node = new_node(ND_NOT, *current);
+		node_t *node = new_node(ND_NOT, *current);
 		node->body = parse_postfix(current);
 		return node;
 	}
 	if(consume_string(current, "~")) {
-		Node *node = new_node(ND_BITNOT, *current);
+		node_t *node = new_node(ND_BITNOT, *current);
 		node->body = parse_postfix(current);
 		return node;
 	}
 	if(consume_string(current, "<")) {
-		Node *node = new_node(ND_CAST, *current);
+		node_t *node = new_node(ND_CAST, *current);
 		node->data_type = parse_type(current);
 		expect_string(current, ">");
 		node->body = parse_unary(current);
@@ -175,12 +175,12 @@ static Node *parse_unary(Token **current) {
 	return parse_postfix(current);
 }
 
-static Node *parse_postfix(Token **current) {
-	Node *node = parse_primary(current);
+static node_t *parse_postfix(token_t **current) {
+	node_t *node = parse_primary(current);
 	for(;;) {
-		Token *token = *current;
+		token_t *token = *current;
 		if(consume_string(current, "[")) {
-			Node *left = new_node(ND_ARRAYMEMBER, token);
+			node_t *left = new_node(ND_ARRAYMEMBER, token);
 			left->index = parse_expr(current);
 			left->body = node;
 			node = left;
@@ -192,7 +192,7 @@ static Node *parse_postfix(Token **current) {
 
 		if(consume_string(current, ".")) {
 			if(is_call(current)) {
-				Node *left = new_node(ND_CALL, *current);
+				node_t *left = new_node(ND_CALL, *current);
 				expect_type(current, TK_IDENTIFIER);
 				expect_string(current, "(");
 				left->args = parse_args(current);
@@ -202,7 +202,7 @@ static Node *parse_postfix(Token **current) {
 				node = left;
 
 			} else {
-				Node *left = new_node(ND_MEMBER, *current);
+				node_t *left = new_node(ND_MEMBER, *current);
 				left->body = node;
 				node = left;
 				expect_type(current, TK_IDENTIFIER);
@@ -214,15 +214,15 @@ static Node *parse_postfix(Token **current) {
 	}
 }
 
-Node *parse_primary(Token **current) {
-	Token *token = *current;
+node_t *parse_primary(token_t **current) {
+	token_t *token = *current;
 	if(consume_string(current, "new")) {
-		Token *name = *current;
+		token_t *name = *current;
 
-		Node *type = parse_type(current);
+		node_t *type = parse_type(current);
 
 		if(type->array_depth > 0) {
-			Node *node = new_node(ND_NEWARRAY, name);
+			node_t *node = new_node(ND_NEWARRAY, name);
 			node->data_type = type;
 			
 			expect_string(current, "(");
@@ -233,7 +233,7 @@ Node *parse_primary(Token **current) {
 
 			return node;
 		} else {
-			Node *node = new_node(ND_NEW, name);
+			node_t *node = new_node(ND_NEW, name);
 			node->data_type = type;
 			expect_string(current, "(");
 			node->args = parse_args(current);
@@ -241,7 +241,7 @@ Node *parse_primary(Token **current) {
 			return node;
 		}
 	} else if(consume_string(current, "syscall")) {
-		Node *node = new_node(ND_SYSCALL, *current);
+		node_t *node = new_node(ND_SYSCALL, *current);
 		expect_string(current, "(");
 		node->args = parse_args(current);
 		expect_string(current, ")");
@@ -249,7 +249,7 @@ Node *parse_primary(Token **current) {
 		node->data_type = parse_type(current);
 		return node;
 	} else if(consume_string(current, "(")) {
-		Node *node = parse_expr(current);
+		node_t *node = parse_expr(current);
 		expect_string(current, ")");
 		return node;
 	} else if(consume_type(current, TK_IDENTIFIER)) {

@@ -9,7 +9,7 @@
 typedef enum {
 	MOD_STATIC = (1 << 0),
 	MOD_PROTECTED = (1 << 1)
-} Modifier;
+} modifier_t;
 
 typedef enum {
 	ND_IMPORT,
@@ -58,80 +58,80 @@ typedef enum {
 	ND_RETURN,
 	ND_CALL,
 	ND_SYSCALL,
-} NodeType;
+} node_type_t;
 
-typedef struct _Node {
-	ListNode node;
+typedef struct node_t {
+	list_node_t node;
 
-	NodeType type;
-	struct _Node *data_type;
-	struct _Node *left;
-	struct _Node *right;
-	struct _Node *args;
-	struct _Node *init; // for loop init
-	struct _Node *condition;
-	struct _Node *increment; // for loop increment
-	struct _Node *index;
-	struct _Node *body;
-	struct _Node *alternate;
+	node_type_t type;
+	struct node_t *data_type;
+	struct node_t *left;
+	struct node_t *right;
+	struct node_t *args;
+	struct node_t *init; // for loop init
+	struct node_t *condition;
+	struct node_t *increment; // for loop increment
+	struct node_t *index;
+	struct node_t *body;
+	struct node_t *alternate;
 
 	int array_depth;
 
-	List bodylist;
+	list_t bodylist;
 
-	Modifier modifier;
+	modifier_t modifier;
 
-	Ty *ty;
+	ty_t *ty;
 
-	Token *token;
+	token_t *token;
 
-	TyMethod *method;
+	ty_method_t *method;
 
 	int offset;
-} Node;
+} node_t;
 
-Node              *new_node(NodeType type, Token *token);
-Node              *new_node_binary(NodeType type, Token *token, Node *left, Node *right);
+node_t              *new_node(node_type_t type, token_t *token);
+node_t              *new_node_binary(node_type_t type, token_t *token, node_t *left, node_t *right);
 
-bool               is_import(Token **current);
-bool               is_class(Token **current);
-bool               is_method(Token **current);
-bool               is_call(Token **current);
-bool               is_declaration(Token **current);
+bool               is_import(token_t **current);
+bool               is_class(token_t **current);
+bool               is_method(token_t **current);
+bool               is_call(token_t **current);
+bool               is_declaration(token_t **current);
 
-Node              *parse_type(Token **current);
-static Node       *parse_program(Token **current);
-static Node       *parse_import(Token **current);
-static Node       *parse_class(Token **current);
-static Node       *parse_method(Token **current);
-Node              *parse_class_declaration(Token **current);
-Node              *parse_param(Token **current);
-Node              *parse_params(Token **current);
-Node              *parse_arg(Token **current);
-Node              *parse_args(Token **current);
-static Node       *parse_declaration(Token **current);
-static Node       *parse_stmt(Token **current);
+node_t              *parse_type(token_t **current);
+static node_t       *parse_program(token_t **current);
+static node_t       *parse_import(token_t **current);
+static node_t       *parse_class(token_t **current);
+static node_t       *parse_method(token_t **current);
+node_t              *parse_class_declaration(token_t **current);
+node_t              *parse_param(token_t **current);
+node_t              *parse_params(token_t **current);
+node_t              *parse_arg(token_t **current);
+node_t              *parse_args(token_t **current);
+static node_t       *parse_declaration(token_t **current);
+static node_t       *parse_stmt(token_t **current);
 
-Node              *parse(List *tokens);
+node_t              *parse(list_t *tokens);
 
 /*
 	parse_expr.c
 */
 
-Node              *parse_expr(Token **current);
-static Node       *parse_assign(Token **current);
-static Node       *parse_or(Token **current);
-static Node       *parse_and(Token **current);
-static Node       *parse_bitor(Token **current);
-static Node       *parse_bitxor(Token **current);
-static Node       *parse_bitand(Token **current);
-static Node       *parse_equality(Token **current);
-static Node       *parse_relational(Token **current);
-static Node       *parse_shift(Token **current);
-static Node       *parse_add_sub(Token **current);
-static Node       *parse_mul_div(Token **current);
-static Node       *parse_unary(Token **current);
-static Node       *parse_postfix(Token **current);
-Node              *parse_primary(Token **current);
+node_t              *parse_expr(token_t **current);
+static node_t       *parse_assign(token_t **current);
+static node_t       *parse_or(token_t **current);
+static node_t       *parse_and(token_t **current);
+static node_t       *parse_bitor(token_t **current);
+static node_t       *parse_bitxor(token_t **current);
+static node_t       *parse_bitand(token_t **current);
+static node_t       *parse_equality(token_t **current);
+static node_t       *parse_relational(token_t **current);
+static node_t       *parse_shift(token_t **current);
+static node_t       *parse_add_sub(token_t **current);
+static node_t       *parse_mul_div(token_t **current);
+static node_t       *parse_unary(token_t **current);
+static node_t       *parse_postfix(token_t **current);
+node_t              *parse_primary(token_t **current);
 
 #endif

@@ -4,16 +4,16 @@
 #include "type.h"
 #include "chip.h"
 
-List types;
-List generics;
+list_t types;
+list_t generics;
 
 void type_clear() {
 	list_clear(&types);
 
 	/* built-in types */
-	Ty *int_type = type_insert("int", 8);
+	ty_t *int_type = type_insert("int", 8);
 	insert_variable(int_type, "count", int_type);
-	Ty *char_type = type_insert("char", 1);
+	ty_t *char_type = type_insert("char", 1);
 	insert_variable(char_type, "count", int_type);
 	type_insert("float", 8);
 	type_insert("void", 8);
@@ -23,7 +23,7 @@ void type_generic_clear() {
 	list_clear(&generics);
 }
 
-bool type_compatible(Ty *from, Ty *to) {
+bool type_compatible(ty_t *from, ty_t *to) {
 	if(from == to) {
 		return true;
 	}
@@ -34,14 +34,14 @@ bool type_compatible(Ty *from, Ty *to) {
 	return false;
 }
 
-bool type_is_primitive(Ty *type) {
+bool type_is_primitive(ty_t *type) {
 	return type == type_get("float") || type == type_get("int") || type == type_get("char");
 }
 
-Ty *type_get_common(Ty *left, Ty *right) {
-	Ty *ty_float = type_get("float");
-	Ty *ty_int   = type_get("int");
-	Ty *ty_char  = type_get("char");
+ty_t *type_get_common(ty_t *left, ty_t *right) {
+	ty_t *ty_float = type_get("float");
+	ty_t *ty_int   = type_get("int");
+	ty_t *ty_char  = type_get("char");
 
 	if(left == ty_float || right == ty_float) {
 		return ty_float;
@@ -55,8 +55,8 @@ Ty *type_get_common(Ty *left, Ty *right) {
 	return NULL;
 }
 
-Ty *type_insert(char *name, int size) {
-	Ty *type = malloc(sizeof(Ty));
+ty_t *type_insert(char *name, int size) {
+	ty_t *type = malloc(sizeof(ty_t));
 	type->name = strdup(name);
 	type->size = size;
 	list_clear(&type->variables);
@@ -67,8 +67,8 @@ Ty *type_insert(char *name, int size) {
 	return type;
 }
 
-Ty *type_generic_insert(char *name) {
-	Ty *type = malloc(sizeof(Ty));
+ty_t *type_generic_insert(char *name) {
+	ty_t *type = malloc(sizeof(ty_t));
 	type->name = strdup(name);
 
 	list_insert(list_end(&generics), type);
@@ -76,9 +76,9 @@ Ty *type_generic_insert(char *name) {
 	return type;
 }
 
-Ty *type_get(char *name) {
-	for(ListNode *i = list_begin(&types); i != list_end(&types); i = list_next(i)) {
-		Ty *ty = (Ty*)i;
+ty_t *type_get(char *name) {
+	for(list_node_t *i = list_begin(&types); i != list_end(&types); i = list_next(i)) {
+		ty_t *ty = (ty_t*)i;
 
 		if(strcmp(ty->name, name) == 0) {
 			return ty;
@@ -87,12 +87,12 @@ Ty *type_get(char *name) {
 	return NULL;
 }
 
-int type_size(Ty *class) {
+int type_size(ty_t *class) {
 	return (int)list_size(&class->variables);
 }
 
-TyVariable *insert_variable(Ty *class, char *name, Ty *type) {
-	TyVariable *variable = malloc(sizeof(TyMethod));
+ty_variable_t *insert_variable(ty_t *class, char *name, ty_t *type) {
+	ty_variable_t *variable = malloc(sizeof(ty_method_t));
 	variable->type = type;
 	variable->name = strdup(name);
 	variable->offset = type_size(class);
@@ -101,8 +101,8 @@ TyVariable *insert_variable(Ty *class, char *name, Ty *type) {
 	return variable;
 }
 
-TyMethod *insert_method(Ty *class, char *name, char *signature, Ty *type) {
-	TyMethod *method = malloc(sizeof(TyMethod));
+ty_method_t *insert_method(ty_t *class, char *name, char *signature, ty_t *type) {
+	ty_method_t *method = malloc(sizeof(ty_method_t));
 	method->type = type;
 	method->name = strdup(name);
 	method->signature = strdup(signature);
@@ -111,9 +111,9 @@ TyMethod *insert_method(Ty *class, char *name, char *signature, Ty *type) {
 	return method;
 }
 
-TyVariable *type_get_variable(Ty *class, char *name) {
-	for(ListNode *i = list_begin(&class->variables); i != list_end(&class->variables); i = list_next(i)) {
-		TyVariable *variable = (TyVariable*)i;
+ty_variable_t *type_get_variable(ty_t *class, char *name) {
+	for(list_node_t *i = list_begin(&class->variables); i != list_end(&class->variables); i = list_next(i)) {
+		ty_variable_t *variable = (ty_variable_t*)i;
 
 		if(strcmp(variable->name, name) == 0) {
 			return variable;
@@ -122,9 +122,9 @@ TyVariable *type_get_variable(Ty *class, char *name) {
 	return NULL;
 }
 
-TyMethod *type_get_method(Ty *class, char *name, char *signature) {
-	for(ListNode *i = list_begin(&class->methods); i != list_end(&class->methods); i = list_next(i)) {
-		TyMethod *method = (TyMethod*)i;
+ty_method_t *type_get_method(ty_t *class, char *name, char *signature) {
+	for(list_node_t *i = list_begin(&class->methods); i != list_end(&class->methods); i = list_next(i)) {
+		ty_method_t *method = (ty_method_t*)i;
 
 		if(strcmp(method->name, name) == 0 && strcmp(method->signature, signature) == 0) {
 			return method;

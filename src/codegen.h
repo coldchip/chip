@@ -70,7 +70,7 @@
 #define DEFINE_OP(name, display, left) name,
 typedef enum {
 	LIST_OF_OPS
-} OpType;
+} op_type_t;
 #undef DEFINE_OP
 
 /* mnemonic names for ops */
@@ -87,26 +87,26 @@ static bool op_size[] = {
 };
 #undef DEFINE_OP
 
-typedef struct _Constant {
-	ListNode node;
+typedef struct constant_t {
+	list_node_t node;
 	char *data;
 	bool obfuscated;
-} Constant;
+} constant_t;
 
-typedef struct {
-	TyMethod *method;
+typedef struct label_t {
+	ty_method_t *method;
 	char name[256];
 	int line;
-} Label;
+} label_t;
 
-typedef struct _Op {
-	OpType op;
+typedef struct op_t {
+	op_type_t op;
 	uint64_t left;
 	char *label;
 	int width;
-} Op;
+} op_t;
 
-typedef struct __attribute__((__packed__)) {
+typedef struct __attribute__((__packed__)) chip_hdr_t {
 	char magic[8];
 	uint32_t version;
 	uint64_t code_size;
@@ -117,48 +117,48 @@ typedef struct __attribute__((__packed__)) {
 static int        rand_string();
 
 void              emit_label_to_address();
-Label             emit_get_label(const char *name);
-Label             emit_label(const char *name);
-static Op        *emit_op(OpType op);
-static Op        *emit_op_left(OpType op, uint64_t left);
-static Op        *emit_op_left_label(OpType op, const char *left);
-static int        emit_constant(List *list, char *data, bool obfuscated);
+label_t             emit_get_label(const char *name);
+label_t             emit_label(const char *name);
+static op_t        *emit_op(op_type_t op);
+static op_t        *emit_op_left(op_type_t op, uint64_t left);
+static op_t        *emit_op_left_label(op_type_t op, const char *left);
+static int        emit_constant(list_t *list, char *data, bool obfuscated);
 static void       emit_file(const char *file);
 
 uint8_t           closest_container_size(int64_t number);
 
-static void       gen_program(Node *node);
-static void       gen_import(Node *node);
-static void       gen_class(Node *node);
-static int        gen_param(Node *node);
-static int        gen_arg(Node *node);
-static void       gen_method(Node *node);
-static void       gen_if(Node *node);
-static void       gen_while(Node *node);
-static void       gen_for(Node *node);
-static void       gen_block(Node *node);
-static void       gen_variable(Node *node);
-static void       gen_member(Node *node);
-static void       gen_new(Node *node);
-static void       gen_new_array(Node *node);
-static void       gen_array_member(Node *node);
-static void       gen_expr(Node *node);
-static void       gen_neg(Node *node);
-static void       gen_bitnot(Node *node);
-static void       gen_not(Node *node);
-static void       gen_cast(Node *node);
-static void       gen_decl(Node *node);
-static void       gen_assign(Node *node);
-static void       gen_store(Node *node);
-static void       gen_binary(Node *node);
-static void       gen_char(Node *node);
-static void       gen_number(Node *node);
-static void       gen_float(Node *node);
-static void       gen_string(Node *node);
-static void       gen_return(Node *node);
-static void       gen_call(Node *node);
-static void       gen_syscall(Node *node);
-static void       gen_visitor(Node *node);
-void              gen(Node *node, const char *file);
+static void       gen_program(node_t *node);
+static void       gen_import(node_t *node);
+static void       gen_class(node_t *node);
+static int        gen_param(node_t *node);
+static int        gen_arg(node_t *node);
+static void       gen_method(node_t *node);
+static void       gen_if(node_t *node);
+static void       gen_while(node_t *node);
+static void       gen_for(node_t *node);
+static void       gen_block(node_t *node);
+static void       gen_variable(node_t *node);
+static void       gen_member(node_t *node);
+static void       gen_new(node_t *node);
+static void       gen_new_array(node_t *node);
+static void       gen_array_member(node_t *node);
+static void       gen_expr(node_t *node);
+static void       gen_neg(node_t *node);
+static void       gen_bitnot(node_t *node);
+static void       gen_not(node_t *node);
+static void       gen_cast(node_t *node);
+static void       gen_decl(node_t *node);
+static void       gen_assign(node_t *node);
+static void       gen_store(node_t *node);
+static void       gen_binary(node_t *node);
+static void       gen_char(node_t *node);
+static void       gen_number(node_t *node);
+static void       gen_float(node_t *node);
+static void       gen_string(node_t *node);
+static void       gen_return(node_t *node);
+static void       gen_call(node_t *node);
+static void       gen_syscall(node_t *node);
+static void       gen_visitor(node_t *node);
+void              gen(node_t *node, const char *file);
 
 #endif

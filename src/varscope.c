@@ -4,7 +4,7 @@
 #include "varscope.h"
 #include "chip.h"
 
-List varscope[8192];
+list_t varscope[8192];
 int sp = 0;
 
 void varscope_clear() {
@@ -31,8 +31,8 @@ int varscope_size() {
 	return size;
 }
 
-Var *varscope_add(char *name, Ty *type) {
-	Var *var = malloc(sizeof(Var));
+var_t *varscope_add(char *name, ty_t *type) {
+	var_t *var = malloc(sizeof(var_t));
 	var->name = strdup(name);
 	var->type = type;
 	var->offset = varscope_size();
@@ -42,10 +42,10 @@ Var *varscope_add(char *name, Ty *type) {
 	return var;
 }
 
-Var *varscope_get(char *name) {
+var_t *varscope_get(char *name) {
 	for(int i = 0; i <= sp; i++) {
-		for(ListNode *v = list_begin(&varscope[i]); v != list_end(&varscope[i]); v = list_next(v)) {
-			Var *var = (Var*)v;
+		for(list_node_t *v = list_begin(&varscope[i]); v != list_end(&varscope[i]); v = list_next(v)) {
+			var_t *var = (var_t*)v;
 
 			if(strcmp(var->name, name) == 0) {
 				return var;

@@ -6,13 +6,13 @@
 #include "optimize.h"
 #include "codegen.h"
 
-static Label labels[8192] = {};
+static label_t labels[8192] = {};
 int label_counter = 0;
 
-static Op *codes[32768] = {};
+static op_t *codes[32768] = {};
 int code_counter = 0;
 
-static List constants;
+static list_t constants;
 
 static int rand_string() {
 	static int result = 0;
@@ -22,7 +22,7 @@ static int rand_string() {
 int line2addr(int line) {
 	int addr = 0;
 	for(int i = 0; i < code_counter; i++) {
-		Op *current = codes[i];
+		op_t *current = codes[i];
 
 		if(i == line) {
 			return addr;
@@ -45,13 +45,13 @@ void emit_label_to_address() {
 	while(done != true) {
 		done = true;
 		for(int i = 0; i < code_counter; i++) {
-			Op *current = codes[i];
+			op_t *current = codes[i];
 
 			uint8_t op = current->op;
 
 			if(op_size[op]) {
 				if(current->label) {
-					Label label = emit_get_label(current->label);
+					label_t label = emit_get_label(current->label);
 					current->left = line2addr(label.line);
 				}
 
@@ -67,7 +67,7 @@ void emit_label_to_address() {
 	printf("passes %i\n", passes);
 }
 
-Label emit_get_label(const char *name) {
+label_t emit_get_label(const char *name) {
 	for(int i = 0; i < label_counter; ++i) {
 		if(strcmp(labels[i].name, name) == 0) {
 			return labels[i];
@@ -75,8 +75,8 @@ Label emit_get_label(const char *name) {
 	}
 }
 
-Label emit_label(const char *name) {
-	Label label = {
+label_t emit_label(const char *name) {
+	label_t label = {
 		.line = code_counter,
 	};
 	strcpy(label.name, name);
@@ -86,12 +86,12 @@ Label emit_label(const char *name) {
 	return label;
 }
 
-static Op *emit_op(OpType op) {
+static op_t *emit_op(op_type_t op) {
 	return emit_op_left(op, 0);
 }
 
-static Op *emit_op_left(OpType op, uint64_t left) {
-	Op *ins = malloc(sizeof(Op));
+static op_t *emit_op_left(op_type_t op, uint64_t left) {
+	op_t *ins = malloc(sizeof(op_t));
 	ins->op = op;
 	ins->left = left;
 	ins->label = NULL;
@@ -101,8 +101,8 @@ static Op *emit_op_left(OpType op, uint64_t left) {
 	return ins;
 }
 
-static Op *emit_op_left_label(OpType op, const char *left) {
-	Op *ins = malloc(sizeof(Op));
+static op_t *emit_op_left_label(op_type_t op, const char *left) {
+	op_t *ins = malloc(sizeof(op_t));
 	ins->op = op;
 	ins->label = strdup(left);
 
@@ -111,17 +111,17 @@ static Op *emit_op_left_label(OpType op, const char *left) {
 	return ins;
 }
 
-static int emit_constant(List *list, char *data, bool obfuscated) {
+static int emit_constant(list_t *list, char *data, bool obfuscated) {
 	int i = 0;
-	for(ListNode *c = list_begin(list); c != list_end(list); c = list_next(c)) {
-		Constant *constant = (Constant*)c;
+	for(list_node_t *c = list_begin(list); c != list_end(list); c = list_next(c)) {
+		constant_t *constant = (constant_t*)c;
 		if(strcmp(data, constant->data) == 0 && constant->obfuscated == obfuscated) {
 			return i;
 		}
 		i++;
 	}
 
-	Constant *constant = malloc(sizeof(Constant));
+	constant_t *constant = malloc(sizeof(constant_t));
 	constant->data = data;
 	constant->obfuscated = obfuscated;
 	list_insert(list_end(list), constant);
@@ -149,7 +149,7 @@ static void emit_file(const char *file) {
 	fwrite(&hdr, sizeof(hdr), 1, prg);
 
 	for(int i = 0; i < code_counter; ++i) {
-		Op *current = codes[i];
+		op_t *current = codes[i];
 
 		uint8_t op    = current->op;
 		int64_t left  = current->left;
@@ -180,8 +180,8 @@ static void emit_file(const char *file) {
 		}
 	}
 
-	for(ListNode *c = list_begin(&constants); c != list_end(&constants); c = list_next(c)) {
-		Constant *constant = (Constant*)c;
+	for(list_node_t *c = list_begin(&constants); c != list_end(&constants); c = list_next(c)) {
+		constant_t *constant = (constant_t*)c;
 	
 		int constant_size = strlen(constant->data);
 
@@ -194,7 +194,7 @@ static void emit_file(const char *file) {
 
 void emit_asm() {
 	for(int pc = 0; pc < code_counter; pc++) {
-		Op *ins = codes[pc];
+		op_t *ins = codes[pc];
 
 		printf(COLOR_WHITE "0x%02x" COLOR_RESET, line2addr(pc));
 
@@ -234,28 +234,28 @@ uint8_t closest_container_size(int64_t number) {
 	}
 }
 
-static void gen_program(Node *node) {
+static void gen_program(node_t *node) {
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_begin(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
 		gen_visitor(entry);
 	}
 }
 
-static void gen_import(Node *node) {
+static void gen_import(node_t *node) {
 	gen_visitor(node->body);
 }
 
-static void gen_class(Node *node) {
+static void gen_class(node_t *node) {
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_begin(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
 		gen_visitor(entry);
 	}
 }
 
-static int gen_param(Node *node) {
+static int gen_param(node_t *node) {
 	int i = 0;
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_back(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_back(&node->bodylist));
 		gen_store(entry);
 		i++;
 	}
@@ -263,10 +263,10 @@ static int gen_param(Node *node) {
 	return i;
 }
 
-static int gen_arg(Node *node) {
+static int gen_arg(node_t *node) {
 	int i = 0;
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_back(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_back(&node->bodylist));
 		gen_visitor(entry);
 		i++;
 	}
@@ -274,7 +274,7 @@ static int gen_arg(Node *node) {
 	return i;
 }
 
-static void gen_method(Node *node) {
+static void gen_method(node_t *node) {
 	char label[256];
 	sprintf(label, "SUB_%p_%s", node->method, node->method->name);
 
@@ -286,7 +286,7 @@ static void gen_method(Node *node) {
 	emit_op_left(OP_STORE, 0);
 
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_begin(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
 		gen_visitor(entry);
 	}
 
@@ -294,7 +294,7 @@ static void gen_method(Node *node) {
 	emit_op(OP_RET);
 }
 
-static void gen_if(Node *node) {
+static void gen_if(node_t *node) {
 	char condition_label[256];
 	sprintf(condition_label, "IB_%i", rand_string());
 
@@ -326,7 +326,7 @@ static void gen_if(Node *node) {
 	emit_label(exit_label);
 }
 
-static void gen_while(Node *node) {
+static void gen_while(node_t *node) {
 	char body_label[256];
 	sprintf(body_label, "WB_%i", rand_string());
 
@@ -347,7 +347,7 @@ static void gen_while(Node *node) {
 	emit_label(exit_label);
 }
 
-static void gen_for(Node *node) {
+static void gen_for(node_t *node) {
 	char body_label[256];
 	sprintf(body_label, "FB_%i", rand_string());
 
@@ -377,25 +377,25 @@ static void gen_for(Node *node) {
 	emit_label(exit_label);
 }
 
-static void gen_block(Node *node) {
+static void gen_block(node_t *node) {
 	while(!list_empty(&node->bodylist)) {
-		Node *entry = (Node*)list_remove(list_begin(&node->bodylist));
+		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
 		gen_visitor(entry);
 	}
 }
 
-static void gen_variable(Node *node) {
+static void gen_variable(node_t *node) {
 	emit_op_left(OP_LOAD, node->offset);
 }
 
-static void gen_member(Node *node) {
+static void gen_member(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 		emit_op_left(OP_LOAD_FIELD, node->offset);
 	}
 }
 
-static void gen_new(Node *node) {
+static void gen_new(node_t *node) {
 	emit_op_left(OP_ALLOC, type_size(node->ty)); // sizeof(class) * num_of_var
 
 	if(node->method) {
@@ -414,7 +414,7 @@ static void gen_new(Node *node) {
 	}
 }
 
-static void gen_new_array(Node *node) {
+static void gen_new_array(node_t *node) {
 	gen_visitor(node->args);
 
 	emit_op_left(OP_PUSH, node->ty->size);
@@ -423,7 +423,7 @@ static void gen_new_array(Node *node) {
 	emit_op_left(OP_NEW_ARRAY, node->ty->size);
 }
 
-static void gen_array_member(Node *node) {
+static void gen_array_member(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 		gen_visitor(node->index);
@@ -435,27 +435,27 @@ static void gen_array_member(Node *node) {
 	}
 }
 
-static void gen_expr(Node *node) {
+static void gen_expr(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 		emit_op(OP_POP);
 	}
 }
 
-static void gen_decl(Node *node) {
+static void gen_decl(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 		emit_op(OP_POP);
 	}
 }
 
-static void gen_assign(Node *node) {
+static void gen_assign(node_t *node) {
 	gen_visitor(node->right);
 	emit_op(OP_DUP);
 	gen_store(node->left);
 }
 
-static void gen_store(Node *node) {
+static void gen_store(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 		if(node->index) {
@@ -477,7 +477,7 @@ static void gen_store(Node *node) {
 
 }
 
-static void gen_binary(Node *node) {
+static void gen_binary(node_t *node) {
 	char true_label[256];
 	sprintf(true_label, "LT_%i", rand_string());
 	char false_label[256];
@@ -620,7 +620,7 @@ static void gen_binary(Node *node) {
 	}
 }
 
-static void gen_neg(Node *node) {
+static void gen_neg(node_t *node) {
 	gen_visitor(node->body);
 	if(node->ty == type_get("float")) {
 		emit_op(OP_FNEG);
@@ -629,18 +629,18 @@ static void gen_neg(Node *node) {
 	}
 }
 
-static void gen_bitnot(Node *node) {
+static void gen_bitnot(node_t *node) {
 	gen_visitor(node->body);
 	emit_op(OP_NOT);
 }
 
-static void gen_not(Node *node) {
+static void gen_not(node_t *node) {
 	gen_visitor(node->body);
 	emit_op_left(OP_PUSH, 0);
 	emit_op(OP_CMPEQ);
 }
 
-static void gen_cast(Node *node) {
+static void gen_cast(node_t *node) {
 	gen_visitor(node->body);
 
 	if(node->ty == type_get("float")) {
@@ -648,21 +648,21 @@ static void gen_cast(Node *node) {
 	}
 }
 
-static void gen_char(Node *node) {
+static void gen_char(node_t *node) {
 	emit_op_left(OP_PUSH, (float)node->token->data[0]);
 }
 
-static void gen_number(Node *node) {
+static void gen_number(node_t *node) {
 	emit_op_left(OP_PUSH, atol(node->token->data));
 }
 
-static void gen_float(Node *node) {
+static void gen_float(node_t *node) {
 	double  value   = atof(node->token->data);
 	int64_t value_i = *(int64_t*)&value;
 	emit_op_left(OP_PUSH, value_i);
 }
 
-static void gen_string(Node *node) {
+static void gen_string(node_t *node) {
 	emit_op_left(OP_LOAD_CONST, emit_constant(&constants, node->token->data, false));
 
 	// emit_op_left(OP_PUSH, strlen(node->token->data));
@@ -680,7 +680,7 @@ static void gen_string(Node *node) {
 
 }
 
-static void gen_return(Node *node) {
+static void gen_return(node_t *node) {
 	if(node->body) {
 		gen_visitor(node->body);
 	} else {
@@ -689,7 +689,7 @@ static void gen_return(Node *node) {
 	emit_op(OP_RET);
 }
 
-static void gen_call(Node *node) {
+static void gen_call(node_t *node) {
 	gen_visitor(node->body);
 
 	int arg_count = gen_arg(node->args);
@@ -701,12 +701,12 @@ static void gen_call(Node *node) {
 	emit_op_left_label(OP_CALL, label);
 }
 
-static void gen_syscall(Node *node) {
+static void gen_syscall(node_t *node) {
 	gen_visitor(node->args);
 	emit_op(OP_SYSCALL);
 }
 
-static void gen_visitor(Node *node) {
+static void gen_visitor(node_t *node) {
 	switch(node->type) {
 		case ND_PROGRAM: {
 			gen_program(node);
@@ -854,16 +854,16 @@ static void gen_visitor(Node *node) {
 	}
 }
 
-void gen(Node *node, const char *file) {
+void gen(node_t *node, const char *file) {
 	list_clear(&constants);
 
-	Ty *c = type_get("Main");
+	ty_t *c = type_get("Main");
 	if(!c) {
 		printf("entry point class Main not found\n");
 		exit(1);
 	}
 
-	TyMethod *m = type_get_method(c, "main", "void;");
+	ty_method_t *m = type_get_method(c, "main", "void;");
 	if(!m) {
 		printf("entry point method main not found\n");
 		exit(1);

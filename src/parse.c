@@ -6,8 +6,8 @@
 #include "tokenize.h"
 #include "parse.h"
 
-Node *new_node(NodeType type, Token *token) {
-	Node *node  = malloc(sizeof(Node));
+node_t *new_node(node_type_t type, token_t *token) {
+	node_t *node  = malloc(sizeof(node_t));
 	node->type  = type;
 	node->token = token;
 	node->data_type = NULL;
@@ -33,8 +33,8 @@ Node *new_node(NodeType type, Token *token) {
 	return node;
 }
 
-Node *new_node_binary(NodeType type, Token *token, Node *left, Node *right) {
-	Node *node = new_node(type, token);
+node_t *new_node_binary(node_type_t type, token_t *token, node_t *left, node_t *right) {
+	node_t *node = new_node(type, token);
 
 	if(left) {
 		node->left = left;
@@ -47,21 +47,21 @@ Node *new_node_binary(NodeType type, Token *token, Node *left, Node *right) {
 	return node;
 }
 
-bool is_import(Token **current) {
+bool is_import(token_t **current) {
 	if(equals_string(current, "import")) {
 		return true;
 	}
 	return false;
 }
 
-bool is_class(Token **current) {
+bool is_class(token_t **current) {
 	if(equals_string(current, "class")) {
 		return true;
 	}
 	return false;
 }
 
-bool is_method(Token **current) {
+bool is_method(token_t **current) {
 	if(equals_string(current, "method")) {
 		return true;
 	}
@@ -72,8 +72,8 @@ bool is_method(Token **current) {
 	<identifier>()
 */
 
-bool is_call(Token **current) {
-	Token *state = *current;
+bool is_call(token_t **current) {
+	token_t *state = *current;
 
 	if(consume_type(current, TK_IDENTIFIER)) {
 		if(consume_string(current, "(")) {
@@ -89,8 +89,8 @@ bool is_call(Token **current) {
 	<type> a = (expr)
 */
 
-bool is_declaration(Token **current) {
-	Token *state = *current;
+bool is_declaration(token_t **current) {
+	token_t *state = *current;
 
 	if(consume_type(current, TK_IDENTIFIER)) {
 		if(consume_string(current, "<")) {
@@ -122,8 +122,8 @@ bool is_declaration(Token **current) {
 	type?[]?...[]
 */
 
-Node *parse_type(Token **current) {
-	Node *node = new_node(ND_TYPE, *current);
+node_t *parse_type(token_t **current) {
+	node_t *node = new_node(ND_TYPE, *current);
 	expect_type(current, TK_IDENTIFIER);
 	if(consume_string(current, "<")) {
 		/* class template <K, V, ...> */
@@ -138,8 +138,8 @@ Node *parse_type(Token **current) {
 	return node;
 }
 
-static Node *parse_program(Token **current) {
-	Node *node = new_node(ND_PROGRAM, NULL);
+static node_t *parse_program(token_t **current) {
+	node_t *node = new_node(ND_PROGRAM, NULL);
 
 	while((*current)->type != TK_EOF) {
 		if(is_import(current)) {
@@ -155,8 +155,8 @@ static Node *parse_program(Token **current) {
 	return node;
 }
 
-static Node *parse_import(Token **current) {
-	Node *node = new_node(ND_IMPORT, NULL);
+static node_t *parse_import(token_t **current) {
+	node_t *node = new_node(ND_IMPORT, NULL);
 
 	expect_string(current, "import");
 	char *module = (*current)->data;
@@ -167,7 +167,7 @@ static Node *parse_import(Token **current) {
 	sprintf(filename, "libchip/%s.chip", module);
 
 	char *input = read_file(filename);
-	List tokens;
+	list_t tokens;
 	list_clear(&tokens);
 	tokenize(input, &tokens);
 	node->body = parse(&tokens);
@@ -175,8 +175,8 @@ static Node *parse_import(Token **current) {
 	return node;
 }
 
-static Node *parse_class(Token **current) {
-	Node *node = new_node(ND_CLASS, NULL);
+static node_t *parse_class(token_t **current) {
+	node_t *node = new_node(ND_CLASS, NULL);
 
 	expect_string(current, "class");
 
@@ -215,8 +215,8 @@ static Node *parse_class(Token **current) {
 	}
 */
 
-static Node *parse_method(Token **current) {
-	Node *node = new_node(ND_METHOD, NULL);
+static node_t *parse_method(token_t **current) {
+	node_t *node = new_node(ND_METHOD, NULL);
 
 	expect_string(current, "method");
 
@@ -247,10 +247,10 @@ static Node *parse_method(Token **current) {
 	return node;
 }
 
-Node *parse_class_declaration(Token **current) {
-	Node *type = parse_type(current);
+node_t *parse_class_declaration(token_t **current) {
+	node_t *type = parse_type(current);
 
-	Node *node = new_node(ND_CLASS_DECL, *current);
+	node_t *node = new_node(ND_CLASS_DECL, *current);
 	node->data_type = type;
 	expect_type(current, TK_IDENTIFIER);
 	expect_string(current, ";");
@@ -258,18 +258,18 @@ Node *parse_class_declaration(Token **current) {
 	return node;
 }
 
-Node *parse_param(Token **current) {
-	Node *type = parse_type(current);
+node_t *parse_param(token_t **current) {
+	node_t *type = parse_type(current);
 
-	Node *node = new_node(ND_VARIABLE, *current);
+	node_t *node = new_node(ND_VARIABLE, *current);
 	node->data_type = type;
 	expect_type(current, TK_IDENTIFIER);
 
 	return node;
 }
 
-Node *parse_params(Token **current) {
-	Node *node = new_node(ND_PARAM, NULL);
+node_t *parse_params(token_t **current) {
+	node_t *node = new_node(ND_PARAM, NULL);
 	if(equals_string(current, ")")) {
 		return node;
 	}
@@ -283,13 +283,13 @@ Node *parse_params(Token **current) {
 	return node;
 }
 
-Node *parse_arg(Token **current) {
-	Node *node = parse_expr(current);
+node_t *parse_arg(token_t **current) {
+	node_t *node = parse_expr(current);
 	return node;
 }
 
-Node *parse_args(Token **current) {
-	Node *node = new_node(ND_ARG, NULL);
+node_t *parse_args(token_t **current) {
+	node_t *node = new_node(ND_ARG, NULL);
 	if(equals_string(current, ")")) {
 		return node;
 	}
@@ -303,10 +303,10 @@ Node *parse_args(Token **current) {
 	return node;
 }
 
-static Node *parse_declaration(Token **current) {
-	Node *type = parse_type(current);
+static node_t *parse_declaration(token_t **current) {
+	node_t *type = parse_type(current);
 
-	Node *node = new_node(ND_DECL, *current);
+	node_t *node = new_node(ND_DECL, *current);
 	node->data_type = type;
 
 	expect_type(current, TK_IDENTIFIER);
@@ -319,9 +319,9 @@ static Node *parse_declaration(Token **current) {
 	return node;
 }
 
-static Node *parse_stmt(Token **current) {
+static node_t *parse_stmt(token_t **current) {
 	if(consume_string(current, "if")) {
-		Node *node = new_node(ND_IF, *current);
+		node_t *node = new_node(ND_IF, *current);
 		expect_string(current, "(");
 		node->condition = parse_expr(current);
 		expect_string(current, ")");
@@ -331,7 +331,7 @@ static Node *parse_stmt(Token **current) {
 		}
 		return node;
 	} else if(consume_string(current, "while")) {
-		Node *node = new_node(ND_WHILE, *current);
+		node_t *node = new_node(ND_WHILE, *current);
 
 		expect_string(current, "(");
 		node->condition = parse_expr(current);
@@ -339,7 +339,7 @@ static Node *parse_stmt(Token **current) {
 		node->body = parse_stmt(current);
 		return node;
 	} else if(consume_string(current, "for")) {
-		Node *node = new_node(ND_FOR, *current);
+		node_t *node = new_node(ND_FOR, *current);
 
 		expect_string(current, "(");
 
@@ -357,7 +357,7 @@ static Node *parse_stmt(Token **current) {
 		node->body = parse_stmt(current);
 		return node;
 	} else if(consume_string(current, "{")) {
-		Node *node = new_node(ND_BLOCK, *current);
+		node_t *node = new_node(ND_BLOCK, *current);
 
 		while(!equals_string(current, "}")) {
 			list_insert(list_end(&node->bodylist), parse_stmt(current));
@@ -367,18 +367,18 @@ static Node *parse_stmt(Token **current) {
 
 		return node;
 	} else if(consume_string(current, "return")) {
-		Node *node = new_node(ND_RETURN, *current);
+		node_t *node = new_node(ND_RETURN, *current);
 		if(!equals_string(current, ";")) {
 			node->body = parse_expr(current);
 		}
 		expect_string(current, ";");
 		return node;
 	} else if(is_declaration(current)) {
-		Node *node = parse_declaration(current);
+		node_t *node = parse_declaration(current);
 		expect_string(current, ";");
 		return node;
 	} else {
-		Node *node = new_node(ND_EXPR, *current);
+		node_t *node = new_node(ND_EXPR, *current);
 		node->body = parse_expr(current);
 		expect_string(current, ";");
 
@@ -386,7 +386,7 @@ static Node *parse_stmt(Token **current) {
 	}
 }
 
-Node *parse(List *tokens) {
-	Token *current = (Token*)list_begin(tokens);
+node_t *parse(list_t *tokens) {
+	token_t *current = (token_t*)list_begin(tokens);
 	return parse_program(&current);
 }

@@ -11,15 +11,15 @@
 	Chip semantic analyzer
 */
 
-Ty *return_ty = NULL;
+ty_t *return_ty = NULL;
 
 /*
 	process class & method types without statements 
 */
 
-void semantic_firstpass_class(Node *node) {
-	for(ListNode *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
-		Node *class = (Node*)c;
+void semantic_firstpass_class(node_t *node) {
+	for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
+		node_t *class = (node_t*)c;
 
 		switch(class->type) {
 			case ND_IMPORT: {
@@ -38,9 +38,9 @@ void semantic_firstpass_class(Node *node) {
 	}
 }
 
-void semantic_firstpass_method(Node *node) {
-	for(ListNode *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
-		Node *class = (Node*)c;
+void semantic_firstpass_method(node_t *node) {
+	for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
+		node_t *class = (node_t*)c;
 
 		switch(class->type) {
 			case ND_IMPORT: {
@@ -48,15 +48,15 @@ void semantic_firstpass_method(Node *node) {
 			}
 			break;
 			case ND_CLASS: {
-				Ty *class_ty = type_get(class->token->data);
+				ty_t *class_ty = type_get(class->token->data);
 
-				for(ListNode *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
-					Node *method = (Node*)m;
+				for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
+					node_t *method = (node_t*)m;
 
 					switch(method->type) {
 						case ND_CLASS_DECL: {
-							Node *type = method->data_type;
-							Ty *ty = type_get(type->token->data);
+							node_t *type = method->data_type;
+							ty_t *ty = type_get(type->token->data);
 							if(!ty) {
 								printf("unknown declaration type: %s\n", type->token->data);
 								exit(1);
@@ -71,8 +71,8 @@ void semantic_firstpass_method(Node *node) {
 						}
 						break;
 						case ND_METHOD: {
-							Node *type = method->data_type;
-							Ty *ty = type_get(type->token->data);
+							node_t *type = method->data_type;
+							ty_t *ty = type_get(type->token->data);
 							if(!ty) {
 								printf("unknown return type: %s\n", type->token->data);
 								exit(1);
@@ -98,9 +98,9 @@ void semantic_firstpass_method(Node *node) {
 	printf("\n\n");
 }
 
-void semantic_program(Node *node) {
-	for(ListNode *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
-		Node *entry = (Node*)n;
+void semantic_program(node_t *node) {
+	for(list_node_t *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
+		node_t *entry = (node_t*)n;
 
 		switch(entry->type) {
 			case ND_IMPORT: {
@@ -115,15 +115,15 @@ void semantic_program(Node *node) {
 	}
 }
 
-void semantic_class(Node *node) {
+void semantic_class(node_t *node) {
 	printf(" - class %s\n", node->token->data);
 
 	type_generic_clear();
 
-	Ty *ty = type_get(node->token->data);
+	ty_t *ty = type_get(node->token->data);
 
-	for(ListNode *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
-		Node *entry = (Node*)n;
+	for(list_node_t *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
+		node_t *entry = (node_t*)n;
 		switch(entry->type) {
 			case ND_CLASS_DECL: {
 				// semantic_class_decl(entry);
@@ -140,9 +140,9 @@ void semantic_class(Node *node) {
 	}
 }
 
-void semantic_class_decl(Node *node) {
-	Node *type = node->data_type;
-	Ty *ty = type_get(type->token->data);
+void semantic_class_decl(node_t *node) {
+	node_t *type = node->data_type;
+	ty_t *ty = type_get(type->token->data);
 	if(!ty) {
 		printf("unknown type %s in declaration\n", type->token->data);
 		exit(1);
@@ -151,7 +151,7 @@ void semantic_class_decl(Node *node) {
 	printf("\t - %s %s;\n", type->token->data, node->token->data);
 }
 
-char *semantic_param_signature(Node *node) {
+char *semantic_param_signature(node_t *node) {
 	char result[8192];
 	strcpy(result, "");
 
@@ -159,11 +159,11 @@ char *semantic_param_signature(Node *node) {
 		strcat(result, "void;");
 	}
 
-	for(ListNode *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
-		Node *param = (Node*)p;
+	for(list_node_t *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
+		node_t *param = (node_t*)p;
 
-		Node *type = param->data_type;
-		Ty *ty = type_get(type->token->data);
+		node_t *type = param->data_type;
+		ty_t *ty = type_get(type->token->data);
 		if(!ty) {
 			printf("unknown type %s in parameter\n", type->token->data);
 			exit(1);
@@ -176,7 +176,7 @@ char *semantic_param_signature(Node *node) {
 	return strdup(result);
 }
 
-char *semantic_arg_signature(Node *node) {
+char *semantic_arg_signature(node_t *node) {
 	char result[8192];
 	strcpy(result, "");
 
@@ -184,8 +184,8 @@ char *semantic_arg_signature(Node *node) {
 		strcat(result, "void;");
 	}
 
-	for(ListNode *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
-		Node *arg = (Node*)a;
+	for(list_node_t *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
+		node_t *arg = (node_t*)a;
 
 		semantic_walk_expr(arg);
 
@@ -196,12 +196,12 @@ char *semantic_arg_signature(Node *node) {
 	return strdup(result);
 }
 
-void semantic_param(Node *node) {
-	for(ListNode *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
-		Node *param = (Node*)p;
+void semantic_param(node_t *node) {
+	for(list_node_t *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
+		node_t *param = (node_t*)p;
 
-		Node *type = param->data_type;
-		Ty *ty = type_get(type->token->data);
+		node_t *type = param->data_type;
+		ty_t *ty = type_get(type->token->data);
 		if(!ty) {
 			printf("unknown type %s in parameter\n", type->token->data);
 			exit(1);
@@ -212,20 +212,20 @@ void semantic_param(Node *node) {
 			exit(1);
 		}
 
-		Var *var = varscope_add(param->token->data, ty);
+		var_t *var = varscope_add(param->token->data, ty);
 		param->offset = var->offset;
 	}
 }
 
-void semantic_arg(Node *node) {
-	for(ListNode *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
-		Node *arg = (Node*)a;
+void semantic_arg(node_t *node) {
+	for(list_node_t *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
+		node_t *arg = (node_t*)a;
 		semantic_walk_expr(arg);
 	}
 }
 
-void semantic_method(Node *node) {
-	Node *type = node->data_type;
+void semantic_method(node_t *node) {
+	node_t *type = node->data_type;
 	return_ty = type_get(type->token->data);
 
 	printf("\t - method %s(%s) : %s\n", node->token->data, node->method->signature, return_ty->name);
@@ -234,14 +234,14 @@ void semantic_method(Node *node) {
 		semantic_param(node->args);
 	}
 
-	for(ListNode *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
-		Node *stmt = (Node*)s;
+	for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
+		node_t *stmt = (node_t*)s;
 		semantic_stmt(stmt);
 
 	}
 }
 
-void semantic_stmt(Node *node) {
+void semantic_stmt(node_t *node) {
 	switch(node->type) {
 		case ND_IF: {
 			semantic_if(node);
@@ -257,8 +257,8 @@ void semantic_stmt(Node *node) {
 		break;
 		case ND_BLOCK: {
 			varscope_push();
-			for(ListNode *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
-				Node *stmt = (Node*)s;
+			for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
+				node_t *stmt = (node_t*)s;
 				semantic_stmt(stmt);
 			}
 			varscope_pop();
@@ -284,7 +284,7 @@ void semantic_stmt(Node *node) {
 	}
 }
 
-void semantic_if(Node *node) {
+void semantic_if(node_t *node) {
 	semantic_walk_expr(node->condition);
 	semantic_stmt(node->body);
 	if(node->alternate) {
@@ -292,22 +292,22 @@ void semantic_if(Node *node) {
 	}
 }
 
-void semantic_while(Node *node) {
+void semantic_while(node_t *node) {
 	semantic_walk_expr(node->condition);
 	semantic_stmt(node->body);
 }
 
-void semantic_for(Node *node) {
+void semantic_for(node_t *node) {
 	semantic_decl(node->init);
 	semantic_walk_expr(node->condition);
 	semantic_walk_expr(node->increment);
 	semantic_stmt(node->body);
 }
 
-void semantic_return(Node *node) {
-	Ty *ty = type_get("void");
+void semantic_return(node_t *node) {
+	ty_t *ty = type_get("void");
 	if(node->body) {
-		Node *body = semantic_walk_expr(node->body);
+		node_t *body = semantic_walk_expr(node->body);
 		ty = body->ty;
 	}
 
@@ -317,9 +317,9 @@ void semantic_return(Node *node) {
 	}
 }
 
-void semantic_decl(Node *node) {
-	Node *type = node->data_type;
-	Ty *left = type_get(type->token->data);
+void semantic_decl(node_t *node) {
+	node_t *type = node->data_type;
+	ty_t *left = type_get(type->token->data);
 	if(!left) {
 		printf("unknown type %s in declaration on line %i\n", type->token->data, type->token->line);
 		exit(1);
@@ -330,7 +330,7 @@ void semantic_decl(Node *node) {
 		exit(1);
 	}
 
-	Var *var = varscope_add(node->token->data, left);
+	var_t *var = varscope_add(node->token->data, left);
 	node->offset = var->offset;
 
 	if(node->body) {
@@ -338,15 +338,15 @@ void semantic_decl(Node *node) {
 	}
 }
 
-void semantic_expr(Node *node) {
+void semantic_expr(node_t *node) {
 	semantic_walk_expr(node->body);
 }
 
-Node *semantic_walk_expr(Node *node) {
+node_t *semantic_walk_expr(node_t *node) {
 	switch(node->type) {
 		case ND_ASSIGN: {
-			Node *left  = semantic_walk_expr(node->left);
-			Node *right = semantic_walk_expr(node->right);
+			node_t *left  = semantic_walk_expr(node->left);
+			node_t *right = semantic_walk_expr(node->right);
 
 			if(!type_compatible(right->ty, left->ty)) {
 				printf("error: incompatible types: cannot assign %s to %s on line %i\n", right->ty->name, left->ty->name, node->token->line);
@@ -354,7 +354,7 @@ Node *semantic_walk_expr(Node *node) {
 			}
 
 			if(left->ty != right->ty) {
-				Node *cast_right = new_node(ND_CAST, NULL);
+				node_t *cast_right = new_node(ND_CAST, NULL);
 				cast_right->ty = left->ty;
 				cast_right->body = node->right;
 				node->right = cast_right;
@@ -378,9 +378,9 @@ Node *semantic_walk_expr(Node *node) {
 		case ND_BITOR:
 		case ND_BITXOR:
 		case ND_BITAND: {
-			Node *left  = semantic_walk_expr(node->left);
-			Node *right = semantic_walk_expr(node->right);
-			Ty *common = type_get_common(left->ty, right->ty);
+			node_t *left  = semantic_walk_expr(node->left);
+			node_t *right = semantic_walk_expr(node->right);
+			ty_t *common = type_get_common(left->ty, right->ty);
 
 			if(!common || !type_compatible(left->ty, common) || !type_compatible(right->ty, common)) {
 				printf("error: incompatible types: %s cannot perform arithmetric operation to %s on line %i\n", right->ty->name, left->ty->name, node->token->line);
@@ -388,14 +388,14 @@ Node *semantic_walk_expr(Node *node) {
 			}
 
 			if(left->ty != common) {
-				Node *cast_left = new_node(ND_CAST, NULL);
+				node_t *cast_left = new_node(ND_CAST, NULL);
 				cast_left->ty = common;
 				cast_left->body = node->left;
 				node->left = cast_left;
 			}
 
 			if(right->ty != common) {
-				Node *cast_right = new_node(ND_CAST, NULL);
+				node_t *cast_right = new_node(ND_CAST, NULL);
 				cast_right->ty = common;
 				cast_right->body = node->right;
 				node->right = cast_right;
@@ -409,16 +409,16 @@ Node *semantic_walk_expr(Node *node) {
 		case ND_NEG:
 		case ND_NOT:
 		case ND_BITNOT: {
-			Node *body = semantic_walk_expr(node->body);
+			node_t *body = semantic_walk_expr(node->body);
 			node->ty = body->ty;
 			return node;
 		}
 		break;
 		case ND_CAST: {
-			Node *body = semantic_walk_expr(node->body);
+			node_t *body = semantic_walk_expr(node->body);
 
-			Node *type = node->data_type;
-			Ty *ty = type_get(type->token->data);
+			node_t *type = node->data_type;
+			ty_t *ty = type_get(type->token->data);
 			if(!ty) {
 				printf("unknown type %s on line %i\n", type->token->data, type->token->line);
 				exit(1);
@@ -430,9 +430,9 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_MEMBER: {
-			Node *parent = semantic_walk_expr(node->body);
+			node_t *parent = semantic_walk_expr(node->body);
 
-			TyVariable *variable = type_get_variable(parent->ty, node->token->data);
+			ty_variable_t *variable = type_get_variable(parent->ty, node->token->data);
 			if(!variable) {
 				printf("unknown member %s on line %i\n", node->token->data, node->token->line);
 				exit(1);
@@ -445,11 +445,11 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_CALL: {
-			Node *parent = semantic_walk_expr(node->body);
+			node_t *parent = semantic_walk_expr(node->body);
 
 			char *signature = semantic_arg_signature(node->args);
 
-			TyMethod *method = type_get_method(parent->ty, node->token->data, signature);
+			ty_method_t *method = type_get_method(parent->ty, node->token->data, signature);
 			if(!method) {
 				printf("call to unknown member %s(%s) on line %i\n", node->token->data, signature, node->token->line);
 				exit(1);
@@ -464,8 +464,8 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_VARIABLE: {
-			Var *var = varscope_get(node->token->data); // normal variable
-			Ty  *ty  = type_get(node->token->data); // static call
+			var_t *var = varscope_get(node->token->data); // normal variable
+			ty_t  *ty  = type_get(node->token->data); // static call
 
 			if(!var && !ty) {
 				printf("undefined variable %s on line %i\n", node->token->data, node->token->line);
@@ -499,8 +499,8 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_SYSCALL: {
-			Node *type = node->data_type;
-			Ty *ty = type_get(type->token->data);
+			node_t *type = node->data_type;
+			ty_t *ty = type_get(type->token->data);
 			if(!ty) {
 				printf("unknown type %s\n", type->token->data);
 				exit(1);
@@ -514,8 +514,8 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_NEW: {
-			Node *type = node->data_type;
-			Ty *ty = type_get(type->token->data);
+			node_t *type = node->data_type;
+			ty_t *ty = type_get(type->token->data);
 			if(!ty) {
 				printf("unknown type %s\n", type->token->data);
 				exit(1);
@@ -524,7 +524,7 @@ Node *semantic_walk_expr(Node *node) {
 			semantic_arg(node->args);
 
 			char *signature = semantic_arg_signature(node->args);
-			TyMethod *method = type_get_method(ty, "constructor", signature);
+			ty_method_t *method = type_get_method(ty, "constructor", signature);
 
 			if(!method && !strcmp(signature, "void;") == 0) {
 				printf("call to unknown constructor %s of type %s\n", signature, type->token->data);
@@ -538,8 +538,8 @@ Node *semantic_walk_expr(Node *node) {
 		}
 		break;
 		case ND_NEWARRAY: {
-			Node *type = node->data_type;
-			Ty *ty = type_get(type->token->data);
+			node_t *type = node->data_type;
+			ty_t *ty = type_get(type->token->data);
 			if(!ty) {
 				printf("unknown type %s\n", type->token->data);
 				exit(1);
@@ -555,7 +555,7 @@ Node *semantic_walk_expr(Node *node) {
 		case ND_ARRAYMEMBER: {
 			semantic_walk_expr(node->index);
 			
-			Node *body = semantic_walk_expr(node->body);
+			node_t *body = semantic_walk_expr(node->body);
 
 			node->ty = body->ty;
 			return node;
@@ -569,7 +569,7 @@ Node *semantic_walk_expr(Node *node) {
 	}
 }
 
-void semantic(Node *node) {
+void semantic(node_t *node) {
 	type_clear();
 	varscope_clear();
 

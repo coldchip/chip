@@ -3,22 +3,22 @@
 
 #include <stddef.h>
 
-typedef struct _ListNode {
-   struct _ListNode * next;
-   struct _ListNode * previous;
-} ListNode;
+typedef struct list_node_t {
+   struct list_node_t * next;
+   struct list_node_t * previous;
+} list_node_t;
 
-typedef struct _List {
-   ListNode sentinel;
-} List;
+typedef struct list_t {
+   list_node_t sentinel;
+} list_t;
 
-void                 list_clear (List *);
+void                 list_clear (list_t *);
 
-ListNode            *list_insert (ListNode *, void *);
-void *               list_remove (ListNode *);
-ListNode            *list_move (ListNode *, void *, void *);
+list_node_t            *list_insert (list_node_t *, void *);
+void *               list_remove (list_node_t *);
+list_node_t            *list_move (list_node_t *, void *, void *);
 
-size_t               list_size (List *);
+size_t               list_size (list_t *);
 
 #define              list_begin(list) ((list) -> sentinel.next)
 #define              list_end(list) (& (list) -> sentinel)

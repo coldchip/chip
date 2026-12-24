@@ -11,13 +11,13 @@
 #include "list.h"
 #include <stddef.h>
 
-void list_clear(List *list) {
+void list_clear(list_t *list) {
    list->sentinel.next = &list->sentinel;
    list->sentinel.previous = &list->sentinel;
 }
 
-ListNode *list_insert(ListNode *position, void *data) {
-   ListNode *result = (ListNode *)data;
+list_node_t *list_insert(list_node_t *position, void *data) {
+   list_node_t *result = (list_node_t *)data;
 
    result->previous = position->previous;
    result->next = position;
@@ -28,16 +28,16 @@ ListNode *list_insert(ListNode *position, void *data) {
    return result;
 }
 
-void *list_remove(ListNode *position) {
+void *list_remove(list_node_t *position) {
    position->previous->next = position->next;
    position->next->previous = position->previous;
 
    return position;
 }
 
-ListNode *list_move(ListNode *position, void *dataFirst, void *dataLast) {
-   ListNode *first = (ListNode *)dataFirst;
-   ListNode *last = (ListNode *)dataLast;
+list_node_t *list_move(list_node_t *position, void *dataFirst, void *dataLast) {
+   list_node_t *first = (list_node_t *)dataFirst;
+   list_node_t *last = (list_node_t *)dataLast;
 
    first->previous->next = last->next;
    last->next->previous = first->previous;
@@ -51,9 +51,9 @@ ListNode *list_move(ListNode *position, void *dataFirst, void *dataLast) {
    return first;
 }
 
-size_t list_size(List *list) {
+size_t list_size(list_t *list) {
 	size_t size = 0;
-	ListNode *position;
+	list_node_t *position;
 
 	for(position = list_begin(list); position != list_end(list); position = list_next(position)) {
 		++size;

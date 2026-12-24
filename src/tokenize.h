@@ -11,25 +11,25 @@ typedef enum {
 	TK_STRING,
 	TK_PUNCTUATION,
 	TK_EOF
-} TokenType;
+} token_type_t;
 
-typedef struct _Token {
-	ListNode node;
-	TokenType type;
+typedef struct token_t {
+	list_node_t node;
+	token_type_t type;
 	char *data;
 	int line;
-} Token;
+} token_t;
 
-static Token      *new_token(TokenType type, char *data, int length, int line);
+static token_t      *new_token(token_type_t type, char *data, int length, int line);
 
-Token             *next(Token **token);
-Token             *prev(Token **current);
-bool               equals_string(Token **current, char *data);
-bool               equals_type(Token **current, TokenType type);
-bool               consume_string(Token **current, char *data);
-bool               consume_type(Token **current, TokenType type);
-void               expect_string(Token **current, char *data);
-void               expect_type(Token **current, TokenType type);
+token_t             *next(token_t **token);
+token_t             *prev(token_t **current);
+bool               equals_string(token_t **current, char *data);
+bool               equals_type(token_t **current, token_type_t type);
+bool               consume_string(token_t **current, char *data);
+bool               consume_type(token_t **current, token_type_t type);
+void               expect_string(token_t **current, char *data);
+void               expect_type(token_t **current, token_type_t type);
 
 static bool        is_identifier(char bit);
 static bool        is_numeric(char bit);
@@ -38,6 +38,6 @@ static bool        is_space(char bit);
 static bool        is_break(char bit);
 static bool        is_punctuation(char bit);
 static bool        is_joined_punctuation(char first, char second);
-void               tokenize(char *input, List *tokens);
+void               tokenize(char *input, list_t *tokens);
 
 #endif
