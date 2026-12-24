@@ -1,5 +1,7 @@
 chip
 chip-native
 libchiprt.a
+build/
 a.out
+a.native
 *.o

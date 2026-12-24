@@ -1,0 +1,424 @@
+/*
+	Chip runtime: object model, garbage collector and syscalls.
+	See runtime.h for the memory layout.
+*/
+
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include "runtime.h"
+
+#define GC_MIN_THRESHOLD   (8u << 20)
+#define STACK_MAX_SLOTS    (1u << 22)
+#define C_STACK_MARGIN     (1u << 20)
+
+slot_t          *chip_rt_stack_base    = NULL;
+slot_t          *chip_rt_stack_limit   = NULL;
+char            *chip_rt_guard_end     = NULL;
+
+static object_t *objects         = NULL;
+static size_t    allocated_bytes = 0;     /* bytes allocated since the last collection */
+static size_t    gc_threshold    = GC_MIN_THRESHOLD;
+
+static struct timespec clock_start;      /* tv_sec 0: not started */
+static uint64_t        random_state = 0;   /* 0: not seeded yet */
+
+/*
+	Every runtime error goes through fail(). Each libc function the runtime
+	uses costs native executables a few dozen bytes of linking tables, so
+	errors are written with vdprintf alone, straight to file descriptor 2.
+*/
+static void print_error(const char *format, ...) {
+	va_list args;
+	va_start(args, format);
+	vdprintf(STDERR_FILENO, format, args);
+	va_end(args);
+}
+
+static _Noreturn void fail(const char *method, int64_t addr, const char *format, ...) {
+	va_list args;
+
+	fflush(stdout);
+	print_error("runtime error: ");
+	va_start(args, format);
+	vdprintf(STDERR_FILENO, format, args);
+	va_end(args);
+
+	if(method) {
+		print_error(addr >= 0 ? "\n    in %s at bytecode offset %04llx" : "\n    in %s", method, (long long)addr);
+	}
+	print_error("\n");
+	exit(1);
+}
+
+#define fatal(...) fail(NULL, -1, __VA_ARGS__)
+
+_Noreturn void chip_rt_panic(int error, const char *method, int64_t addr, int64_t a, int64_t b) {
+	static const char *messages[] = {
+		[RT_ERR_NULL]           = "null reference",
+		[RT_ERR_BOUNDS]         = "index %lld out of bounds for length %lld",
+		[RT_ERR_DIVIDE_BY_ZERO] = "division by zero",
+		[RT_ERR_ARRAY_KIND]     = "value has the wrong kind of object",
+		[RT_ERR_NEGATIVE_SIZE]  = "negative array size %lld",
+		[RT_ERR_STACK_OVERFLOW] = "stack overflow",
+	};
+
+	fail(method, addr, messages[error], (long long)a, (long long)b);
+}
+
+void chip_rt_init(void) {
+	struct sigaction ignore;
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_IGN;
+	sigaction(SIGPIPE, &ignore, NULL);
+
+	/*
+		Native code keeps one 16-byte return record per call on the machine
+		stack and at least one slot per call on the slot stack, so a slot
+		stack no larger than the machine stack overflows first.
+	*/
+	struct rlimit limit;
+	size_t        machine = 8u << 20;
+	if(getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
+		machine = (size_t)limit.rlim_cur;
+	}
+	size_t slots = machine > 2 * C_STACK_MARGIN ? (machine - C_STACK_MARGIN) / sizeof(slot_t) : machine / 2 / sizeof(slot_t);
+	if(slots > STACK_MAX_SLOTS) {
+		slots = STACK_MAX_SLOTS;
+	}
+
+	/*
+		Behind the stack is a guard region at least as large as the biggest
+		possible frame, so native code that runs past the end touches the
+		guard and faults instead of corrupting memory. Pages are committed
+		only when the program touches them.
+	*/
+	/*
+		A frame can start inside the last frame-sized stretch, so the guard
+		covers two frames. The whole range is reserved inaccessible, then
+		the stack itself is mapped over its start. x86-64 pages are 4 KiB.
+	*/
+	size_t page  = 4096;
+	size_t size  = (slots * sizeof(slot_t) + page - 1) / page * page;
+	size_t guard = (2 * (size_t)(CHIP_MAX_LOCALS + CHIP_MAX_STACK + 1) * sizeof(slot_t) + page - 1) / page * page;
+
+	char *stack = mmap(NULL, size + guard, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if(stack == MAP_FAILED ||
+	   mmap(stack, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED) {
+		fatal("out of memory");
+	}
+
+	chip_rt_stack_base  = (slot_t *)stack;
+	chip_rt_stack_limit = (slot_t *)(stack + size);
+	chip_rt_guard_end   = stack + size + guard;
+}
+
+/*
+	allocation
+*/
+
+static object_t *allocate(object_kind_t kind, int64_t count, size_t data_size, slot_t *top) {
+	size_t size = sizeof(object_t) + data_size;
+
+	if(allocated_bytes + size > gc_threshold) {
+		chip_rt_gc(top);
+	}
+
+	object_t *object = calloc(1, size);
+	if(!object) {
+		chip_rt_gc(top);
+		object = calloc(1, size);
+		if(!object) {
+			fatal("out of memory");
+		}
+	}
+
+	object->next  = objects;
+	object->count = count;
+	object->kind  = kind;
+	objects       = object;
+
+	allocated_bytes += size;
+
+	return object;
+}
+
+static void set_ref(slot_t *slot, object_t *object) {
+	slot->ref    = object;
+	slot->is_ref = 1;
+}
+
+void chip_rt_new(int64_t nfields, slot_t *dest) {
+	set_ref(dest, allocate(RT_KIND_OBJECT, nfields, (size_t)nfields * sizeof(slot_t), dest));
+}
+
+static object_t *new_array(int64_t count, int64_t kind, slot_t *top) {
+	if(count < 0) {
+		fatal("negative array size %lld", (long long)count);
+	}
+	if(count > (INT64_C(1) << 36)) {
+		fatal("array of %lld elements is too large", (long long)count);
+	}
+
+	if(kind == ARRAY_BYTES) {
+		/* one extra zero byte so the contents can be handed to C as a string */
+		return allocate(RT_KIND_BYTES, count, (size_t)count + 1, top);
+	}
+	return allocate(RT_KIND_SLOTS, count, (size_t)count * sizeof(slot_t), top);
+}
+
+void chip_rt_newarray(slot_t *slot, int64_t kind) {
+	set_ref(slot, new_array(slot->i, kind, slot));
+}
+
+void chip_rt_string(const char *data, int64_t length, slot_t *dest) {
+	object_t *object = new_array(length, ARRAY_BYTES, dest);
+	memmove(object->slots, data, (size_t)length);
+	set_ref(dest, object);
+}
+
+/*
+	mark & sweep garbage collector
+
+	The roots are the slots in [stack base, top): every frame's locals and
+	operand stack. Marking uses an explicit stack so long linked lists can
+	not overflow the C stack.
+*/
+
+static object_t **mark_stack          = NULL;
+static size_t     mark_stack_size     = 0;
+static size_t     mark_stack_capacity = 0;
+
+static void mark_push(object_t *object) {
+	if(object->marked) {
+		return;
+	}
+	object->marked = 1;
+
+	if(object->kind == RT_KIND_BYTES) {
+		return;
+	}
+
+	if(mark_stack_size == mark_stack_capacity) {
+		mark_stack_capacity = mark_stack_capacity ? mark_stack_capacity * 2 : 1024;
+		mark_stack = realloc(mark_stack, mark_stack_capacity * sizeof(object_t *));
+		if(!mark_stack) {
+			fatal("out of memory");
+		}
+	}
+	mark_stack[mark_stack_size++] = object;
+}
+
+static void mark_slots(slot_t *begin, slot_t *end) {
+	for(slot_t *slot = begin; slot < end; slot++) {
+		if(slot->is_ref && slot->ref) {
+			mark_push(slot->ref);
+		}
+	}
+}
+
+void chip_rt_gc(slot_t *top) {
+	mark_slots(chip_rt_stack_base, top);
+
+	while(mark_stack_size > 0) {
+		object_t *object = mark_stack[--mark_stack_size];
+		mark_slots(object->slots, object->slots + object->count);
+	}
+
+	object_t **link       = &objects;
+	size_t     live_bytes = 0;
+
+	while(*link) {
+		object_t *object = *link;
+		if(object->marked) {
+			object->marked = 0;
+			live_bytes += sizeof(object_t) + (object->kind == RT_KIND_BYTES ? (size_t)object->count + 1 : (size_t)object->count * sizeof(slot_t));
+			link = &object->next;
+		} else {
+			*link = object->next;
+			free(object);
+		}
+	}
+
+	allocated_bytes = live_bytes;
+	gc_threshold    = live_bytes * 2 > GC_MIN_THRESHOLD ? live_bytes * 2 : GC_MIN_THRESHOLD;
+}
+
+/*
+	syscalls
+*/
+
+static object_t *arg_bytes(slot_t *args, int index, const char *name) {
+	slot_t *arg = &args[index];
+	if(!arg->is_ref || !arg->ref) {
+		fatal("%s: argument %d is null", name, index + 1);
+	}
+	if(arg->ref->kind != RT_KIND_BYTES) {
+		fatal("%s: argument %d is not a char[]", name, index + 1);
+	}
+	return arg->ref;
+}
+
+static void check_range(object_t *array, int64_t offset, int64_t length, const char *name) {
+	if(offset < 0 || length < 0 || offset > array->count || length > array->count - offset) {
+		fatal("%s: range %lld+%lld is out of bounds for length %lld", name,
+			(long long)offset, (long long)length, (long long)array->count);
+	}
+}
+
+static void result(slot_t *args, int64_t value) {
+	args[0].i      = value;
+	args[0].is_ref = 0;
+}
+
+void chip_sys_print_int(slot_t *args, slot_t *top) {
+	fprintf(stdout, "%lld\n", (long long)args[0].i);
+	result(args, 0);
+}
+
+void chip_sys_putchar(slot_t *args, slot_t *top) {
+	char c = (char)args[0].i;
+	fwrite(&c, 1, 1, stdout);
+	result(args, 0);
+}
+
+void chip_sys_print(slot_t *args, slot_t *top) {
+	object_t *s = arg_bytes(args, 0, "print");
+	check_range(s, args[1].i, args[2].i, "print");
+	fwrite((char *)s->slots + args[1].i, 1, (size_t)args[2].i, stdout);
+	result(args, 0);
+}
+
+void chip_sys_clock_start(slot_t *args, slot_t *top) {
+	clock_gettime(CLOCK_MONOTONIC, &clock_start);
+	result(args, 0);
+}
+
+/* seconds since clock_start, which starts the clock if it never ran */
+void chip_sys_clock_elapsed(slot_t *args, slot_t *top) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if(clock_start.tv_sec == 0 && clock_start.tv_nsec == 0) {
+		clock_start = now;
+	}
+	args[0].f      = (double)(now.tv_sec - clock_start.tv_sec) + (double)(now.tv_nsec - clock_start.tv_nsec) / 1e9;
+	args[0].is_ref = 0;
+}
+
+/* xorshift64*, the same sequence on every platform for a given CHIP_RANDOM_SEED */
+void chip_sys_rand(slot_t *args, slot_t *top) {
+	if(random_state == 0) {
+		struct timespec now;
+		clock_gettime(CLOCK_REALTIME, &now);
+		const char *seed = getenv("CHIP_RANDOM_SEED");
+		uint64_t    mix  = seed ? strtoull(seed, NULL, 10) : (uint64_t)now.tv_sec ^ (uint64_t)now.tv_nsec;
+		random_state = 0x9e3779b97f4a7c15ull ^ (mix * 0xbf58476d1ce4e5b9ull);
+		if(random_state == 0) {
+			random_state = 1;
+		}
+	}
+	random_state ^= random_state >> 12;
+	random_state ^= random_state << 25;
+	random_state ^= random_state >> 27;
+	result(args, (int64_t)((random_state * 0x2545f4914f6cdd1dull) >> 33));
+}
+
+void chip_sys_socket(slot_t *args, slot_t *top) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if(fd >= 0) {
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int));
+	}
+	result(args, fd);
+}
+
+void chip_sys_bind(slot_t *args, slot_t *top) {
+	object_t *ip      = arg_bytes(args, 1, "bind");
+	char     *address = strndup((char *)ip->slots, (size_t)ip->count);
+
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family      = AF_INET;
+	addr.sin_addr.s_addr = inet_addr(address);
+	addr.sin_port        = htons((uint16_t)args[2].i);
+	free(address);
+
+	int fd = (int)args[0].i;
+	result(args, bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(fd, 16) == 0);
+}
+
+void chip_sys_accept(slot_t *args, slot_t *top) {
+	result(args, accept((int)args[0].i, NULL, NULL));
+}
+
+void chip_sys_read(slot_t *args, slot_t *top) {
+	object_t *buffer = arg_bytes(args, 1, "read");
+	check_range(buffer, 0, args[2].i, "read");
+	result(args, read((int)args[0].i, buffer->slots, (size_t)args[2].i));
+}
+
+void chip_sys_write(slot_t *args, slot_t *top) {
+	object_t *buffer = arg_bytes(args, 1, "write");
+	check_range(buffer, 0, args[2].i, "write");
+	result(args, write((int)args[0].i, buffer->slots, (size_t)args[2].i));
+}
+
+void chip_sys_close(slot_t *args, slot_t *top) {
+	result(args, close((int)args[0].i));
+}
+
+void chip_sys_exit(slot_t *args, slot_t *top) {
+	exit((int)args[0].i);
+}
+
+void chip_sys_array_copy(slot_t *args, slot_t *top) {
+	slot_t *d = &args[0];
+	slot_t *s = &args[2];
+	if(!d->is_ref || !d->ref || !s->is_ref || !s->ref) {
+		fatal("array_copy: array is null");
+	}
+	if(d->ref->kind != s->ref->kind || d->ref->kind == RT_KIND_OBJECT) {
+		fatal("array_copy: arrays have different element types");
+	}
+	int64_t length = args[4].i;
+	check_range(d->ref, args[1].i, length, "array_copy");
+	check_range(s->ref, args[3].i, length, "array_copy");
+
+	size_t element = d->ref->kind == RT_KIND_BYTES ? 1 : sizeof(slot_t);
+	memmove((char *)d->ref->slots + args[1].i * element, (char *)s->ref->slots + args[3].i * element, (size_t)length * element);
+	result(args, 0);
+}
+
+void chip_sys_gc(slot_t *args, slot_t *top) {
+	chip_rt_gc(top);
+	result(args, 0);
+}
+
+void chip_sys_read_line(slot_t *args, slot_t *top) {
+	object_t *buffer = arg_bytes(args, 0, "read_line");
+	int64_t   size   = args[1].i;
+	check_range(buffer, 0, size, "read_line");
+
+	fflush(stdout);
+
+	int64_t length = 0;
+	int     c      = EOF;
+	while(length < size && (c = getchar()) != EOF && c != '\n') {
+		((char *)buffer->slots)[length++] = (char)c;
+	}
+	result(args, (length == 0 && c == EOF) ? -1 : length);
+}
+
+void chip_sys_float_to_string(slot_t *args, slot_t *top) {
+	object_t *buffer = arg_bytes(args, 1, "float_to_string");
+	int       length = snprintf((char *)buffer->slots, (size_t)buffer->count + 1, "%f", args[0].f);
+	result(args, length > buffer->count ? buffer->count : length);
+}

@@ -1,3 +1,5 @@
+import String;
+
 class ListNode<L> {
 	String item;
 	ListNode next;

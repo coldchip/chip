@@ -1,56 +1,63 @@
 #include <string.h>
 #include <stdlib.h>
-#include <stdio.h>
-#include "varscope.h"
 #include "chip.h"
+#include "varscope.h"
 
-list_t varscope[8192];
-int sp = 0;
+static var_t *vars     = NULL;
+static int    count    = 0;
+static int    capacity = 0;
+static int    depth    = 0;
+static int    max      = 0;
 
-void varscope_clear() {
-	for(int i = 0; i < 8192; i++) {
-		list_clear(&varscope[i]);
+void varscope_reset(void) {
+	for(int i = 0; i < count; i++) {
+		free(vars[i].name);
 	}
+	count = 0;
+	depth = 0;
+	max   = 0;
 }
 
-void varscope_push() {
-	sp++;
-	list_clear(&varscope[sp]);
+void varscope_push(void) {
+	depth++;
 }
 
-void varscope_pop() {
-	list_clear(&varscope[sp]);
-	sp--;
-}
-
-int varscope_size() {
-	int size = 0;
-	for(int i = 0; i <= sp; i++) {
-		size += (int)list_size(&varscope[i]);
+void varscope_pop(void) {
+	while(count > 0 && vars[count - 1].depth == depth) {
+		free(vars[--count].name);
 	}
-	return size;
+	depth--;
 }
 
-var_t *varscope_add(char *name, ty_t *type) {
-	var_t *var = malloc(sizeof(var_t));
-	var->name = strdup(name);
-	var->type = type;
-	var->offset = varscope_size();
+var_t *varscope_add(const char *name, ty_t *type) {
+	if(count == capacity) {
+		capacity = capacity ? capacity * 2 : 64;
+		vars = xrealloc(vars, sizeof(var_t) * capacity);
+	}
 
-	list_insert(list_end(&varscope[sp]), var);
+	var_t *var = &vars[count];
+	var->name   = xstrdup(name);
+	var->type   = type;
+	var->offset = count;
+	var->depth  = depth;
+
+	count++;
+	if(count > max) {
+		max = count;
+	}
 
 	return var;
 }
 
-var_t *varscope_get(char *name) {
-	for(int i = 0; i <= sp; i++) {
-		for(list_node_t *v = list_begin(&varscope[i]); v != list_end(&varscope[i]); v = list_next(v)) {
-			var_t *var = (var_t*)v;
-
-			if(strcmp(var->name, name) == 0) {
-				return var;
-			}
+var_t *varscope_get(const char *name) {
+	for(int i = count - 1; i >= 0; i--) {
+		if(strcmp(vars[i].name, name) == 0) {
+			return &vars[i];
 		}
 	}
 	return NULL;
+}
+
+int varscope_max(void) {
+	return max;
 }

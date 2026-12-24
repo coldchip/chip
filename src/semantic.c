@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "chip.h"
+#include "bytecode.h"
 #include "parse.h"
 #include "varscope.h"
 #include "semantic.h"
@@ -11,570 +12,819 @@
 	Chip semantic analyzer
 */
 
-ty_t *return_ty = NULL;
+static ty_t        *current_class  = NULL;
+static ty_method_t *current_method = NULL;
+static int          loop_depth     = 0;
+
+static ty_t        *walk(node_t *node);
+static ty_t        *walk_value(node_t *node);
+static void         walk_stmt(node_t *node);
 
 /*
-	process class & method types without statements 
+	types
 */
 
-void semantic_firstpass_class(node_t *node) {
-	for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
-		node_t *class = (node_t*)c;
-
-		switch(class->type) {
-			case ND_IMPORT: {
-				semantic_firstpass_class(class->body);
-			}
-			break;
-			case ND_CLASS: {
-				if(type_get(class->token->data)) {
-					printf("error, redefinition of class %s\n", class->token->data);
-					exit(1);
-				}
-				type_insert(class->token->data, 8);
-			}
-			break;
-		}
-	}
-}
-
-void semantic_firstpass_method(node_t *node) {
-	for(list_node_t *c = list_begin(&node->bodylist); c != list_end(&node->bodylist); c = list_next(c)) {
-		node_t *class = (node_t*)c;
-
-		switch(class->type) {
-			case ND_IMPORT: {
-				semantic_firstpass_method(class->body);
-			}
-			break;
-			case ND_CLASS: {
-				ty_t *class_ty = type_get(class->token->data);
-
-				for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
-					node_t *method = (node_t*)m;
-
-					switch(method->type) {
-						case ND_CLASS_DECL: {
-							node_t *type = method->data_type;
-							ty_t *ty = type_get(type->token->data);
-							if(!ty) {
-								printf("unknown declaration type: %s\n", type->token->data);
-								exit(1);
-							}
-
-							if(type_get_variable(class_ty, method->token->data)) {
-								printf("error, redefinition of class variable %s\n", method->token->data);
-								exit(1);
-							}
-
-							insert_variable(class_ty, method->token->data, ty);
-						}
-						break;
-						case ND_METHOD: {
-							node_t *type = method->data_type;
-							ty_t *ty = type_get(type->token->data);
-							if(!ty) {
-								printf("unknown return type: %s\n", type->token->data);
-								exit(1);
-							}
-
-							char *signature = semantic_param_signature(method->args);
-
-							if(type_get_method(class_ty, method->token->data, signature)) {
-								printf("error, redefinition of method %s(%s)\n", method->token->data, signature);
-								exit(1);
-							}
-
-							method->method = insert_method(class_ty, method->token->data, signature, ty);
-						}
-						break;
-					}
-				}
-			}
-			break;
-		}
-	}
-
-	printf("\n\n");
-}
-
-void semantic_program(node_t *node) {
-	for(list_node_t *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
-		node_t *entry = (node_t*)n;
-
-		switch(entry->type) {
-			case ND_IMPORT: {
-				semantic_program(entry->body);
-			}
-			break;
-			case ND_CLASS: {
-				semantic_class(entry);
-			}
-			break;
-		}
-	}
-}
-
-void semantic_class(node_t *node) {
-	printf(" - class %s\n", node->token->data);
-
-	type_generic_clear();
-
-	ty_t *ty = type_get(node->token->data);
-
-	for(list_node_t *n = list_begin(&node->bodylist); n != list_end(&node->bodylist); n = list_next(n)) {
-		node_t *entry = (node_t*)n;
-		switch(entry->type) {
-			case ND_CLASS_DECL: {
-				// semantic_class_decl(entry);
-			}
-			break;
-			case ND_METHOD: {
-				varscope_push();
-				varscope_add("this", ty);
-				semantic_method(entry);
-				varscope_pop();
-			}
-			break;
-		}
-	}
-}
-
-void semantic_class_decl(node_t *node) {
-	node_t *type = node->data_type;
+static ty_t *resolve_type(node_t *type) {
 	ty_t *ty = type_get(type->token->data);
 	if(!ty) {
-		printf("unknown type %s in declaration\n", type->token->data);
+		error_at(type->token, "unknown type %s", type->token->data);
+	}
+	for(int i = 0; i < type->array_depth; i++) {
+		if(ty->kind == TY_VOID) {
+			error_at(type->token, "cannot make an array of void");
+		}
+		ty = type_array_of(ty);
+	}
+	return ty;
+}
+
+static ty_t *resolve_value_type(node_t *type, const char *what) {
+	ty_t *ty = resolve_type(type);
+	if(ty->kind == TY_VOID) {
+		error_at(type->token, "%s cannot be void", what);
+	}
+	return ty;
+}
+
+/* the node is replaced by an ND_CAST that converts it to 'to' */
+static node_t *new_cast(node_t *node, ty_t *to) {
+	node_t *cast = new_node(ND_CAST, node->token);
+	cast->body = node;
+	cast->ty   = to;
+	return cast;
+}
+
+/* replaces an element of an intrusive list */
+static void list_replace(node_t *old, node_t *replacement) {
+	list_insert(&old->node, replacement);
+	list_remove(&old->node);
+}
+
+/* converts *slot to 'to', inserting an implicit conversion; 'what' describes the context for errors */
+static void coerce(node_t **slot, ty_t *to, const char *what) {
+	node_t *node = *slot;
+
+	/* like Java, an integer constant that fits converts to char: buffer[0] = 65; */
+	if(node->type == ND_NUMBER && to->kind == TY_CHAR && node->value >= 0 && node->value <= 255) {
+		node->ty = to;
+		return;
+	}
+
+	if(!type_assignable(node->ty, to)) {
+		error_at(node->token, "%s: cannot convert %s to %s", what, node->ty->name, to->name);
+	}
+	if(node->ty != to) {
+		*slot = new_cast(node, to);
+	}
+}
+
+static void coerce_in_list(node_t *node, ty_t *to, const char *what) {
+	node_t *converted = node;
+	coerce(&converted, to, what);
+	if(converted != node) {
+		list_replace(node, converted);
+	}
+}
+
+static bool is_condition_type(ty_t *ty) {
+	return type_is_integer(ty) || type_is_reference(ty);
+}
+
+static void check_condition(node_t *node) {
+	ty_t *ty = walk_value(node);
+	if(!is_condition_type(ty)) {
+		error_at(node->token, "condition must be an integer or a reference, not %s", ty->name);
+	}
+}
+
+/* char is promoted to int by arithmetic, like Java */
+static ty_t *promote(ty_t *ty) {
+	return ty->kind == TY_CHAR ? type_builtin(TY_INT) : ty;
+}
+
+static const char *operator_name(node_type_t type) {
+	switch(type) {
+		case ND_ADD:    return "+";
+		case ND_SUB:    return "-";
+		case ND_MUL:    return "*";
+		case ND_DIV:    return "/";
+		case ND_MOD:    return "%";
+		case ND_BITAND: return "&";
+		case ND_BITOR:  return "|";
+		case ND_BITXOR: return "^";
+		case ND_SHL:    return "<<";
+		case ND_SHR:    return ">>";
+		default:        return "?";
+	}
+}
+
+static bool is_integer_operator(node_type_t type) {
+	return type == ND_BITAND || type == ND_BITOR || type == ND_BITXOR || type == ND_SHL || type == ND_SHR;
+}
+
+/*
+	method calls
+*/
+
+static ty_method_t *resolve_call(token_t *token, ty_t *class, const char *name, node_t *args, const char *display) {
+	int    nargs = (int)list_size(&args->bodylist);
+	ty_t **types = xmalloc(sizeof(ty_t *) * (nargs + 1));
+	int    i     = 0;
+
+	for(list_node_t *a = list_begin(&args->bodylist); a != list_end(&args->bodylist); a = list_next(a)) {
+		types[i++] = walk_value((node_t *)a);
+	}
+
+	bool         ambiguous;
+	ty_method_t *method = type_resolve_method(class, name, types, nargs, &ambiguous);
+
+	if(!method) {
+		char *wanted = type_signature("", display, types, nargs);
+		if(ambiguous) {
+			error_at(token, "call to %s.%s is ambiguous", class->name, wanted);
+		}
+		fprintf(stderr, "%s:%d: error: no method %s.%s", token->file, token->line, class->name, wanted);
+		if(type_has_method(class, name)) {
+			fprintf(stderr, ", candidates are:");
+			for(list_node_t *m = list_begin(&class->methods); m != list_end(&class->methods); m = list_next(m)) {
+				ty_method_t *candidate = (ty_method_t *)m;
+				if(strcmp(candidate->name, name) == 0) {
+					fprintf(stderr, "\n    %s", candidate->signature);
+				}
+			}
+		}
+		fprintf(stderr, "\n");
 		exit(1);
 	}
 
-	printf("\t - %s %s;\n", type->token->data, node->token->data);
+	/* convert the arguments to the parameter types */
+	i = 0;
+	for(list_node_t *a = list_begin(&args->bodylist); a != list_end(&args->bodylist); ) {
+		list_node_t *next_arg = list_next(a);
+		coerce_in_list((node_t *)a, method->params[i++], "argument");
+		a = next_arg;
+	}
+
+	free(types);
+	return method;
 }
 
-char *semantic_param_signature(node_t *node) {
-	char result[8192];
-	strcpy(result, "");
+/* a + b on an object calls the method operator+ of a's class */
+static ty_t *walk_operator_call(node_t *node, ty_t *left) {
+	const char *name = operator_name(node->type);
 
-	if(list_size(&node->bodylist) == 0) {
-		strcat(result, "void;");
+	if(!type_has_method(left, name)) {
+		error_at(node->token, "class %s has no operator%s", left->name, name);
 	}
 
-	for(list_node_t *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
-		node_t *param = (node_t*)p;
+	node_t *args = new_node(ND_ARG, node->token);
+	list_insert(list_end(&args->bodylist), node->right);
 
-		node_t *type = param->data_type;
-		ty_t *ty = type_get(type->token->data);
-		if(!ty) {
-			printf("unknown type %s in parameter\n", type->token->data);
-			exit(1);
-		}
+	char display[32];
+	snprintf(display, sizeof(display), "operator%s", name);
 
-		strcat(result, ty->name);
-		strcat(result, ";");
-	}
+	ty_method_t *method = resolve_call(node->token, left, name, args, display);
 
-	return strdup(result);
+	node->type   = ND_CALL;
+	node->body   = node->left;
+	node->args   = args;
+	node->left   = NULL;
+	node->right  = NULL;
+	node->method = method;
+	node->ty     = method->type;
+	return node->ty;
 }
 
-char *semantic_arg_signature(node_t *node) {
-	char result[8192];
-	strcpy(result, "");
+/*
+	expressions
+*/
 
-	if(list_size(&node->bodylist) == 0) {
-		strcat(result, "void;");
-	}
-
-	for(list_node_t *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
-		node_t *arg = (node_t*)a;
-
-		semantic_walk_expr(arg);
-
-		strcat(result, arg->ty->name);
-		strcat(result, ";");
-	}
-
-	return strdup(result);
-}
-
-void semantic_param(node_t *node) {
-	for(list_node_t *p = list_begin(&node->bodylist); p != list_end(&node->bodylist); p = list_next(p)) {
-		node_t *param = (node_t*)p;
-
-		node_t *type = param->data_type;
-		ty_t *ty = type_get(type->token->data);
-		if(!ty) {
-			printf("unknown type %s in parameter\n", type->token->data);
-			exit(1);
-		}
-
-		if(varscope_get(param->token->data)) {
-			printf("error, redefinition of parameter %s\n", param->token->data);
-			exit(1);
-		}
-
-		var_t *var = varscope_add(param->token->data, ty);
-		param->offset = var->offset;
-	}
-}
-
-void semantic_arg(node_t *node) {
-	for(list_node_t *a = list_begin(&node->bodylist); a != list_end(&node->bodylist); a = list_next(a)) {
-		node_t *arg = (node_t*)a;
-		semantic_walk_expr(arg);
-	}
-}
-
-void semantic_method(node_t *node) {
-	node_t *type = node->data_type;
-	return_ty = type_get(type->token->data);
-
-	printf("\t - method %s(%s) : %s\n", node->token->data, node->method->signature, return_ty->name);
-
-	if(node->args) {
-		semantic_param(node->args);
-	}
-
-	for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
-		node_t *stmt = (node_t*)s;
-		semantic_stmt(stmt);
-
-	}
-}
-
-void semantic_stmt(node_t *node) {
+static void check_lvalue(node_t *node) {
 	switch(node->type) {
-		case ND_IF: {
-			semantic_if(node);
-		}
-		break;
-		case ND_WHILE: {
-			semantic_while(node);
-		}
-		break;
-		case ND_FOR: {
-			semantic_for(node);
-		}
-		break;
-		case ND_BLOCK: {
-			varscope_push();
-			for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
-				node_t *stmt = (node_t*)s;
-				semantic_stmt(stmt);
+		case ND_VARIABLE: {
+			if(node->is_class) {
+				error_at(node->token, "cannot assign to class %s", node->token->data);
 			}
-			varscope_pop();
+			if(strcmp(node->token->data, "this") == 0) {
+				error_at(node->token, "cannot assign to this");
+			}
 		}
 		break;
-		case ND_RETURN: {
-			semantic_return(node);
+		case ND_MEMBER: {
+			if(node->body->ty->kind == TY_ARRAY) {
+				error_at(node->token, "the length of an array cannot be assigned");
+			}
 		}
 		break;
-		case ND_DECL: {
-			semantic_decl(node);
-		}
-		break;
-		case ND_EXPR: {
-			semantic_expr(node);
-		}
+		case ND_INDEX:
 		break;
 		default: {
-			printf("unknown node in stmt %i\n", node->type);
-			exit(1);
+			error_at(node->token, "cannot assign to this expression");
+		}
+	}
+}
+
+/* walks an expression that must produce a value */
+static ty_t *walk_value(node_t *node) {
+	ty_t *ty = walk(node);
+	if(node->is_class) {
+		error_at(node->token, "%s is a class, not a value", node->token->data);
+	}
+	if(ty->kind == TY_VOID) {
+		error_at(node->token, "expression has no value (it is void)");
+	}
+	return ty;
+}
+
+static ty_t *walk_binary_arithmetic(node_t *node) {
+	ty_t *left  = walk_value(node->left);
+	ty_t *right = walk_value(node->right);
+
+	if(left->kind == TY_CLASS) {
+		return walk_operator_call(node, left);
+	}
+
+	if(!type_is_numeric(left) || !type_is_numeric(right)) {
+		error_at(node->token, "operator %s needs numbers, not %s and %s", operator_name(node->type), left->name, right->name);
+	}
+
+	if(is_integer_operator(node->type) && (!type_is_integer(left) || !type_is_integer(right))) {
+		error_at(node->token, "operator %s needs integers, not %s and %s", operator_name(node->type), left->name, right->name);
+	}
+
+	ty_t *common = promote(type_common(left, right));
+	coerce(&node->left, common, "operand");
+	coerce(&node->right, common, "operand");
+	node->ty = common;
+	return common;
+}
+
+static ty_t *walk_comparison(node_t *node) {
+	ty_t *left  = walk_value(node->left);
+	ty_t *right = walk_value(node->right);
+	ty_t *common;
+
+	if(type_is_numeric(left) && type_is_numeric(right)) {
+		common = promote(type_common(left, right));
+	} else {
+		common = type_common(left, right);
+		if(!common || (node->type != ND_EQ && node->type != ND_NE)) {
+			error_at(node->token, "cannot compare %s with %s", left->name, right->name);
+		}
+	}
+
+	coerce(&node->left, common, "operand");
+	coerce(&node->right, common, "operand");
+	node->ty = type_builtin(TY_INT);
+	return node->ty;
+}
+
+static ty_t *walk_compound(node_t *node) {
+	ty_t *target = walk_value(node->left);
+	check_lvalue(node->left);
+
+	ty_t *value = walk_value(node->right);
+
+	if(target->kind == TY_CLASS) {
+		/* s += x is s = s.operator+(x), the result must fit back into s */
+		const char *name = operator_name(node->op);
+		if(!type_has_method(target, name)) {
+			error_at(node->token, "class %s has no operator%s", target->name, name);
+		}
+
+		node_t *args = new_node(ND_ARG, node->token);
+		list_insert(list_end(&args->bodylist), node->right);
+
+		char display[32];
+		snprintf(display, sizeof(display), "operator%s", name);
+
+		node->method = resolve_call(node->token, target, name, args, display);
+		node->right  = (node_t *)list_front(&args->bodylist);
+
+		if(!type_assignable(node->method->type, target)) {
+			error_at(node->token, "operator%s returns %s, which cannot be stored in %s", name, node->method->type->name, target->name);
+		}
+		node->ty = target;
+		return target;
+	}
+
+	if(!type_is_numeric(target) || !type_is_numeric(value)) {
+		error_at(node->token, "operator %s= needs numbers, not %s and %s", operator_name(node->op), target->name, value->name);
+	}
+	if(is_integer_operator(node->op) && (!type_is_integer(target) || !type_is_integer(value))) {
+		error_at(node->token, "operator %s= needs integers, not %s and %s", operator_name(node->op), target->name, value->name);
+	}
+
+	/* the operation happens in the common type, the result is narrowed back like Java */
+	ty_t *common = promote(type_common(target, value));
+	coerce(&node->right, common, "operand");
+	node->ty = target;
+	return target;
+}
+
+static ty_t *walk_cast(node_t *node) {
+	if(!node->data_type) {
+		/* implicit conversion inserted by this pass */
+		return node->ty;
+	}
+
+	ty_t *from = walk_value(node->body);
+	ty_t *to   = resolve_value_type(node->data_type, "cast type");
+
+	bool ok = from == to ||
+	          (type_is_numeric(from) && type_is_numeric(to)) ||
+	          (type_is_reference(from) && to->kind == TY_INT) ||
+	          (from->kind == TY_NULL && type_is_reference(to));
+
+	if(!ok) {
+		error_at(node->token, "cannot cast %s to %s", from->name, to->name);
+	}
+
+	node->ty = to;
+	return to;
+}
+
+static ty_t *walk_call(node_t *node) {
+	ty_t *class;
+
+	if(!node->body) {
+		/* foo() means this.foo() */
+		class = current_class;
+	} else {
+		class = walk(node->body);
+		if(class->kind == TY_VOID) {
+			error_at(node->token, "cannot call a method on void");
+		}
+		if(class->kind != TY_CLASS) {
+			error_at(node->token, "cannot call %s() on %s", node->token->data, class->name);
+		}
+	}
+
+	node->method = resolve_call(node->token, class, node->token->data, node->args, node->token->data);
+	node->ty     = node->method->type;
+	return node->ty;
+}
+
+static ty_t *walk(node_t *node) {
+	switch(node->type) {
+		case ND_NUMBER: {
+			node->ty = type_builtin(TY_INT);
 		}
 		break;
-	}
-}
+		case ND_FLOAT: {
+			node->ty = type_builtin(TY_FLOAT);
+		}
+		break;
+		case ND_CHAR: {
+			node->ty = type_builtin(TY_CHAR);
+		}
+		break;
+		case ND_STRING: {
+			node->ty = type_array_of(type_builtin(TY_CHAR));
+		}
+		break;
+		case ND_NULL: {
+			node->ty = type_builtin(TY_NULL);
+		}
+		break;
+		case ND_VARIABLE: {
+			var_t *var = varscope_get(node->token->data);
+			if(var) {
+				node->offset = var->offset;
+				node->ty     = var->type;
+				break;
+			}
 
-void semantic_if(node_t *node) {
-	semantic_walk_expr(node->condition);
-	semantic_stmt(node->body);
-	if(node->alternate) {
-		semantic_stmt(node->alternate);
-	}
-}
+			/* a class name, as in Console.write() */
+			ty_t *class = type_get(node->token->data);
+			if(class && class->kind == TY_CLASS) {
+				node->is_class = true;
+				node->ty       = class;
+				break;
+			}
 
-void semantic_while(node_t *node) {
-	semantic_walk_expr(node->condition);
-	semantic_stmt(node->body);
-}
-
-void semantic_for(node_t *node) {
-	semantic_decl(node->init);
-	semantic_walk_expr(node->condition);
-	semantic_walk_expr(node->increment);
-	semantic_stmt(node->body);
-}
-
-void semantic_return(node_t *node) {
-	ty_t *ty = type_get("void");
-	if(node->body) {
-		node_t *body = semantic_walk_expr(node->body);
-		ty = body->ty;
-	}
-
-	if(ty != return_ty) {
-		printf("error: returning type of: %s, expected: %s on line %i\n", ty->name, return_ty->name, node->token->line);
-		exit(1);
-	}
-}
-
-void semantic_decl(node_t *node) {
-	node_t *type = node->data_type;
-	ty_t *left = type_get(type->token->data);
-	if(!left) {
-		printf("unknown type %s in declaration on line %i\n", type->token->data, type->token->line);
-		exit(1);
-	}
-
-	if(varscope_get(node->token->data)) {
-		printf("error, redefinition of variable %s on line %i\n", node->token->data, node->token->line);
-		exit(1);
-	}
-
-	var_t *var = varscope_add(node->token->data, left);
-	node->offset = var->offset;
-
-	if(node->body) {
-		semantic_walk_expr(node->body);
-	}
-}
-
-void semantic_expr(node_t *node) {
-	semantic_walk_expr(node->body);
-}
-
-node_t *semantic_walk_expr(node_t *node) {
-	switch(node->type) {
+			if(current_class && type_get_variable(current_class, node->token->data)) {
+				error_at(node->token, "undefined variable %s (fields are accessed with this.%s)", node->token->data, node->token->data);
+			}
+			error_at(node->token, "undefined variable %s", node->token->data);
+		}
+		break;
 		case ND_ASSIGN: {
-			node_t *left  = semantic_walk_expr(node->left);
-			node_t *right = semantic_walk_expr(node->right);
-
-			if(!type_compatible(right->ty, left->ty)) {
-				printf("error: incompatible types: cannot assign %s to %s on line %i\n", right->ty->name, left->ty->name, node->token->line);
-				exit(1);
+			ty_t *target = walk_value(node->left);
+			check_lvalue(node->left);
+			walk_value(node->right);
+			coerce(&node->right, target, "assignment");
+			node->ty = target;
+		}
+		break;
+		case ND_COMPOUND: {
+			walk_compound(node);
+		}
+		break;
+		case ND_TERNARY: {
+			check_condition(node->condition);
+			ty_t *left   = walk_value(node->left);
+			ty_t *right  = walk_value(node->right);
+			ty_t *common = type_common(left, right);
+			if(!common) {
+				error_at(node->token, "the branches of ?: have incompatible types %s and %s", left->name, right->name);
 			}
-
-			if(left->ty != right->ty) {
-				node_t *cast_right = new_node(ND_CAST, NULL);
-				cast_right->ty = left->ty;
-				cast_right->body = node->right;
-				node->right = cast_right;
+			if(common->kind == TY_NULL) {
+				error_at(node->token, "both branches of ?: are null");
 			}
-
-			return node;
+			coerce(&node->left, common, "?: branch");
+			coerce(&node->right, common, "?: branch");
+			node->ty = common;
+		}
+		break;
+		case ND_OR:
+		case ND_AND: {
+			check_condition(node->left);
+			check_condition(node->right);
+			node->ty = type_builtin(TY_INT);
 		}
 		break;
 		case ND_EQ:
-		case ND_GT:
+		case ND_NE:
 		case ND_LT:
-		case ND_SHR:
-		case ND_SHL:
+		case ND_LE:
+		case ND_GT:
+		case ND_GE: {
+			walk_comparison(node);
+		}
+		break;
 		case ND_ADD:
 		case ND_SUB:
 		case ND_MUL:
 		case ND_DIV:
 		case ND_MOD:
-		case ND_OR:
-		case ND_AND:
+		case ND_BITAND:
 		case ND_BITOR:
 		case ND_BITXOR:
-		case ND_BITAND: {
-			node_t *left  = semantic_walk_expr(node->left);
-			node_t *right = semantic_walk_expr(node->right);
-			ty_t *common = type_get_common(left->ty, right->ty);
-
-			if(!common || !type_compatible(left->ty, common) || !type_compatible(right->ty, common)) {
-				printf("error: incompatible types: %s cannot perform arithmetric operation to %s on line %i\n", right->ty->name, left->ty->name, node->token->line);
-				exit(1);
-			}
-
-			if(left->ty != common) {
-				node_t *cast_left = new_node(ND_CAST, NULL);
-				cast_left->ty = common;
-				cast_left->body = node->left;
-				node->left = cast_left;
-			}
-
-			if(right->ty != common) {
-				node_t *cast_right = new_node(ND_CAST, NULL);
-				cast_right->ty = common;
-				cast_right->body = node->right;
-				node->right = cast_right;
-			}
-
-			node->ty = common;
-
-			return node;
+		case ND_SHL:
+		case ND_SHR: {
+			walk_binary_arithmetic(node);
 		}
 		break;
-		case ND_NEG:
-		case ND_NOT:
+		case ND_NEG: {
+			ty_t *ty = walk_value(node->body);
+			if(!type_is_numeric(ty)) {
+				error_at(node->token, "operator - needs a number, not %s", ty->name);
+			}
+			coerce(&node->body, promote(ty), "operand");
+			node->ty = promote(ty);
+		}
+		break;
 		case ND_BITNOT: {
-			node_t *body = semantic_walk_expr(node->body);
-			node->ty = body->ty;
-			return node;
+			ty_t *ty = walk_value(node->body);
+			if(!type_is_integer(ty)) {
+				error_at(node->token, "operator ~ needs an integer, not %s", ty->name);
+			}
+			coerce(&node->body, type_builtin(TY_INT), "operand");
+			node->ty = type_builtin(TY_INT);
+		}
+		break;
+		case ND_NOT: {
+			check_condition(node->body);
+			node->ty = type_builtin(TY_INT);
 		}
 		break;
 		case ND_CAST: {
-			node_t *body = semantic_walk_expr(node->body);
-
-			node_t *type = node->data_type;
-			ty_t *ty = type_get(type->token->data);
-			if(!ty) {
-				printf("unknown type %s on line %i\n", type->token->data, type->token->line);
-				exit(1);
-			}
-
-			node->ty = ty;
-
-			return node;
+			walk_cast(node);
 		}
 		break;
 		case ND_MEMBER: {
-			node_t *parent = semantic_walk_expr(node->body);
+			ty_t *ty = walk(node->body);
 
-			ty_variable_t *variable = type_get_variable(parent->ty, node->token->data);
-			if(!variable) {
-				printf("unknown member %s on line %i\n", node->token->data, node->token->line);
-				exit(1);
+			if(node->body->is_class) {
+				error_at(node->token, "%s.%s: classes have no static fields", ty->name, node->token->data);
 			}
 
-			node->offset = variable->offset;
-			node->ty = variable->type;
+			if(ty->kind == TY_ARRAY) {
+				if(strcmp(node->token->data, "count") != 0) {
+					error_at(node->token, "arrays only have a count, not %s", node->token->data);
+				}
+				node->ty = type_builtin(TY_INT);
+				break;
+			}
 
-			return node;
+			if(ty->kind != TY_CLASS) {
+				error_at(node->token, "%s has no field %s", ty->name, node->token->data);
+			}
+
+			ty_variable_t *field = type_get_variable(ty, node->token->data);
+			if(!field) {
+				error_at(node->token, "class %s has no field %s", ty->name, node->token->data);
+			}
+
+			node->offset = field->offset;
+			node->ty     = field->type;
+		}
+		break;
+		case ND_INDEX: {
+			ty_t *array = walk_value(node->body);
+			if(array->kind != TY_ARRAY) {
+				error_at(node->token, "cannot index %s, it is not an array", array->name);
+			}
+
+			ty_t *index = walk_value(node->index);
+			if(!type_is_integer(index)) {
+				error_at(node->index->token, "array index must be an integer, not %s", index->name);
+			}
+			coerce(&node->index, type_builtin(TY_INT), "array index");
+
+			node->ty = array->element;
 		}
 		break;
 		case ND_CALL: {
-			node_t *parent = semantic_walk_expr(node->body);
-
-			char *signature = semantic_arg_signature(node->args);
-
-			ty_method_t *method = type_get_method(parent->ty, node->token->data, signature);
-			if(!method) {
-				printf("call to unknown member %s(%s) on line %i\n", node->token->data, signature, node->token->line);
-				exit(1);
-			}
-
-			// semantic_arg(node->args);
-
-			node->method = method;
-			node->ty = method->type;
-
-			return node;
-		}
-		break;
-		case ND_VARIABLE: {
-			var_t *var = varscope_get(node->token->data); // normal variable
-			ty_t  *ty  = type_get(node->token->data); // static call
-
-			if(!var && !ty) {
-				printf("undefined variable %s on line %i\n", node->token->data, node->token->line);
-				exit(1);
-			}
-
-			node->offset = var ? var->offset : 0;
-			node->ty = var ? var->type : ty;
-
-			return node;
-		}
-		break;
-		case ND_NUMBER: {
-			node->ty = type_get("int");
-			return node;
-		}
-		break;
-		case ND_FLOAT: {
-			node->ty = type_get("float");
-			return node;
-		}
-		break;
-		case ND_CHAR: {
-			node->ty = type_get("char");
-			return node;
-		}
-		break;
-		case ND_STRING: {
-			node->ty = type_get("char");
-			return node;
-		}
-		break;
-		case ND_SYSCALL: {
-			node_t *type = node->data_type;
-			ty_t *ty = type_get(type->token->data);
-			if(!ty) {
-				printf("unknown type %s\n", type->token->data);
-				exit(1);
-			}
-
-			semantic_arg(node->args);
-
-			node->ty = ty;
-
-			return node;
+			walk_call(node);
 		}
 		break;
 		case ND_NEW: {
-			node_t *type = node->data_type;
-			ty_t *ty = type_get(type->token->data);
-			if(!ty) {
-				printf("unknown type %s\n", type->token->data);
-				exit(1);
+			ty_t *ty = resolve_type(node->data_type);
+			if(ty->kind != TY_CLASS) {
+				error_at(node->token, "cannot create a %s with new, only objects and arrays", ty->name);
 			}
 
-			semantic_arg(node->args);
-
-			char *signature = semantic_arg_signature(node->args);
-			ty_method_t *method = type_get_method(ty, "constructor", signature);
-
-			if(!method && !strcmp(signature, "void;") == 0) {
-				printf("call to unknown constructor %s of type %s\n", signature, type->token->data);
-				exit(1);
+			if(type_has_method(ty, "constructor")) {
+				node->method = resolve_call(node->token, ty, "constructor", node->args, "constructor");
+			} else if(!list_empty(&node->args->bodylist)) {
+				error_at(node->token, "class %s has no constructor", ty->name);
 			}
 
-			node->method = method;
 			node->ty = ty;
-
-			return node;
 		}
 		break;
 		case ND_NEWARRAY: {
-			node_t *type = node->data_type;
-			ty_t *ty = type_get(type->token->data);
-			if(!ty) {
-				printf("unknown type %s\n", type->token->data);
-				exit(1);
+			node->ty = resolve_value_type(node->data_type, "array element");
+
+			ty_t *length = walk_value(node->args);
+			if(!type_is_integer(length)) {
+				error_at(node->args->token, "array length must be an integer, not %s", length->name);
 			}
-
-			semantic_walk_expr(node->args); // array size
-
-			node->ty = ty;
-
-			return node;
+			coerce(&node->args, type_builtin(TY_INT), "array length");
 		}
 		break;
-		case ND_ARRAYMEMBER: {
-			semantic_walk_expr(node->index);
-			
-			node_t *body = semantic_walk_expr(node->body);
+		case ND_SYSCALL: {
+			int argc  = chip_syscall_argc(node->value);
+			int nargs = (int)list_size(&node->args->bodylist);
 
-			node->ty = body->ty;
-			return node;
+			if(argc < 0) {
+				error_at(node->token, "unknown syscall %lld", (long long)node->value);
+			}
+			if(nargs != argc) {
+				error_at(node->token, "syscall %lld takes %d arguments, not %d", (long long)node->value, argc, nargs);
+			}
+
+			for(list_node_t *a = list_begin(&node->args->bodylist); a != list_end(&node->args->bodylist); a = list_next(a)) {
+				walk_value((node_t *)a);
+			}
+
+			node->ty = resolve_type(node->data_type);
 		}
 		break;
 		default: {
-			printf("unknown node in expr %i\n", node->type);
-			exit(1);
+			error_at(node->token, "internal error: unexpected node %d in expression", node->type);
+		}
+	}
+
+	return node->ty;
+}
+
+/*
+	statements
+*/
+
+static void walk_decl(node_t *node) {
+	ty_t *ty = resolve_value_type(node->data_type, "variable type");
+
+	/* the initializer is checked before the variable exists, so int x = x; is an error */
+	if(node->body) {
+		walk_value(node->body);
+		coerce(&node->body, ty, "initializer");
+	}
+
+	if(varscope_get(node->token->data)) {
+		error_at(node->token, "variable %s is already defined", node->token->data);
+	}
+
+	node->offset = varscope_add(node->token->data, ty)->offset;
+	node->ty     = ty;
+}
+
+/* the body of if/while/for gets its own scope */
+static void walk_scoped(node_t *node) {
+	varscope_push();
+	walk_stmt(node);
+	varscope_pop();
+}
+
+static void walk_loop_body(node_t *node) {
+	loop_depth++;
+	walk_scoped(node);
+	loop_depth--;
+}
+
+static void walk_stmt(node_t *node) {
+	switch(node->type) {
+		case ND_BLOCK: {
+			varscope_push();
+			for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
+				walk_stmt((node_t *)s);
+			}
+			varscope_pop();
 		}
 		break;
+		case ND_IF: {
+			check_condition(node->condition);
+			walk_scoped(node->body);
+			if(node->alternate) {
+				walk_scoped(node->alternate);
+			}
+		}
+		break;
+		case ND_WHILE:
+		case ND_DO: {
+			check_condition(node->condition);
+			walk_loop_body(node->body);
+		}
+		break;
+		case ND_FOR: {
+			varscope_push();
+			if(node->init) {
+				walk_stmt(node->init);
+			}
+			if(node->condition) {
+				check_condition(node->condition);
+			}
+			if(node->increment) {
+				walk(node->increment);
+			}
+			walk_loop_body(node->body);
+			varscope_pop();
+		}
+		break;
+		case ND_BREAK:
+		case ND_CONTINUE: {
+			if(loop_depth == 0) {
+				error_at(node->token, "%s outside of a loop", node->token->data);
+			}
+		}
+		break;
+		case ND_RETURN: {
+			ty_t *expected = current_method->type;
+			if(!node->body) {
+				if(expected->kind != TY_VOID) {
+					error_at(node->token, "method %s must return a value of type %s", current_method->signature, expected->name);
+				}
+				break;
+			}
+			if(expected->kind == TY_VOID) {
+				error_at(node->token, "method %s returns void, it cannot return a value", current_method->signature);
+			}
+			walk_value(node->body);
+			coerce(&node->body, expected, "return value");
+		}
+		break;
+		case ND_DECL: {
+			walk_decl(node);
+		}
+		break;
+		case ND_EXPR: {
+			walk(node->body);
+			if(node->body->is_class) {
+				error_at(node->body->token, "%s is a class, not a value", node->body->token->data);
+			}
+		}
+		break;
+		default: {
+			error_at(node->token, "internal error: unexpected node %d in statement", node->type);
+		}
 	}
 }
 
-void semantic(node_t *node) {
-	type_clear();
-	varscope_clear();
+/*
+	declarations
+*/
 
-	semantic_firstpass_class(node);
-	semantic_firstpass_method(node);
+static void declare_classes(node_t *program) {
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		node_t *class = (node_t *)c;
+		ty_t   *existing = type_get(class->token->data);
 
-	semantic_program(node);
+		if(existing && existing->kind != TY_CLASS) {
+			error_at(class->token, "%s is a built-in type, it cannot be a class name", class->token->data);
+		}
+		if(existing) {
+			error_at(class->token, "class %s is already defined at %s:%d", class->token->data, existing->token->file, existing->token->line);
+		}
+
+		class->ty = type_insert_class(class->token->data, class->token);
+	}
+}
+
+static void declare_members(node_t *program) {
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		node_t *class = (node_t *)c;
+		ty_t   *class_ty = class->ty;
+
+		for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
+			node_t *member = (node_t *)m;
+
+			if(member->type == ND_FIELD) {
+				ty_t *ty = resolve_value_type(member->data_type, "field type");
+				if(type_get_variable(class_ty, member->token->data)) {
+					error_at(member->token, "field %s is already defined in class %s", member->token->data, class_ty->name);
+				}
+				if(class_ty->nfields >= CHIP_MAX_FIELDS) {
+					error_at(member->token, "class %s has too many fields", class_ty->name);
+				}
+				type_insert_variable(class_ty, member->token->data, ty);
+				continue;
+			}
+
+			/* ND_METHOD */
+			int     nparams = (int)list_size(&member->args->bodylist);
+			ty_t  **params  = xmalloc(sizeof(ty_t *) * (nparams + 1));
+			int     i       = 0;
+
+			for(list_node_t *p = list_begin(&member->args->bodylist); p != list_end(&member->args->bodylist); p = list_next(p)) {
+				params[i++] = resolve_value_type(((node_t *)p)->data_type, "parameter type");
+			}
+
+			ty_t *ret = resolve_type(member->data_type);
+
+			if(strcmp(member->token->data, "constructor") == 0 && ret->kind != TY_VOID) {
+				error_at(member->token, "constructor must return void");
+			}
+
+			ty_method_t *existing = type_find_exact(class_ty, member->token->data, params, nparams);
+			if(existing) {
+				error_at(member->token, "method %s is already defined at %s:%d", existing->signature, existing->token->file, existing->token->line);
+			}
+
+			member->method       = type_insert_method(class_ty, member->token->data, params, nparams, ret, member->token);
+			member->method->decl = member;
+		}
+	}
+}
+
+static void check_method(ty_t *class, node_t *node) {
+	ty_method_t *method = node->method;
+
+	current_class  = class;
+	current_method = method;
+	loop_depth     = 0;
+
+	varscope_reset();
+	varscope_push();
+	varscope_add("this", class);
+
+	for(list_node_t *p = list_begin(&node->args->bodylist); p != list_end(&node->args->bodylist); p = list_next(p)) {
+		node_t *param = (node_t *)p;
+		if(varscope_get(param->token->data)) {
+			error_at(param->token, "parameter %s is already defined", param->token->data);
+		}
+		param->offset = varscope_add(param->token->data, resolve_type(param->data_type))->offset;
+	}
+
+	walk_stmt(node->body);
+
+	varscope_pop();
+
+	method->nlocals = varscope_max();
+	if(method->nlocals > CHIP_MAX_LOCALS) {
+		error_at(node->token, "method %s has too many local variables", method->signature);
+	}
+}
+
+ty_method_t *semantic(node_t *program) {
+	type_init();
+
+	declare_classes(program);
+	declare_members(program);
+
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		node_t *class = (node_t *)c;
+		for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
+			if(((node_t *)m)->type == ND_METHOD) {
+				check_method(class->ty, (node_t *)m);
+			}
+		}
+	}
+
+	ty_t *main_class = type_get("Main");
+	if(!main_class || main_class->kind != TY_CLASS) {
+		chip_error(NULL, 0, "the program needs a class Main with a method main() : void");
+	}
+
+	ty_method_t *entry = type_find_exact(main_class, "main", NULL, 0);
+	if(!entry) {
+		error_at(main_class->token, "class Main needs a method main() : void");
+	}
+	if(entry->type->kind != TY_VOID) {
+		error_at(entry->token, "main() must return void");
+	}
+
+	return entry;
 }

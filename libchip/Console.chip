@@ -1,27 +1,63 @@
+import String;
+import Convert;
+
 class Console {
-	method write(char[] a) :  void {
-		int i = 0;
-		while(i < a.count) {
-			syscall(2, a[i]) : void;
-			i = i + 1;
-		}
+	method write(char[] a) : void {
+		syscall(3, a, 0, a.count) : void;
 	}
 
-	method write(int num) :  void {
-		String a = Convert.string(num);
-
-		this.write(a);
+	method write(String str) : void {
+		syscall(3, str.buffer, 0, str.count) : void;
 	}
 
-	method write(String str) :  void {
-		char[] a = str.getBytes();
-
-		this.write(a);
+	method write(char c) : void {
+		syscall(2, c) : void;
 	}
 
-	method read() :  String {
+	method write(int num) : void {
+		write(Convert.string(num));
+	}
+
+	method write(float num) : void {
+		write(Convert.string(num));
+	}
+
+	method writeln() : void {
+		write('\n');
+	}
+
+	method writeln(char[] a) : void {
+		write(a);
+		write('\n');
+	}
+
+	method writeln(String str) : void {
+		write(str);
+		write('\n');
+	}
+
+	method writeln(char c) : void {
+		write(c);
+		write('\n');
+	}
+
+	method writeln(int num) : void {
+		write(num);
+		write('\n');
+	}
+
+	method writeln(float num) : void {
+		write(num);
+		write('\n');
+	}
+
+	// reads a line without the newline, null at the end of the input
+	method read() : String {
 		char[] input = new char[](8192);
 		int r = syscall(34569, input, input.count) : int;
+		if(r < 0) {
+			return null;
+		}
 		return new String(input, r);
 	}
 }

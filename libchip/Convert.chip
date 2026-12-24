@@ -1,5 +1,7 @@
+import String;
+
 class Convert {
-	method string(int i, int radix) :  String {
+	method string(int i, int radix) : String {
 		if(radix < 2 || radix > 36) {
 			radix = 10;
 		}
@@ -9,56 +11,59 @@ class Convert {
 		}
 
 		char[] digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-
-		char[] result = new char[](32);
+		char[] result = new char[](65);
 
 		int k = result.count;
+		int negative = i < 0;
 
-		int negative = (i < 0);
-
-		if(negative) {
-			i = -i;
+		// work on the remainders directly so the most negative int also works
+		while(i != 0) {
+			int digit = i % radix;
+			if(digit < 0) {
+				digit = -digit;
+			}
+			result[--k] = digits[digit];
+			i /= radix;
 		}
 
-		while(i > 0) {
-			result[k - 1] = digits[i % radix];
-			i = i / radix;
-			k = k - 1;
-		}
-
 		if(negative) {
-			result[k - 1] = '-';
-			k = k - 1;
+			result[--k] = '-';
 		}
 
 		return new String(result, k, result.count - k);
 	}
 
-	method string(int i) :  String {
-		return Convert.string(i, 10);
+	method string(int i) : String {
+		return string(i, 10);
 	}
 
 	method string(float a) : String {
-		char[] buf = new char[](1024);
+		char[] buf = new char[](64);
 		int length = syscall(49935, a, buf) : int;
 
 		return new String(buf, length);
 	}
 
+	// parses an optional '-' and decimal digits, stopping at the first other character
 	method integer(char[] a) : int {
 		int result = 0;
-
 		int i = 0;
-		while(i < a.count) {
-			result = result * 10;
-			result = result + (a[i] & 255) - 48;
-			i = i + 1;
+		int negative = 0;
+
+		if(a.count > 0 && a[0] == '-') {
+			negative = 1;
+			i++;
 		}
 
-		return result;
+		while(i < a.count && a[i] >= '0' && a[i] <= '9') {
+			result = result * 10 + (a[i] - '0');
+			i++;
+		}
+
+		return negative ? -result : result;
 	}
 
 	method integer(String a) : int {
-		return Convert.integer(a.getBytes());
+		return integer(a.getBytes());
 	}
 }

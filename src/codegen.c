@@ -1,889 +1,761 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include "chip.h"
-#include "optimize.h"
+#include "bytecode.h"
 #include "codegen.h"
+#include "optimize.h"
 
-static label_t labels[8192] = {};
-int label_counter = 0;
+/*
+	Chip code generator: walks the checked syntax tree and emits bytecode,
+	one method at a time. A method is generated the first time a call to it
+	is generated, starting from Main.main(), so unused library methods do
+	not end up in the program.
+*/
 
-static op_t *codes[32768] = {};
-int code_counter = 0;
+typedef struct loop_t {
+	int break_label;
+	int continue_label;
+} loop_t;
 
-static list_t constants;
+static method_code_t    code;
 
-static int rand_string() {
-	static int result = 0;
-    return result++;
-}
+static ty_method_t    **methods          = NULL;
+static int              nmethods         = 0;
+static int              methods_capacity = 0;
 
-int line2addr(int line) {
-	int addr = 0;
-	for(int i = 0; i < code_counter; i++) {
-		op_t *current = codes[i];
+static chip_constant_t *constants           = NULL;
+static uint32_t         nconstants          = 0;
+static uint32_t         constants_capacity  = 0;
 
-		if(i == line) {
-			return addr;
-		}
+static uint8_t         *bytes          = NULL;
+static uint32_t         bytes_size     = 0;
+static uint32_t         bytes_capacity = 0;
 
-		uint8_t op    = current->op;
-		int64_t left  = current->left;
-		uint8_t width = current->width;
+static loop_t          *loops          = NULL;
+static int              nloops         = 0;
+static int              loops_capacity = 0;
 
-		addr++;
-		if(op_size[op]) {
-			addr += (1 << width);
-		}
+static void gen_expr(node_t *node);
+static void gen_stmt(node_t *node);
+
+/*
+	emitting
+*/
+
+static op_t *emit_op(opcode_t op, int64_t operand) {
+	if(code.count == code.capacity) {
+		code.capacity = code.capacity ? code.capacity * 2 : 256;
+		code.ops = xrealloc(code.ops, sizeof(op_t) * code.capacity);
 	}
-}
-
-void emit_label_to_address() {
-	int passes = 0;
-	int done = false;
-	while(done != true) {
-		done = true;
-		for(int i = 0; i < code_counter; i++) {
-			op_t *current = codes[i];
-
-			uint8_t op = current->op;
-
-			if(op_size[op]) {
-				if(current->label) {
-					label_t label = emit_get_label(current->label);
-					current->left = line2addr(label.line);
-				}
-
-				if(current->width != closest_container_size(current->left)) {
-					current->width = closest_container_size(current->left);
-					done = false;
-				}
-			}
-		}
-		passes++;
-	}
-
-	printf("passes %i\n", passes);
-}
-
-label_t emit_get_label(const char *name) {
-	for(int i = 0; i < label_counter; ++i) {
-		if(strcmp(labels[i].name, name) == 0) {
-			return labels[i];
-		}
-	}
-}
-
-label_t emit_label(const char *name) {
-	label_t label = {
-		.line = code_counter,
-	};
-	strcpy(label.name, name);
-
-	labels[label_counter++] = label;
-
-	return label;
-}
-
-static op_t *emit_op(op_type_t op) {
-	return emit_op_left(op, 0);
-}
-
-static op_t *emit_op_left(op_type_t op, uint64_t left) {
-	op_t *ins = malloc(sizeof(op_t));
-	ins->op = op;
-	ins->left = left;
-	ins->label = NULL;
-
-	codes[code_counter++] = ins;
-
+	op_t *ins = &code.ops[code.count++];
+	ins->op      = op;
+	ins->operand = operand;
+	ins->label   = -1;
 	return ins;
 }
 
-static op_t *emit_op_left_label(op_type_t op, const char *left) {
-	op_t *ins = malloc(sizeof(op_t));
-	ins->op = op;
-	ins->label = strdup(left);
-
-	codes[code_counter++] = ins;
-
-	return ins;
+static void emit(opcode_t op) {
+	emit_op(op, 0);
 }
 
-static int emit_constant(list_t *list, char *data, bool obfuscated) {
-	int i = 0;
-	for(list_node_t *c = list_begin(list); c != list_end(list); c = list_next(c)) {
-		constant_t *constant = (constant_t*)c;
-		if(strcmp(data, constant->data) == 0 && constant->obfuscated == obfuscated) {
+static int new_label(void) {
+	if(code.nlabels == code.labels_capacity) {
+		code.labels_capacity = code.labels_capacity ? code.labels_capacity * 2 : 64;
+		code.labels = xrealloc(code.labels, sizeof(int) * code.labels_capacity);
+	}
+	code.labels[code.nlabels] = -1;
+	return code.nlabels++;
+}
+
+static void place_label(int label) {
+	code.labels[label] = code.count;
+}
+
+static void emit_jump(opcode_t op, int label) {
+	emit_op(op, 0)->label = label;
+}
+
+static int method_index(ty_method_t *method) {
+	if(method->index < 0) {
+		if(nmethods == methods_capacity) {
+			methods_capacity = methods_capacity ? methods_capacity * 2 : 64;
+			methods = xrealloc(methods, sizeof(ty_method_t *) * methods_capacity);
+		}
+		method->index = nmethods;
+		methods[nmethods++] = method;
+	}
+	return method->index;
+}
+
+static uint32_t constant_index(const char *data, int length) {
+	for(uint32_t i = 0; i < nconstants; i++) {
+		if(constants[i].length == (uint32_t)length && memcmp(constants[i].data, data, length) == 0) {
 			return i;
 		}
-		i++;
 	}
 
-	constant_t *constant = malloc(sizeof(constant_t));
-	constant->data = data;
-	constant->obfuscated = obfuscated;
-	list_insert(list_end(list), constant);
-	return list_size(list) - 1;
+	if(nconstants == constants_capacity) {
+		constants_capacity = constants_capacity ? constants_capacity * 2 : 64;
+		constants = xrealloc(constants, sizeof(chip_constant_t) * constants_capacity);
+	}
+
+	chip_constant_t *constant = &constants[nconstants];
+	constant->length = (uint32_t)length;
+	constant->data   = xmalloc(length + 1);
+	memcpy(constant->data, data, length);
+	constant->data[length] = '\0';
+
+	return nconstants++;
 }
 
-static void emit_file(const char *file) {
-	FILE *prg = fopen(file, "wb");
-	if(!prg) {
-		printf("unable to open to ~prg.out\n");
-		exit(1);
+/*
+	conversions and operators
+*/
+
+static bool is_byte_array(ty_t *array) {
+	return array->element->kind == TY_CHAR;
+}
+
+static void gen_convert(ty_t *from, ty_t *to) {
+	if(from == to) {
+		return;
 	}
-
-	uint64_t code_size = line2addr(code_counter - 1) + 1;
-	uint64_t const_size = list_size(&constants);
-
-	chip_hdr_t hdr = {
-		.magic      = { 0x7F, 0x43, 0x48, 0x49, 0x50 },
-		.version    = HTONL(CHIP_VERSION),
-		.code_size  = HTONLL(code_size),
-		.const_size = HTONLL(const_size),
-		.entry      = HTONLL(0l)
-	};
-
-	fwrite(&hdr, sizeof(hdr), 1, prg);
-
-	for(int i = 0; i < code_counter; ++i) {
-		op_t *current = codes[i];
-
-		uint8_t op    = current->op;
-		int64_t left  = current->left;
-		uint8_t width = current->width;
-
-		uint8_t encoded_op   = (op << 2) | (width & 0x03);
-		int64_t encoded_left = (left & 0xFFFFFFFFFFFFFFFF);
-
-		fwrite(&encoded_op, sizeof(encoded_op), 1, prg);
-
-		if(op_size[op]) {
-			if(width == 0) {
-				int8_t left8 = encoded_left & 0xFF;
-				fwrite(&left8, sizeof(left8), 1, prg);
-			}
-			if(width == 1) {
-				int16_t left16 = HTONS(encoded_left & 0xFFFF);
-				fwrite(&left16, sizeof(left16), 1, prg);
-			}
-			if(width == 2) {
-				int32_t left32 = HTONL(encoded_left & 0xFFFFFFFF);
-				fwrite(&left32, sizeof(left32), 1, prg);
-			}
-			if(width == 3) {
-				int64_t left64 = HTONLL(encoded_left & 0xFFFFFFFFFFFFFFFF);
-				fwrite(&left64, sizeof(left64), 1, prg);
+	switch(to->kind) {
+		case TY_FLOAT: {
+			if(type_is_integer(from)) {
+				emit(OP_I2F);
 			}
 		}
-	}
-
-	for(list_node_t *c = list_begin(&constants); c != list_end(&constants); c = list_next(c)) {
-		constant_t *constant = (constant_t*)c;
-	
-		int constant_size = strlen(constant->data);
-
-		fwrite(&constant_size, sizeof(constant_size), 1, prg);
-		fwrite(constant->data, sizeof(char), constant_size, prg);
-	}
-
-	fclose(prg);
-}
-
-void emit_asm() {
-	for(int pc = 0; pc < code_counter; pc++) {
-		op_t *ins = codes[pc];
-
-		printf(COLOR_WHITE "0x%02x" COLOR_RESET, line2addr(pc));
-
-		for(int i = 0; i < label_counter; ++i) {
-			if((labels[i].line) == pc) {
-				printf("\t" COLOR_BLUE "%s:" COLOR_RESET "\n", labels[i].name);
-				break;
+		break;
+		case TY_INT: {
+			if(from->kind == TY_FLOAT) {
+				emit(OP_F2I);
+			} else if(type_is_reference(from)) {
+				emit(OP_R2I);
 			}
-		} 
-
-		printf("\t\t" COLOR_YELLOW "%s" COLOR_RESET " ", op_display[ins->op]);
-
-		if(op_size[ins->op]) {
-			printf(COLOR_CYAN "i%i" COLOR_RESET " ", 8 * (1 << ins->width));
-
-			printf(COLOR_GREEN "[0x%02lx]" COLOR_RESET, ins->left);
 		}
-
-		if(ins->label) {
-			printf("\t" COLOR_MAGENTA " # %s" COLOR_RESET, ins->label);
+		break;
+		case TY_CHAR: {
+			if(from->kind == TY_FLOAT) {
+				emit(OP_F2I);
+			}
+			emit(OP_I2C);
 		}
-
-
-		printf("\n");
+		break;
+		default:
+			/* null to a reference type, nothing to do */
+		break;
 	}
 }
 
-uint8_t closest_container_size(int64_t number) {
-	if(number == (int8_t)(number & 0xFF)) {
-		return 0;
-	} else if(number == (int16_t)(number & 0xFFFF)) {
-		return 1;
-	} else if(number == (int32_t)(number & 0xFFFFFFFF)) {
-		return 2;
-	} else if(number == (int64_t)(number & 0xFFFFFFFFFFFFFFFF)) {
-		return 3;
+static void gen_binop(node_type_t type, ty_t *ty) {
+	bool f = ty->kind == TY_FLOAT;
+
+	switch(type) {
+		case ND_ADD:    emit(f ? OP_FADD : OP_ADD); break;
+		case ND_SUB:    emit(f ? OP_FSUB : OP_SUB); break;
+		case ND_MUL:    emit(f ? OP_FMUL : OP_MUL); break;
+		case ND_DIV:    emit(f ? OP_FDIV : OP_DIV); break;
+		case ND_MOD:    emit(f ? OP_FMOD : OP_MOD); break;
+		case ND_BITAND: emit(OP_AND); break;
+		case ND_BITOR:  emit(OP_OR);  break;
+		case ND_BITXOR: emit(OP_XOR); break;
+		case ND_SHL:    emit(OP_SHL); break;
+		case ND_SHR:    emit(OP_SHR); break;
+		case ND_EQ:     emit(f ? OP_FEQ : OP_EQ); break;
+		case ND_NE:     emit(f ? OP_FNE : OP_NE); break;
+		case ND_LT:     emit(f ? OP_FLT : OP_LT); break;
+		case ND_LE:     emit(f ? OP_FLE : OP_LE); break;
+		case ND_GT:     emit(f ? OP_FGT : OP_GT); break;
+		case ND_GE:     emit(f ? OP_FGE : OP_GE); break;
+		default: {
+			chip_error(NULL, 0, "internal error: no instruction for operator %d", type);
+		}
 	}
 }
 
-static void gen_program(node_t *node) {
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
-		gen_visitor(entry);
+/*
+	conditions: jump to 'label' when the condition is 'when'. && || and !
+	become jumps instead of 0/1 values.
+*/
+static void gen_jump(node_t *node, int label, bool when) {
+	switch(node->type) {
+		case ND_NOT: {
+			gen_jump(node->body, label, !when);
+		}
+		return;
+		case ND_AND: {
+			if(when) {
+				int skip = new_label();
+				gen_jump(node->left, skip, false);
+				gen_jump(node->right, label, true);
+				place_label(skip);
+			} else {
+				gen_jump(node->left, label, false);
+				gen_jump(node->right, label, false);
+			}
+		}
+		return;
+		case ND_OR: {
+			if(when) {
+				gen_jump(node->left, label, true);
+				gen_jump(node->right, label, true);
+			} else {
+				int skip = new_label();
+				gen_jump(node->left, skip, true);
+				gen_jump(node->right, label, false);
+				place_label(skip);
+			}
+		}
+		return;
+		case ND_NUMBER: {
+			if((node->value != 0) == when) {
+				emit_jump(OP_JMP, label);
+			}
+		}
+		return;
+		default: {
+			gen_expr(node);
+			emit_jump(when ? OP_JNZ : OP_JZ, label);
+		}
+		return;
 	}
 }
 
-static void gen_import(node_t *node) {
-	gen_visitor(node->body);
-}
+/*
+	assignments
+*/
 
-static void gen_class(node_t *node) {
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
-		gen_visitor(entry);
+/* pushes what a store to 'target' needs below the value: the object, or the array and index */
+static void gen_target(node_t *target) {
+	switch(target->type) {
+		case ND_MEMBER: {
+			gen_expr(target->body);
+		}
+		break;
+		case ND_INDEX: {
+			gen_expr(target->body);
+			gen_expr(target->index);
+		}
+		break;
+		default:
+		break;
 	}
 }
 
-static int gen_param(node_t *node) {
-	int i = 0;
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_back(&node->bodylist));
-		gen_store(entry);
-		i++;
-	}
-
-	return i;
-}
-
-static int gen_arg(node_t *node) {
-	int i = 0;
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_back(&node->bodylist));
-		gen_visitor(entry);
-		i++;
-	}
-
-	return i;
-}
-
-static void gen_method(node_t *node) {
-	char label[256];
-	sprintf(label, "SUB_%p_%s", node->method, node->method->name);
-
-	emit_label(label);
-
-	gen_visitor(node->args);
-
-	/* this */
-	emit_op_left(OP_STORE, 0);
-
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
-		gen_visitor(entry);
-	}
-
-	emit_op_left(OP_PUSH, 0);
-	emit_op(OP_RET);
-}
-
-static void gen_if(node_t *node) {
-	char condition_label[256];
-	sprintf(condition_label, "IB_%i", rand_string());
-
-	char alternate_label[256];
-	sprintf(alternate_label, "IA_%i", rand_string());
-
-	char exit_label[256];
-	sprintf(exit_label, "IE_%i", rand_string());
-
-	// check
-	gen_visitor(node->condition);
-	emit_op_left(OP_PUSH, 1);
-	emit_op_left_label(OP_JE, condition_label);
-	emit_op_left_label(OP_JMP, alternate_label);
-
-	// body
-	emit_label(condition_label);
-	gen_visitor(node->body);
-	emit_op_left_label(OP_JMP, exit_label);
-
-	// else
-	emit_label(alternate_label);
-	if(node->alternate) {
-		gen_visitor(node->alternate);
-	}
-	emit_op_left_label(OP_JMP, exit_label);
-
-	// exit
-	emit_label(exit_label);
-}
-
-static void gen_while(node_t *node) {
-	char body_label[256];
-	sprintf(body_label, "WB_%i", rand_string());
-
-	char exit_label[256];
-	sprintf(exit_label, "WE_%i", rand_string());
-
-	// check
-	emit_label(body_label);
-	gen_visitor(node->condition);
-	emit_op_left(OP_PUSH, 0);
-	emit_op_left_label(OP_JE, exit_label);
-
-	// body
-	gen_visitor(node->body);
-	emit_op_left_label(OP_JMP, body_label);
-
-	// exit
-	emit_label(exit_label);
-}
-
-static void gen_for(node_t *node) {
-	char body_label[256];
-	sprintf(body_label, "FB_%i", rand_string());
-
-	char exit_label[256];
-	sprintf(exit_label, "FE_%i", rand_string());
-
-	// init
-	gen_visitor(node->init);
-	// remember to pop
-
-	// check
-	emit_label(body_label);
-	gen_visitor(node->condition);
-	emit_op_left(OP_PUSH, 0);
-	emit_op_left_label(OP_JE, exit_label);
-
-	// body
-	gen_visitor(node->body);
-
-	// increment
-	gen_visitor(node->increment);
-	emit_op(OP_POP);
-
-	emit_op_left_label(OP_JMP, body_label);
-
-	// exit
-	emit_label(exit_label);
-}
-
-static void gen_block(node_t *node) {
-	while(!list_empty(&node->bodylist)) {
-		node_t *entry = (node_t*)list_remove(list_begin(&node->bodylist));
-		gen_visitor(entry);
+/* copies the value on top of the stack below the target's operands */
+static void gen_dup_under_target(node_t *target) {
+	switch(target->type) {
+		case ND_MEMBER: emit(OP_DUP_X1); break;
+		case ND_INDEX:  emit(OP_DUP_X2); break;
+		default:        emit(OP_DUP);    break;
 	}
 }
 
-static void gen_variable(node_t *node) {
-	emit_op_left(OP_LOAD, node->offset);
-}
-
-static void gen_member(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-		emit_op_left(OP_LOAD_FIELD, node->offset);
-	}
-}
-
-static void gen_new(node_t *node) {
-	emit_op_left(OP_ALLOC, type_size(node->ty)); // sizeof(class) * num_of_var
-
-	if(node->method) {
-		emit_op(OP_DUP);
-	
-		int arg_count = gen_arg(node->args);
-
-		char label[256];
-		sprintf(label, "SUB_%p_%s", node->method, node->method->name);
-
-		emit_op_left(OP_PUSH, arg_count);
-		emit_op_left_label(OP_CALL, label);
-
-		// discard constructor return
-		emit_op(OP_POP);
-	}
-}
-
-static void gen_new_array(node_t *node) {
-	gen_visitor(node->args);
-
-	emit_op_left(OP_PUSH, node->ty->size);
-	emit_op(OP_MUL);
-
-	emit_op_left(OP_NEW_ARRAY, node->ty->size);
-}
-
-static void gen_array_member(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-		gen_visitor(node->index);
-
-		emit_op_left(OP_PUSH, node->ty->size); // scale
-		emit_op(OP_MUL);
-
-		emit_op(OP_LOAD_ARRAY);
-	}
-}
-
-static void gen_expr(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-		emit_op(OP_POP);
-	}
-}
-
-static void gen_decl(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-		emit_op(OP_POP);
+/* stores the value on top of the stack, the target's operands are below it */
+static void gen_store(node_t *target) {
+	switch(target->type) {
+		case ND_VARIABLE: {
+			emit_op(OP_STORE, target->offset);
+		}
+		break;
+		case ND_MEMBER: {
+			emit_op(OP_PUTFIELD, target->offset);
+		}
+		break;
+		case ND_INDEX: {
+			emit(is_byte_array(target->body->ty) ? OP_BASTORE : OP_ASTORE);
+		}
+		break;
+		default: {
+			chip_error(NULL, 0, "internal error: store to node %d", target->type);
+		}
 	}
 }
 
 static void gen_assign(node_t *node) {
-	gen_visitor(node->right);
-	emit_op(OP_DUP);
+	gen_target(node->left);
+	gen_expr(node->right);
+	gen_dup_under_target(node->left);
 	gen_store(node->left);
 }
 
-static void gen_store(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-		if(node->index) {
-			/* x[y] = z */
-			gen_visitor(node->index);
+/*
+	x op= y, ++x, x++: the target's object and index are evaluated once
 
-			emit_op_left(OP_PUSH, node->ty->size); // scale
-			emit_op(OP_MUL);
+	    a[i] += y    a i dup2 aload y add dup_x2 astore
+	    a[i]++       a i dup2 aload dup_x2 push_1 add astore
+*/
+static void gen_compound(node_t *node) {
+	node_t *target = node->left;
+	ty_t   *ty     = target->ty;
 
-			emit_op(OP_STORE_ARRAY);
-		} else {
-			/* x.y = z */
-			emit_op_left(OP_STORE_FIELD, node->offset);
-		}
-	} else {
-		/* x = y */
-		emit_op_left(OP_STORE, node->offset);
-	}
-
-}
-
-static void gen_binary(node_t *node) {
-	char true_label[256];
-	sprintf(true_label, "LT_%i", rand_string());
-	char false_label[256];
-	sprintf(false_label, "LF_%i", rand_string());
-	char exit_label[256];
-	sprintf(exit_label, "LE_%i", rand_string());
-
-	if(node->left) {
-		gen_visitor(node->left);
-	}
-
-	switch(node->type) {
-		case ND_OR: {
-			emit_op_left(OP_PUSH, 1);
-			emit_op_left_label(OP_JE, true_label);
-		}
-		break;
-		case ND_AND: {
-			emit_op_left(OP_PUSH, 0);
-			emit_op_left_label(OP_JE, false_label);
-		}
-		break;
-	}
-
-	if(node->right) {
-		gen_visitor(node->right);
-	}
-
-	switch(node->type) {
-		case ND_EQ: {
-			emit_op(OP_CMPEQ);
-		}
-		break;
-		case ND_GT: {
-			emit_op(OP_CMPGT);
-		}
-		break;
-		case ND_LT: {
-			emit_op(OP_CMPLT);
-		}
-		break;
-		case ND_SHR: {
-			emit_op(OP_SHR);
-		}
-		break;
-		case ND_SHL: {
-			emit_op(OP_SHL);
-		}
-		break;
-		case ND_ADD: {
-			if(node->ty == type_get("float")) {
-				emit_op(OP_FADD);
-			} else {
-				emit_op(OP_ADD);
-			}
-		}
-		break;
-		case ND_SUB: {
-			if(node->ty == type_get("float")) {
-				emit_op(OP_FSUB);
-			} else {
-				emit_op(OP_SUB);
-			}
-		}
-		break;
-		case ND_MUL: {
-			if(node->ty == type_get("float")) {
-				emit_op(OP_FMUL);
-			} else {
-				emit_op(OP_MUL);
-			}
-		}
-		break;
-		case ND_DIV: {
-			if(node->ty == type_get("float")) {
-				emit_op(OP_FDIV);
-			} else {
-				emit_op(OP_DIV);
-			}
-		}
-		break;
-		case ND_MOD: {
-			if(node->ty == type_get("float")) {
-				emit_op(OP_FMOD);
-			} else {
-				emit_op(OP_MOD);
-			}
-		}
-		break;
-		case ND_OR: {
-			emit_op_left(OP_PUSH, 1);
-			emit_op_left_label(OP_JE, true_label);
-			emit_op_left_label(OP_JMP, false_label);
-
-			// true
-			emit_label(true_label);
-			emit_op_left(OP_PUSH, 1);
-			emit_op_left_label(OP_JMP, exit_label);
-
-			// false
-			emit_label(false_label);
-			emit_op_left(OP_PUSH, 0);
-			emit_op_left_label(OP_JMP, exit_label);
-
-			// exit
-			emit_label(exit_label);
-		}
-		break;
-		case ND_AND: {
-			emit_op_left(OP_PUSH, 0);
-			emit_op_left_label(OP_JE, false_label);
-			emit_op_left_label(OP_JMP, true_label);
-
-			// true
-			emit_label(true_label);
-			emit_op_left(OP_PUSH, 1);
-			emit_op_left_label(OP_JMP, exit_label);
-
-			// false
-			emit_label(false_label);
-			emit_op_left(OP_PUSH, 0);
-			emit_op_left_label(OP_JMP, exit_label);
-
-			// exit
-			emit_label(exit_label);
-		}
-		break;
-		case ND_BITOR: {
-			emit_op(OP_OR);
-		}
-		break;
-		case ND_BITXOR: {
-			emit_op(OP_XOR);
-		}
-		break;
-		case ND_BITAND: {
-			emit_op(OP_AND);
-		}
-		break;
-	}
-}
-
-static void gen_neg(node_t *node) {
-	gen_visitor(node->body);
-	if(node->ty == type_get("float")) {
-		emit_op(OP_FNEG);
-	} else {
-		emit_op(OP_NEG);
-	}
-}
-
-static void gen_bitnot(node_t *node) {
-	gen_visitor(node->body);
-	emit_op(OP_NOT);
-}
-
-static void gen_not(node_t *node) {
-	gen_visitor(node->body);
-	emit_op_left(OP_PUSH, 0);
-	emit_op(OP_CMPEQ);
-}
-
-static void gen_cast(node_t *node) {
-	gen_visitor(node->body);
-
-	if(node->ty == type_get("float")) {
-		emit_op(OP_I2F);
-	}
-}
-
-static void gen_char(node_t *node) {
-	emit_op_left(OP_PUSH, (float)node->token->data[0]);
-}
-
-static void gen_number(node_t *node) {
-	emit_op_left(OP_PUSH, atol(node->token->data));
-}
-
-static void gen_float(node_t *node) {
-	double  value   = atof(node->token->data);
-	int64_t value_i = *(int64_t*)&value;
-	emit_op_left(OP_PUSH, value_i);
-}
-
-static void gen_string(node_t *node) {
-	emit_op_left(OP_LOAD_CONST, emit_constant(&constants, node->token->data, false));
-
-	// emit_op_left(OP_PUSH, strlen(node->token->data));
-	// emit_op_left(OP_NEW_ARRAY, 0);
-	// emit_op(OP_DUP);
-
-	// emit_op_left(OP_STORE, 128);
-
-	// for(int i = 0; i < strlen(node->token->data); i++) {
-	// 	emit_op_left(OP_PUSH, (char)node->token->data[i]);
-	// 	emit_op_left(OP_LOAD, 128);
-	// 	emit_op_left(OP_PUSH, i);
-	// 	emit_op(OP_STORE_ARRAY);
-	// }
-
-}
-
-static void gen_return(node_t *node) {
-	if(node->body) {
-		gen_visitor(node->body);
-	} else {
-		emit_op_left(OP_PUSH, 0);
-	}
-	emit_op(OP_RET);
-}
-
-static void gen_call(node_t *node) {
-	gen_visitor(node->body);
-
-	int arg_count = gen_arg(node->args);
-
-	char label[256];
-	sprintf(label, "SUB_%p_%s", node->method, node->method->name);
-
-	emit_op_left(OP_PUSH, arg_count);
-	emit_op_left_label(OP_CALL, label);
-}
-
-static void gen_syscall(node_t *node) {
-	gen_visitor(node->args);
-	emit_op(OP_SYSCALL);
-}
-
-static void gen_visitor(node_t *node) {
-	switch(node->type) {
-		case ND_PROGRAM: {
-			gen_program(node);
-		}
-		break;
-		case ND_IMPORT: {
-			gen_import(node);
-		}
-		break;
-		case ND_CLASS: {
-			gen_class(node);
-		}
-		break;
-		case ND_PARAM: {
-			gen_param(node);
-		}
-		break;
-		case ND_ARG: {
-			gen_arg(node);
-		}
-		break;
-		case ND_METHOD: {
-			gen_method(node);
-		}
-		break;
-		case ND_IF: {
-			gen_if(node);
-		}
-		break;
-		case ND_WHILE: {
-			gen_while(node);
-		}
-		break;
-		case ND_FOR: {
-			gen_for(node);
-		}
-		break;
-		case ND_BLOCK: {
-			gen_block(node);
-		}
-		break;
+	gen_target(target);
+	switch(target->type) {
 		case ND_VARIABLE: {
-			gen_variable(node);
+			emit_op(OP_LOAD, target->offset);
 		}
 		break;
 		case ND_MEMBER: {
-			gen_member(node);
+			emit(OP_DUP);
+			emit_op(OP_GETFIELD, target->offset);
 		}
 		break;
-		case ND_NEW: {
-			gen_new(node);
+		case ND_INDEX: {
+			emit(OP_DUP2);
+			emit(is_byte_array(target->body->ty) ? OP_BALOAD : OP_ALOAD);
 		}
 		break;
-		case ND_NEWARRAY: {
-			gen_new_array(node);
+		default:
+		break;
+	}
+
+	if(node->postfix) {
+		gen_dup_under_target(target);
+	}
+
+	if(node->method) {
+		/* operator method, e.g. String.operator+ */
+		gen_expr(node->right);
+		emit_op(OP_CALL, method_index(node->method));
+		gen_convert(node->method->type, ty);
+	} else {
+		ty_t *common = node->right->ty;
+		gen_convert(ty, common);
+		gen_expr(node->right);
+		gen_binop(node->op, common);
+		gen_convert(common, ty);
+	}
+
+	if(!node->postfix) {
+		gen_dup_under_target(target);
+	}
+
+	gen_store(target);
+}
+
+/*
+	expressions, each pushes exactly one value
+*/
+
+static void gen_args(node_t *args) {
+	for(list_node_t *a = list_begin(&args->bodylist); a != list_end(&args->bodylist); a = list_next(a)) {
+		gen_expr((node_t *)a);
+	}
+}
+
+static void gen_expr(node_t *node) {
+	switch(node->type) {
+		case ND_NUMBER:
+		case ND_CHAR: {
+			emit_op(OP_PUSH, node->value);
 		}
 		break;
-		case ND_ARRAYMEMBER: {
-			gen_array_member(node);
+		case ND_FLOAT: {
+			int64_t bits;
+			memcpy(&bits, &node->fvalue, sizeof(bits));
+			emit_op(OP_FPUSH, bits);
 		}
 		break;
-		case ND_EXPR: {
-			gen_expr(node);
+		case ND_STRING: {
+			emit_op(OP_LDC, constant_index(node->token->data, node->token->length));
 		}
 		break;
-		case ND_CLASS_DECL: {
-			// nothing
+		case ND_NULL: {
+			emit_op(OP_PUSH, 0);
 		}
 		break;
-		case ND_DECL: {
-			gen_decl(node);
+		case ND_VARIABLE: {
+			emit_op(OP_LOAD, node->offset);
 		}
 		break;
 		case ND_ASSIGN: {
 			gen_assign(node);
 		}
 		break;
+		case ND_COMPOUND: {
+			gen_compound(node);
+		}
+		break;
+		case ND_TERNARY: {
+			int alternate = new_label();
+			int end       = new_label();
+			gen_jump(node->condition, alternate, false);
+			gen_expr(node->left);
+			emit_jump(OP_JMP, end);
+			place_label(alternate);
+			gen_expr(node->right);
+			place_label(end);
+		}
+		break;
+		case ND_AND:
+		case ND_OR: {
+			int is_false = new_label();
+			int end      = new_label();
+			gen_jump(node, is_false, false);
+			emit_op(OP_PUSH, 1);
+			emit_jump(OP_JMP, end);
+			place_label(is_false);
+			emit_op(OP_PUSH, 0);
+			place_label(end);
+		}
+		break;
+		case ND_NOT: {
+			gen_expr(node->body);
+			emit_op(OP_PUSH, 0);
+			emit(OP_EQ);
+		}
+		break;
 		case ND_EQ:
-		case ND_GT:
+		case ND_NE:
 		case ND_LT:
-		case ND_SHR:
-		case ND_SHL:
+		case ND_LE:
+		case ND_GT:
+		case ND_GE: {
+			gen_expr(node->left);
+			gen_expr(node->right);
+			gen_binop(node->type, node->left->ty);
+		}
+		break;
 		case ND_ADD:
 		case ND_SUB:
 		case ND_MUL:
 		case ND_DIV:
 		case ND_MOD:
-		case ND_OR:
-		case ND_AND:
+		case ND_BITAND:
 		case ND_BITOR:
 		case ND_BITXOR:
-		case ND_BITAND: {
-			gen_binary(node);
+		case ND_SHL:
+		case ND_SHR: {
+			gen_expr(node->left);
+			gen_expr(node->right);
+			gen_binop(node->type, node->ty);
 		}
 		break;
 		case ND_NEG: {
-			gen_neg(node);
+			gen_expr(node->body);
+			emit(node->ty->kind == TY_FLOAT ? OP_FNEG : OP_NEG);
 		}
 		break;
 		case ND_BITNOT: {
-			gen_bitnot(node);
-		}
-		break;
-		case ND_NOT: {
-			gen_not(node);
+			gen_expr(node->body);
+			emit(OP_NOT);
 		}
 		break;
 		case ND_CAST: {
-			gen_cast(node);
+			gen_expr(node->body);
+			gen_convert(node->body->ty, node->ty);
 		}
 		break;
-		case ND_CHAR: {
-			gen_char(node);
+		case ND_MEMBER: {
+			gen_expr(node->body);
+			if(node->body->ty->kind == TY_ARRAY) {
+				emit(OP_ALEN);
+			} else {
+				emit_op(OP_GETFIELD, node->offset);
+			}
 		}
 		break;
-		case ND_NUMBER: {
-			gen_number(node);
-		}
-		break;
-		case ND_FLOAT: {
-			gen_float(node);
-		}
-		break;
-		case ND_STRING: {
-			gen_string(node);
-		}
-		break;
-		case ND_RETURN: {
-			gen_return(node);
+		case ND_INDEX: {
+			gen_expr(node->body);
+			gen_expr(node->index);
+			emit(is_byte_array(node->body->ty) ? OP_BALOAD : OP_ALOAD);
 		}
 		break;
 		case ND_CALL: {
-			gen_call(node);
+			if(!node->body) {
+				emit_op(OP_LOAD, 0);        /* foo() is this.foo() */
+			} else if(node->body->is_class) {
+				emit_op(OP_PUSH, 0);        /* Console.write(): no object, this is null */
+			} else {
+				gen_expr(node->body);
+			}
+			gen_args(node->args);
+			emit_op(OP_CALL, method_index(node->method));
+		}
+		break;
+		case ND_NEW: {
+			emit_op(OP_NEW, node->ty->nfields);
+			if(node->method) {
+				emit(OP_DUP);
+				gen_args(node->args);
+				emit_op(OP_CALL, method_index(node->method));
+				emit(OP_POP);
+			}
+		}
+		break;
+		case ND_NEWARRAY: {
+			gen_expr(node->args);
+			emit_op(OP_NEWARRAY, is_byte_array(node->ty) ? ARRAY_BYTES : ARRAY_SLOTS);
 		}
 		break;
 		case ND_SYSCALL: {
-			gen_syscall(node);
+			gen_args(node->args);
+			emit_op(OP_SYSCALL, node->value);
 		}
 		break;
 		default: {
-			printf("unknown node in codegen %i\n", node->type);
-			exit(1);
+			chip_error(NULL, 0, "internal error: unexpected node %d in codegen", node->type);
 		}
-		break;
 	}
 }
 
-void gen(node_t *node, const char *file) {
-	list_clear(&constants);
+/*
+	statements
+*/
 
-	ty_t *c = type_get("Main");
-	if(!c) {
-		printf("entry point class Main not found\n");
-		exit(1);
+static void push_loop(int break_label, int continue_label) {
+	if(nloops == loops_capacity) {
+		loops_capacity = loops_capacity ? loops_capacity * 2 : 16;
+		loops = xrealloc(loops, sizeof(loop_t) * loops_capacity);
+	}
+	loops[nloops].break_label    = break_label;
+	loops[nloops].continue_label = continue_label;
+	nloops++;
+}
+
+static void gen_stmt(node_t *node) {
+	switch(node->type) {
+		case ND_BLOCK: {
+			for(list_node_t *s = list_begin(&node->bodylist); s != list_end(&node->bodylist); s = list_next(s)) {
+				gen_stmt((node_t *)s);
+			}
+		}
+		break;
+		case ND_DECL: {
+			/* variables without an initializer start as 0, 0.0 or null */
+			if(node->body) {
+				gen_expr(node->body);
+			} else {
+				emit_op(OP_PUSH, 0);
+			}
+			emit_op(OP_STORE, node->offset);
+		}
+		break;
+		case ND_EXPR: {
+			/* x++ whose value is thrown away is the cheaper ++x */
+			if(node->body->type == ND_COMPOUND) {
+				node->body->postfix = false;
+			}
+			gen_expr(node->body);
+			emit(OP_POP);
+		}
+		break;
+		case ND_IF: {
+			int alternate = new_label();
+			gen_jump(node->condition, alternate, false);
+			gen_stmt(node->body);
+			if(node->alternate) {
+				int end = new_label();
+				emit_jump(OP_JMP, end);
+				place_label(alternate);
+				gen_stmt(node->alternate);
+				place_label(end);
+			} else {
+				place_label(alternate);
+			}
+		}
+		break;
+		case ND_WHILE: {
+			/* the condition is at the bottom, so each iteration takes one jump */
+			int body  = new_label();
+			int check = new_label();
+			int end   = new_label();
+
+			emit_jump(OP_JMP, check);
+			place_label(body);
+			push_loop(end, check);
+			gen_stmt(node->body);
+			nloops--;
+			place_label(check);
+			gen_jump(node->condition, body, true);
+			place_label(end);
+		}
+		break;
+		case ND_DO: {
+			int body  = new_label();
+			int check = new_label();
+			int end   = new_label();
+
+			place_label(body);
+			push_loop(end, check);
+			gen_stmt(node->body);
+			nloops--;
+			place_label(check);
+			gen_jump(node->condition, body, true);
+			place_label(end);
+		}
+		break;
+		case ND_FOR: {
+			int body      = new_label();
+			int increment = new_label();
+			int check     = new_label();
+			int end       = new_label();
+
+			if(node->init) {
+				gen_stmt(node->init);
+			}
+			emit_jump(OP_JMP, check);
+			place_label(body);
+			push_loop(end, increment);
+			gen_stmt(node->body);
+			nloops--;
+			place_label(increment);
+			if(node->increment) {
+				if(node->increment->type == ND_COMPOUND) {
+					node->increment->postfix = false;
+				}
+				gen_expr(node->increment);
+				emit(OP_POP);
+			}
+			place_label(check);
+			if(node->condition) {
+				gen_jump(node->condition, body, true);
+			} else {
+				emit_jump(OP_JMP, body);
+			}
+			place_label(end);
+		}
+		break;
+		case ND_BREAK: {
+			emit_jump(OP_JMP, loops[nloops - 1].break_label);
+		}
+		break;
+		case ND_CONTINUE: {
+			emit_jump(OP_JMP, loops[nloops - 1].continue_label);
+		}
+		break;
+		case ND_RETURN: {
+			if(node->body) {
+				gen_expr(node->body);
+			} else {
+				emit_op(OP_PUSH, 0);
+			}
+			emit(OP_RET);
+		}
+		break;
+		default: {
+			chip_error(NULL, 0, "internal error: unexpected node %d in statement", node->type);
+		}
+	}
+}
+
+/*
+	assembly: jump operands are byte offsets, and their size depends on
+	the offsets. Sizes start at the minimum and only grow, so the loop ends
+	with every jump encoded in exactly the bytes it needs.
+*/
+
+static void append_bytes(const uint8_t *data, uint32_t length) {
+	while(bytes_size + length > bytes_capacity) {
+		bytes_capacity = bytes_capacity ? bytes_capacity * 2 : 4096;
+		bytes = xrealloc(bytes, bytes_capacity);
+	}
+	memcpy(bytes + bytes_size, data, length);
+	bytes_size += length;
+}
+
+static uint32_t assemble(void) {
+	uint32_t *addr = xmalloc(sizeof(uint32_t) * (code.count + 1));
+	uint32_t *size = xmalloc(sizeof(uint32_t) * (code.count + 1));
+
+	for(int i = 0; i < code.count; i++) {
+		op_t *op = &code.ops[i];
+		size[i] = 1;
+		if(chip_opcodes[op->op].has_operand) {
+			size[i] += op->label >= 0 ? 1 : (uint32_t)leb128_size(op->operand);
+		}
 	}
 
-	ty_method_t *m = type_get_method(c, "main", "void;");
-	if(!m) {
-		printf("entry point method main not found\n");
-		exit(1);
+	bool changed = true;
+	while(changed) {
+		changed = false;
+
+		uint32_t at = 0;
+		for(int i = 0; i < code.count; i++) {
+			addr[i] = at;
+			at += size[i];
+		}
+		addr[code.count] = at;
+
+		for(int i = 0; i < code.count; i++) {
+			op_t *op = &code.ops[i];
+			if(op->label < 0) {
+				continue;
+			}
+			op->operand = addr[code.labels[op->label]];
+			uint32_t needed = 1 + (uint32_t)leb128_size(op->operand);
+			if(needed > size[i]) {
+				size[i] = needed;
+				changed = true;
+			}
+		}
 	}
 
-	char entry_label[256];
-	sprintf(entry_label, "SUB_%p_%s", m, m->name);
+	uint32_t start = bytes_size;
 
-	emit_label("entry_point");
-	emit_op_left(OP_PUSH, 0);
-	emit_op_left_label(OP_CALL, entry_label);
-	emit_op_left(OP_PUSH, 0);
-	emit_op(OP_HALT);
+	for(int i = 0; i < code.count; i++) {
+		op_t    *op = &code.ops[i];
+		uint8_t  encoded[11];
+		int      n = 0;
 
-	gen_visitor(node);
+		encoded[n++] = (uint8_t)op->op;
+		if(chip_opcodes[op->op].has_operand) {
+			n += leb128_encode(encoded + n, op->operand);
+		}
+		append_bytes(encoded, (uint32_t)n);
+	}
 
-	optimize(codes, code_counter, labels, label_counter);
+	free(addr);
+	free(size);
 
-	emit_label_to_address();
-	emit_asm();
+	return bytes_size - start;
+}
 
-	emit_file(file);
+static void gen_method(ty_method_t *method, bool optimize, chip_method_t *out) {
+	node_t *decl = method->decl;
+
+	code.count   = 0;
+	code.nlabels = 0;
+	nloops       = 0;
+
+	gen_stmt(decl->body);
+
+	/* falling off the end returns 0, 0.0 or null */
+	emit_op(OP_PUSH, 0);
+	emit(OP_RET);
+
+	if(optimize) {
+		optimize_method(&code);
+	}
+
+	out->name        = xstrdup(method->signature);
+	out->code_offset = bytes_size;
+	out->code_size   = assemble();
+	out->nparams     = (uint32_t)method->nparams + 1;
+	out->nlocals     = (uint32_t)method->nlocals;
+}
+
+void codegen(ty_method_t *entry, bool optimize, chip_program_t *out) {
+	chip_method_t *program_methods = NULL;
+	int            generated       = 0;
+
+	method_index(entry);
+
+	/* generating a method can add the methods it calls to the list */
+	while(generated < nmethods) {
+		program_methods = xrealloc(program_methods, sizeof(chip_method_t) * nmethods);
+		gen_method(methods[generated], optimize, &program_methods[generated]);
+		generated++;
+	}
+
+	memset(out, 0, sizeof(*out));
+	out->entry      = (uint32_t)entry->index;
+	out->nmethods   = (uint32_t)nmethods;
+	out->methods    = program_methods;
+	out->nconstants = nconstants;
+	out->constants  = constants;
+	out->code_size  = bytes_size;
+	out->code       = bytes;
 }

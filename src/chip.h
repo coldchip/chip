@@ -1,5 +1,5 @@
 /*
-	shared header file
+	shared helpers
 */
 #ifndef CHIP_H
 #define CHIP_H
@@ -7,35 +7,16 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define CHIP_VERSION 0x00000001
+void              *xmalloc(size_t size);
+void              *xcalloc(size_t count, size_t size);
+void              *xrealloc(void *pointer, size_t size);
+char              *xstrdup(const char *s);
 
-#if __BIG_ENDIAN__
-# define HTONS(x) (x)
-# define NTOHS(x) (x)
-# define HTONL(x) (x)
-# define NTOHL(x) (x)
-# define HTONLL(x) (x)
-# define NTOHLL(x) (x)
-#else
-# define HTONS(x) (htons(x))
-# define NTOHS(x) (ntohs(x))
-# define HTONL(x) (htonl(x))
-# define NTOHL(x) (ntohl(x))
-# define HTONLL(x) (((uint64_t)htonl((x) & 0xFFFFFFFF) << 32) | htonl((x) >> 32))
-# define NTOHLL(x) (((uint64_t)ntohl((x) & 0xFFFFFFFF) << 32) | ntohl((x) >> 32))
-#endif
+/* reads a whole file, NULL if it can not be read */
+char              *read_file(const char *path);
 
-#define COLOR_BLACK "\033[1;30m"
-#define COLOR_RED "\033[1;31m"
-#define COLOR_GREEN "\033[1;32m"
-#define COLOR_YELLOW "\033[1;33m"
-#define COLOR_BLUE "\033[1;34m"
-#define COLOR_MAGENTA "\033[1;35m"
-#define COLOR_CYAN "\033[1;36m"
-#define COLOR_WHITE "\033[1;37m"
-#define COLOR_RESET "\033[0m"
-
-char             *strdup(const char *s);
-char             *read_file(char *file);
+/* prints "file:line: error: ..." and exits with status 1 */
+_Noreturn void     chip_error(const char *file, int line, const char *format, ...)
+                   __attribute__((format(printf, 3, 4)));
 
 #endif

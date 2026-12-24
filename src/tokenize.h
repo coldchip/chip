@@ -14,30 +14,26 @@ typedef enum {
 } token_type_t;
 
 typedef struct token_t {
-	list_node_t node;
-	token_type_t type;
-	char *data;
-	int line;
+	list_node_t   node;
+	token_type_t  type;
+	char         *data;     /* source text; for strings and chars the unescaped value */
+	int           length;   /* length of data, strings may contain '\0' */
+	const char   *file;
+	int           line;
 } token_t;
 
-static token_t      *new_token(token_type_t type, char *data, int length, int line);
+#define error_at(token, ...) chip_error((token)->file, (token)->line, __VA_ARGS__)
 
-token_t             *next(token_t **token);
-token_t             *prev(token_t **current);
-bool               equals_string(token_t **current, char *data);
+token_t           *next(token_t **current);
+bool               equals_string(token_t **current, const char *data);
 bool               equals_type(token_t **current, token_type_t type);
-bool               consume_string(token_t **current, char *data);
+bool               consume_string(token_t **current, const char *data);
 bool               consume_type(token_t **current, token_type_t type);
-void               expect_string(token_t **current, char *data);
-void               expect_type(token_t **current, token_type_t type);
+void               expect_string(token_t **current, const char *data);
+token_t           *expect_identifier(token_t **current);
 
-static bool        is_identifier(char bit);
-static bool        is_numeric(char bit);
-static bool        is_number(char bit);
-static bool        is_space(char bit);
-static bool        is_break(char bit);
-static bool        is_punctuation(char bit);
-static bool        is_joined_punctuation(char first, char second);
-void               tokenize(char *input, list_t *tokens);
+bool               is_keyword(const char *data);
+
+void               tokenize(const char *file, const char *input, list_t *tokens);
 
 #endif

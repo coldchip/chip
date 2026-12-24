@@ -2,81 +2,63 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
-#include "sb.h"
+#include "chip.h"
 #include "tokenize.h"
 
-static token_t *new_token(token_type_t type, char *data, int length, int line) {
-	token_t *token = malloc(sizeof(token_t));
+/* longest first, so "<<=" wins over "<<" and "<" */
+static const char *punctuators[] = {
+	"<<=", ">>=",
+	"==", "!=", "<=", ">=", "&&", "||", "++", "--", "<<", ">>",
+	"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+	"+", "-", "*", "/", "%", "=", "<", ">", "!", "~", "&", "|", "^",
+	"(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "?",
+};
 
-	if(!token) {
-		return NULL;
-	}
+static const char *keywords[] = {
+	"break", "class", "continue", "do", "else", "for", "if", "import",
+	"method", "new", "null", "operator", "return", "syscall", "while",
+};
 
-	string_builder_t *sb = sb_create();
-
-	int i = 0;
-	while(i < length) {
-		if(data[i] == '\\') {
-			++i;
-			switch(data[i]) {
-				case 'r': {
-					sb_append(sb, "\r");
-				}
-				break;
-				case 'n': {
-					sb_append(sb, "\n");
-				}
-				break;
-				case 't': {
-					sb_append(sb, "\t");
-				}
-				break;
-				default: {
-					fprintf(stderr, "unknown escape character %c\n", data[i]);
-					exit(1);
-				}
-				break;
-			}
-		} else {
-			sb_appendf(sb, "%c", *(data + i));
+bool is_keyword(const char *data) {
+	for(size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+		if(strcmp(data, keywords[i]) == 0) {
+			return true;
 		}
-		++i;
 	}
+	return false;
+}
 
-	char *t = sb_concat(sb);
-	sb_free(sb);
+static token_t *new_token(token_type_t type, const char *data, int length, const char *file, int line) {
+	token_t *token = xcalloc(1, sizeof(token_t));
 
-	token->data = t;
-	token->type = type;
-	token->line = line;
+	token->type   = type;
+	token->data   = xmalloc(length + 1);
+	token->length = length;
+	token->file   = file;
+	token->line   = line;
+
+	memcpy(token->data, data, length);
+	token->data[length] = '\0';
 
 	return token;
 }
 
 token_t *next(token_t **current) {
-	*current = (token_t*)list_next((list_node_t*)*current);
+	if((*current)->type != TK_EOF) {
+		*current = (token_t *)list_next((list_node_t *)*current);
+	}
 	return *current;
 }
 
-token_t *prev(token_t **current) {
-	*current = (token_t*)list_previous((list_node_t*)*current);
-	return *current;
-}
-
-bool equals_string(token_t **current, char *data) {
-	return (
-		(*current)->type != TK_EOF && 
-		(*current)->type != TK_STRING && 
-		(*current)->type != TK_CHAR && 
-		(strcmp((*current)->data, data) == 0)
-	);
+bool equals_string(token_t **current, const char *data) {
+	return ((*current)->type == TK_IDENTIFIER || (*current)->type == TK_PUNCTUATION) && strcmp((*current)->data, data) == 0;
 }
 
 bool equals_type(token_t **current, token_type_t type) {
-	return ((*current)->type == type);
+	return (*current)->type == type;
 }
 
-bool consume_string(token_t **current, char *data) {
+bool consume_string(token_t **current, const char *data) {
 	if(equals_string(current, data)) {
 		next(current);
 		return true;
@@ -92,148 +74,199 @@ bool consume_type(token_t **current, token_type_t type) {
 	return false;
 }
 
-void expect_string(token_t **current, char *data) {
+static const char *describe(token_t *token) {
+	switch(token->type) {
+		case TK_EOF:    return "end of file";
+		case TK_STRING: return "string literal";
+		case TK_CHAR:   return "character literal";
+		default:        return token->data;
+	}
+}
+
+void expect_string(token_t **current, const char *data) {
 	if(!consume_string(current, data)) {
-		printf("expected token '%s'\n", data);
-		exit(0);
+		error_at(*current, "expected '%s' but found '%s'", data, describe(*current));
 	}
 }
 
-void expect_type(token_t **current, token_type_t type) {
-	if(!consume_type(current, type)) {
-		printf("expected type '%i'\n", type);
-		exit(0);
+token_t *expect_identifier(token_t **current) {
+	token_t *token = *current;
+	if(token->type != TK_IDENTIFIER || is_keyword(token->data)) {
+		error_at(token, "expected a name but found '%s'", describe(token));
 	}
+	next(current);
+	return token;
 }
 
-static bool is_identifier(char bit) {
-	return ('a' <= bit && bit <= 'z') || ('A' <= bit && bit <= 'Z') || bit == '_';
+static bool is_identifier_start(char c) {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_';
 }
 
-static bool is_numeric(char bit) {
-	return (bit >= '0' && bit <= '9');
+static bool is_digit(char c) {
+	return '0' <= c && c <= '9';
 }
 
-static bool is_number(char bit) {
-	return is_numeric(bit) || bit == '.';
+static bool is_hex_digit(char c) {
+	return is_digit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F');
 }
 
-static bool is_space(char bit) {
-	return (bit == '	' || bit == ' ');
+static int hex_value(char c) {
+	return is_digit(c) ? c - '0' : (c | 0x20) - 'a' + 10;
 }
 
-static bool is_break(char bit) {
-	return (bit == 0x0d || bit == 0x0a);
+/* decodes one possibly escaped character of a string or char literal */
+static char read_char(const char **input, const char *file, int line) {
+	const char *p = *input;
+
+	if(*p != '\\') {
+		*input = p + 1;
+		return *p;
+	}
+
+	p++;
+	char c;
+	switch(*p) {
+		case 'n':  c = '\n'; break;
+		case 'r':  c = '\r'; break;
+		case 't':  c = '\t'; break;
+		case '0':  c = '\0'; break;
+		case '\\': c = '\\'; break;
+		case '\'': c = '\''; break;
+		case '"':  c = '"';  break;
+		case 'x': {
+			if(!is_hex_digit(p[1]) || !is_hex_digit(p[2])) {
+				chip_error(file, line, "\\x needs two hex digits");
+			}
+			c = (char)(hex_value(p[1]) * 16 + hex_value(p[2]));
+			p += 2;
+		}
+		break;
+		default: {
+			if(*p == '\0' || *p == '\n') {
+				chip_error(file, line, "unterminated literal");
+			}
+			chip_error(file, line, "unknown escape sequence '\\%c'", *p);
+		}
+	}
+
+	*input = p + 1;
+	return c;
 }
 
-static bool is_punctuation(char bit) {
-	return (
-		bit == '+' || 
-		bit == '-' || 
-		bit == '*' || 
-		bit == '/' ||
-		bit == '%' ||
-		bit == '=' || 
-		bit == '(' ||
-		bit == ')' ||
-		bit == '{' ||
-		bit == '}' ||
-		bit == '>' ||
-		bit == '<' ||
-		bit == ',' ||
-		bit == ':' ||
-		bit == '[' ||
-		bit == ']' ||
-		bit == '-' ||
-		bit == '&' ||
-		bit == '|' ||
-		bit == '!' ||
-		bit == '~' ||
-		bit == '^' ||
-		bit == ';'
-	);
-}
-
-static bool is_joined_punctuation(char first, char second) {
-	return (
-		(first == '=' && second == '=') ||
-		(first == '|' && second == '|') ||
-		(first == '&' && second == '&') ||
-		(first == '>' && second == '>') ||
-		(first == '<' && second == '<')
-	);
-}
-
-void tokenize(char *input, list_t *tokens) {
-	int line = 1;
+void tokenize(const char *file, const char *input, list_t *tokens) {
+	int   line     = 1;
+	int   capacity = 64;
+	char *buffer   = xmalloc(capacity);
 
 	while(*input != '\0') {
-		if(is_identifier(*input)) {
-			char *start = input;
-			while(is_identifier(*input) || is_numeric(*input)) {
-				input++;
-			}
+		const char *start = input;
 
-			token_t *token = new_token(TK_IDENTIFIER, start, input - start, line);
-			list_insert(list_end(tokens), token);
-			continue;
-		} else if(is_number(*input)) {
-			char *start = input;
-			while(is_number(*input)) {
-				input++;
-			}
-
-			token_t *token = new_token(TK_NUMBER, start, input - start, line);
-			list_insert(list_end(tokens), token);
-			continue;
-		} else if(*input == '\"') {
-			input++;
-
-			char *start = input;
-			while(*input != '\"' && *input != '\0') {
-				input++;
-			}
-
-			input++;
-
-			token_t *token = new_token(TK_STRING, start, (input - start) - 1, line);
-			list_insert(list_end(tokens), token);
-			continue;
-		} else if(*input == '\'') {
-			input++;
-
-			char *start = input;
-			input++;
-
-			input++;
-
-			token_t *token = new_token(TK_CHAR, start, (input - start) - 1, line);
-			list_insert(list_end(tokens), token);
-			continue;
-		} else if(is_space(*input)) {
-			input++;
-			continue;
-		} else if(is_break(*input)) {
+		if(*input == '\n') {
 			line++;
 			input++;
-			continue;
-		} else if(is_punctuation(*input)) {
-			char *start = input;
+		} else if(*input == ' ' || *input == '\t' || *input == '\r' || *input == '\f' || *input == '\v') {
 			input++;
-			if(is_joined_punctuation(*start, *input)) {
+		} else if(input[0] == '/' && input[1] == '/') {
+			while(*input != '\0' && *input != '\n') {
 				input++;
 			}
-
-			token_t *token = new_token(TK_PUNCTUATION, start, input - start, line);
-			list_insert(list_end(tokens), token);
-			continue;
+		} else if(input[0] == '/' && input[1] == '*') {
+			int first_line = line;
+			input += 2;
+			while(!(input[0] == '*' && input[1] == '/')) {
+				if(*input == '\0') {
+					chip_error(file, first_line, "unterminated comment");
+				}
+				if(*input == '\n') {
+					line++;
+				}
+				input++;
+			}
+			input += 2;
+		} else if(is_identifier_start(*input)) {
+			while(is_identifier_start(*input) || is_digit(*input)) {
+				input++;
+			}
+			list_insert(list_end(tokens), new_token(TK_IDENTIFIER, start, input - start, file, line));
+		} else if(is_digit(*input)) {
+			if(input[0] == '0' && (input[1] == 'x' || input[1] == 'X')) {
+				input += 2;
+				while(is_hex_digit(*input)) {
+					input++;
+				}
+				if(input - start == 2) {
+					chip_error(file, line, "hex literal needs digits");
+				}
+			} else if(input[0] == '0' && (input[1] == 'b' || input[1] == 'B')) {
+				input += 2;
+				while(*input == '0' || *input == '1') {
+					input++;
+				}
+				if(input - start == 2) {
+					chip_error(file, line, "binary literal needs digits");
+				}
+			} else {
+				while(is_digit(*input)) {
+					input++;
+				}
+				/* fraction only if a digit follows the dot, so "1.foo" stays a member access */
+				if(input[0] == '.' && is_digit(input[1])) {
+					input++;
+					while(is_digit(*input)) {
+						input++;
+					}
+				}
+			}
+			if(is_identifier_start(*input) || is_digit(*input)) {
+				chip_error(file, line, "invalid number '%.*s'", (int)(input - start + 1), start);
+			}
+			list_insert(list_end(tokens), new_token(TK_NUMBER, start, input - start, file, line));
+		} else if(*input == '"') {
+			int length = 0;
+			input++;
+			while(*input != '"') {
+				if(*input == '\0' || *input == '\n') {
+					chip_error(file, line, "unterminated string");
+				}
+				if(length + 1 >= capacity) {
+					capacity *= 2;
+					buffer = xrealloc(buffer, capacity);
+				}
+				buffer[length++] = read_char(&input, file, line);
+			}
+			input++;
+			list_insert(list_end(tokens), new_token(TK_STRING, buffer, length, file, line));
+		} else if(*input == '\'') {
+			input++;
+			if(*input == '\'' || *input == '\0' || *input == '\n') {
+				chip_error(file, line, "empty character literal");
+			}
+			char c = read_char(&input, file, line);
+			if(*input != '\'') {
+				chip_error(file, line, "character literal must contain exactly one character");
+			}
+			input++;
+			list_insert(list_end(tokens), new_token(TK_CHAR, &c, 1, file, line));
 		} else {
-			printf("unknown token '%c'\n", *input);
-			exit(1);
+			size_t i;
+			for(i = 0; i < sizeof(punctuators) / sizeof(punctuators[0]); i++) {
+				size_t length = strlen(punctuators[i]);
+				if(strncmp(input, punctuators[i], length) == 0) {
+					input += length;
+					break;
+				}
+			}
+			if(i == sizeof(punctuators) / sizeof(punctuators[0])) {
+				if((unsigned char)*input < 32 || (unsigned char)*input > 126) {
+					chip_error(file, line, "unexpected character 0x%02x", (unsigned char)*input);
+				}
+				chip_error(file, line, "unexpected character '%c'", *input);
+			}
+			list_insert(list_end(tokens), new_token(TK_PUNCTUATION, start, input - start, file, line));
 		}
-
 	}
 
-	token_t *token = new_token(TK_EOF, NULL, 0, line);
-	list_insert(list_end(tokens), token);
+	free(buffer);
+
+	list_insert(list_end(tokens), new_token(TK_EOF, "", 0, file, line));
 }

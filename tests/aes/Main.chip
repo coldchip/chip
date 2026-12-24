@@ -5,13 +5,13 @@ import Console;
 
 class AES {
 	char[] sbox;
-	int[] state;
+	char[][] state;
 	int nb;
 	method constructor() : void {
 		this.nb = 4;
 		this.sbox = new char[](256);
 
-		this.state = new int[](4);
+		this.state = new char[][](4);
 		this.state[0] = new char[](4);
 		this.state[1] = new char[](4);
 		this.state[2] = new char[](4);
@@ -56,7 +56,7 @@ class AES {
 		}
 	}
 
-	method printRows(int[] state) : void {
+	method printRows(char[][] state) : void {
 		int j = 0;
 		while(j < 4) {
 			int i = 0;
@@ -70,11 +70,11 @@ class AES {
 		}
 	}
 
-	method shiftRows(int[] state) : int[] {
-		int s1;
-		int s2;
-		int s3;
-		int s4;
+	method shiftRows(char[][] state) : char[][] {
+		char s1;
+		char s2;
+		char s3;
+		char s4;
 
 		s1 = state[1][1];
 		s2 = state[2][1];
@@ -126,18 +126,18 @@ class AES {
 
     }
 
-    method mixColumnsSingle(int[] state) : int[] {
+    method mixColumnsSingle(char[] state) : char[] {
         int t = state[0] ^ state[1] ^ state[2] ^ state[3];
 	    int u = state[0];
-	    state[0] = state[0] ^ t ^ this.xtime(state[0] ^ state[1]);
-	    state[1] = state[1] ^ t ^ this.xtime(state[1] ^ state[2]);
-	    state[2] = state[2] ^ t ^ this.xtime(state[2] ^ state[3]);
-	    state[3] = state[3] ^ t ^ this.xtime(state[3] ^ u);
+	    state[0] = <char>(state[0] ^ t ^ this.xtime(state[0] ^ state[1]));
+	    state[1] = <char>(state[1] ^ t ^ this.xtime(state[1] ^ state[2]));
+	    state[2] = <char>(state[2] ^ t ^ this.xtime(state[2] ^ state[3]));
+	    state[3] = <char>(state[3] ^ t ^ this.xtime(state[3] ^ u));
 
         return state;
     }
 
-    method mixColumns(int[] state) : int[] {
+    method mixColumns(char[][] state) : char[][] {
         int i = 0;
 		while(i < 4) {
 			state[i] = this.mixColumnsSingle(state[i]);

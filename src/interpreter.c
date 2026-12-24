@@ -1,661 +1,415 @@
 /*
-	The Chip Language Intepreter
+	The Chip Language Interpreter
 	@Copyright Ryan Loh 2023
+
+	Runs verified bytecode. Methods are decoded once up front, so the loop
+	works on instructions whose jump targets are already instruction
+	indices. The slot stack layout is described in runtime.h.
 */
 
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <netdb.h>
-#include <math.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <arpa/inet.h>
-#include <signal.h>
-#include <unistd.h>
 #include <stdint.h>
-#include <time.h>
 #include "chip.h"
-#include "list.h"
-#include "optimize.h"
+#include "bytecode.h"
+#include "runtime.h"
 #include "interpreter.h"
 
-list_t objects;
+typedef struct frame_t {
+	uint32_t  method;
+	uint32_t  pc;
+	slot_t   *fp;
+} frame_t;
 
-static char *constants[8192] = {};
-static char *codes;
-int code_size = 0;
+typedef struct decoded_t {
+	chip_insn_t *insns;
+	uint32_t     count;
+} decoded_t;
 
-int load_file(const char *name) {
-	FILE *fp = fopen(name, "rb");
-	if(!fp) {
-		printf("unable to load file %s\n", name);
-		exit(1);
-	}
+#define PUSH_INT(value)  (sp->i = (value), sp->is_ref = 0, sp++)
 
-	chip_hdr_t hdr;
-	if(fread(&hdr, sizeof(hdr), 1, fp) != 1) {
-		printf("unable to read file\n");
-		exit(1);
-	}
+/* checks that a slot holds a non-null object of the given kind */
+#define CHECK_OBJECT(slot, expected) do { \
+		if(!(slot).ref) { \
+			chip_rt_panic(RT_ERR_NULL, program->methods[method].name, insn->addr, 0, 0); \
+		} \
+		if(!(slot).is_ref || (expected)) { \
+			chip_rt_panic(RT_ERR_ARRAY_KIND, program->methods[method].name, insn->addr, 0, 0); \
+		} \
+	} while(0)
 
-	code_size = NTOHLL(hdr.code_size);
-	codes     = malloc(sizeof(char) * code_size);
+#define CHECK_INDEX(object, index) do { \
+		if((uint64_t)(index) >= (uint64_t)(object)->count) { \
+			chip_rt_panic(RT_ERR_BOUNDS, program->methods[method].name, insn->addr, (index), (object)->count); \
+		} \
+	} while(0)
 
-	if(NTOHL(hdr.version) != CHIP_VERSION) {
-		printf("incorrect chip executable version\n");
-		exit(1);
-	}
+int interpreter_run(chip_program_t *program) {
+	decoded_t *decoded = xcalloc(program->nmethods, sizeof(decoded_t));
 
-	for(int i = 0; i < code_size; i++) {
-		if(fread(&codes[i], sizeof(char), 1, fp) != 1) {
-			printf("unable to read file\n");
-			exit(1);
+	for(uint32_t m = 0; m < program->nmethods; m++) {
+		if(!chip_method_decode(program, m, &decoded[m].insns, &decoded[m].count)) {
+			return 1;
 		}
 	}
 
-	for(int z = 0; z < NTOHLL(hdr.const_size); z++) {
-		int constant_length = 0;
-		if(fread(&constant_length, sizeof(constant_length), 1, fp) != 1) {
-			printf("unable to read file\n");
-			exit(1);
-		}
+	chip_rt_init();
 
-		char constant_data[constant_length + 1];
-		memset(constant_data, 0, sizeof(constant_data));
+	frame_t  *frames          = NULL;
+	uint32_t  depth           = 0;
+	uint32_t  frames_capacity = 0;
 
-		if(fread(&constant_data, sizeof(char), constant_length, fp) != constant_length) {
-			printf("unable to read file\n");
-			exit(1);
-		}
+	uint32_t     method = program->entry;
+	chip_insn_t *code   = decoded[method].insns;
+	uint32_t     pc     = 0;
+	slot_t      *fp     = chip_rt_stack_base;
+	slot_t      *sp;
 
-		constant_data[sizeof(constant_data) - 1] = '\0';
+	/* main() gets a null this, its other locals start zeroed (calloc) */
+	sp = fp + program->methods[method].nlocals;
 
-		SET_CONST(z, strdup(constant_data));
-	}
+	for(;;) {
+		chip_insn_t *insn = &code[pc++];
 
-	fclose(fp);
+		switch(insn->op) {
+			case OP_NOP:
+			break;
 
-	return NTOHLL(hdr.entry);
-}
-
-int allocs = 0;
-
-object_t *new_object(int size) {
-	object_t *o = malloc(sizeof(object_t));
-	o->array = NULL;
-	o->varlist = malloc(sizeof(slot_t) * size);
-	o->size = size;
-	o->type = 1;
-	o->is_marked = false;
-
-	for(int x = 0; x < size; x++) {
-		o->varlist[x].is_ref = false;
-	}
-
-	list_insert(list_end(&objects), o);
-
-	allocs++;
-
-	return o;
-}
-
-void free_object(object_t *object) {
-	if(object->array) {
-		free(object->array);
-	}
-
-	free(object->varlist);
-
-	list_remove(&object->node);
-	free(object);
-
-	allocs--;
-
-	// printf("OBJECTS STILL REFRENCED: %i %li\n\n", allocs, list_size(&objects));
-}
-
-void gc(slot_t *stack, int size) {
-	mark(stack, size);
-	sweep();
-}
-
-void mark(slot_t *stack, int size) {
-	for(int y = 0; y < size; y++) {
-		slot_t s = stack[y];
-		if(s.is_ref) {
-			object_t *o = s.ref;
-			if(!o->is_marked) {
-				o->is_marked = true;
-				mark(o->varlist, o->size);
-			}
-		}
-	}
-}
-
-void sweep() {
-	list_node_t *i = list_begin(&objects);
-	while(i != list_end(&objects)) {
-		object_t *object = (object_t*)i;
-		i = list_next(i);
-
-		if(!object->is_marked) {
-			free_object(object);
-		}
-
-		object->is_marked = false;
-	}
-}
-
-int64_t eval(int pc) {
-	clock_t begin;
-
-	/* stack */
-	slot_t stack[128 * 1024] = {0};
-	/* var pointer */
-	int64_t vp = 0;
-	/* stack pointer */
-	int64_t sp = 65535;
-
-	while(pc < code_size) {
-		uint8_t op      = (codes[pc] >> 2) & 0x3F;
-		uint8_t width   = (codes[pc] >> 0) & 0x03;
-		int64_t left    = 0;
-
-		pc++;
-
-		if(op_size[op]) {
-			left = *(int64_t*)&codes[pc];
-			if(width == 0) {
-				left = (left) & 0xFF;
-			}
-			if(width == 1) {
-				left = NTOHS(left & 0xFFFF);
-			}
-			if(width == 2) {
-				left = NTOHL(left & 0xFFFFFFFF);
-			}
-			if(width == 3) {
-				left = NTOHLL(left & 0xFFFFFFFFFFFFFFFF);
-			}
-			pc += 1 << width;
-		}
-
-		switch(op) {
-			case OP_NOP: {
-				
+			/* constants */
+			case OP_PUSH: {
+				PUSH_INT(insn->operand);
 			}
 			break;
-			case OP_LOAD: {
-				slot_t var = GET_VAR_SLOT(left);
-				PUSH_STACK_SLOT(var);
+			case OP_PUSH_0: case OP_PUSH_1: case OP_PUSH_2:
+			case OP_PUSH_3: case OP_PUSH_4: case OP_PUSH_5: {
+				PUSH_INT(insn->op - OP_PUSH_0);
 			}
 			break;
-			case OP_LOAD_0:
-			case OP_LOAD_1:
-			case OP_LOAD_2:
-			case OP_LOAD_3:
-			case OP_LOAD_4:
-			case OP_LOAD_5: {
-				slot_t var = GET_VAR_SLOT(op - OP_LOAD_0);
-				PUSH_STACK_SLOT(var);
+			case OP_FPUSH: {
+				PUSH_INT(insn->operand);
 			}
 			break;
-			case OP_STORE: {
-				slot_t var = POP_STACK_SLOT();
-				SET_VAR_SLOT(left, var);
+			case OP_LDC: {
+				chip_constant_t *constant = &program->constants[insn->operand];
+				chip_rt_string(constant->data, constant->length, sp);
+				sp++;
 			}
 			break;
-			case OP_STORE_0:
-			case OP_STORE_1:
-			case OP_STORE_2:
-			case OP_STORE_3:
-			case OP_STORE_4:
-			case OP_STORE_5: {
-				slot_t var = POP_STACK_SLOT();
-				SET_VAR_SLOT(op - OP_STORE_0, var);
+
+			/* stack */
+			case OP_POP: {
+				sp--;
 			}
 			break;
 			case OP_DUP: {
-				slot_t s = TOP_STACK_SLOT();
-				PUSH_STACK_SLOT(s);
+				sp[0] = sp[-1];
+				sp++;
 			}
 			break;
-			case OP_PUSH: {
-				PUSH_STACK((int64_t)left);
+			case OP_DUP_X1: {
+				slot_t a = sp[-2], b = sp[-1];
+				sp[-2] = b;
+				sp[-1] = a;
+				sp[0]  = b;
+				sp++;
 			}
 			break;
-			case OP_PUSH_0:
-			case OP_PUSH_1:
-			case OP_PUSH_2:
-			case OP_PUSH_3:
-			case OP_PUSH_4:
-			case OP_PUSH_5: {
-				PUSH_STACK((int64_t)op - OP_PUSH_0);
+			case OP_DUP_X2: {
+				slot_t a = sp[-3], b = sp[-2], c = sp[-1];
+				sp[-3] = c;
+				sp[-2] = a;
+				sp[-1] = b;
+				sp[0]  = c;
+				sp++;
 			}
 			break;
-			case OP_LOAD_CONST: {			
-				char *str  = GET_CONST(left);
-				int   size = strlen(str);
+			case OP_DUP2: {
+				sp[0] = sp[-2];
+				sp[1] = sp[-1];
+				sp += 2;
+			}
+			break;
 
-				object_t *o = new_object(size + 1);
-				o->array = malloc(sizeof(char) * size);
+			/* locals */
+			case OP_LOAD: {
+				*sp++ = fp[insn->operand];
+			}
+			break;
+			case OP_LOAD_0: case OP_LOAD_1: case OP_LOAD_2:
+			case OP_LOAD_3: case OP_LOAD_4: case OP_LOAD_5: {
+				*sp++ = fp[insn->op - OP_LOAD_0];
+			}
+			break;
+			case OP_STORE: {
+				fp[insn->operand] = *--sp;
+			}
+			break;
+			case OP_STORE_0: case OP_STORE_1: case OP_STORE_2:
+			case OP_STORE_3: case OP_STORE_4: case OP_STORE_5: {
+				fp[insn->op - OP_STORE_0] = *--sp;
+			}
+			break;
 
-				memcpy(o->array, str, size);
-
-				o->type = sizeof(char);
-
-				o->varlist[0].is_ref = false;
-				o->varlist[0].value  = size;
-                                                                                                                          
-				PUSH_STACK_OBJECT(o);
+			/* integer arithmetic wraps around, computed unsigned to avoid undefined behaviour */
+#define INT_BINARY(expression) { \
+				uint64_t a = (uint64_t)sp[-2].i, b = (uint64_t)sp[-1].i; \
+				(void)a; (void)b; \
+				sp--; \
+				sp[-1].i      = (int64_t)(expression); \
+				sp[-1].is_ref = 0; \
 			}
-			break;
-			case OP_LOAD_FIELD: {
-				object_t *instance = POP_STACK_OBJECT();
-				slot_t var = instance->varlist[left];
-				PUSH_STACK_SLOT(var);
-			}
-			break;
-			case OP_STORE_FIELD: {
-				object_t *instance = POP_STACK_OBJECT();
-				slot_t var = POP_STACK_SLOT();
-				instance->varlist[left] = var;
-			}
-			break;
-			case OP_POP: {
-				POP_STACK_OBJECT();
-			}
-			break;
-			case OP_CMPEQ: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b == a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_CMPGT: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b > a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_CMPLT: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b < a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_SHR: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b >> a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_SHL: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b << a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_ADD: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b + a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_SUB: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b - a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_MUL: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b * a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_DIV: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b / a;
-				PUSH_STACK(c);
+			case OP_ADD: INT_BINARY(a + b) break;
+			case OP_SUB: INT_BINARY(a - b) break;
+			case OP_MUL: INT_BINARY(a * b) break;
+			case OP_AND: INT_BINARY(a & b) break;
+			case OP_OR:  INT_BINARY(a | b) break;
+			case OP_XOR: INT_BINARY(a ^ b) break;
+			case OP_SHL: INT_BINARY(a << (b & 63)) break;
+			case OP_SHR: INT_BINARY((int64_t)a >> (b & 63)) break;
+			case OP_EQ:  INT_BINARY(a == b) break;
+			case OP_NE:  INT_BINARY(a != b) break;
+			case OP_LT:  INT_BINARY((int64_t)a <  (int64_t)b) break;
+			case OP_LE:  INT_BINARY((int64_t)a <= (int64_t)b) break;
+			case OP_GT:  INT_BINARY((int64_t)a >  (int64_t)b) break;
+			case OP_GE:  INT_BINARY((int64_t)a >= (int64_t)b) break;
+#undef INT_BINARY
+			case OP_DIV:
+			case OP_MOD: {
+				int64_t a = sp[-2].i, b = sp[-1].i;
+				if(b == 0) {
+					chip_rt_panic(RT_ERR_DIVIDE_BY_ZERO, program->methods[method].name, insn->addr, 0, 0);
+				}
+				int64_t result;
+				if(b == -1) {
+					/* INT64_MIN / -1 overflows in C, it wraps to INT64_MIN here */
+					result = insn->op == OP_DIV ? (int64_t)(0 - (uint64_t)a) : 0;
+				} else {
+					result = insn->op == OP_DIV ? a / b : a % b;
+				}
+				sp--;
+				sp[-1].i      = result;
+				sp[-1].is_ref = 0;
 			}
 			break;
 			case OP_NEG: {
-				int64_t a = POP_STACK();
-				PUSH_STACK(-a);
+				sp[-1].i      = (int64_t)(0 - (uint64_t)sp[-1].i);
+				sp[-1].is_ref = 0;
 			}
 			break;
 			case OP_NOT: {
-				int64_t a = POP_STACK();
-				PUSH_STACK(~a);
+				sp[-1].i      = ~sp[-1].i;
+				sp[-1].is_ref = 0;
 			}
 			break;
-			case OP_OR: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				PUSH_STACK(a | b);
+
+			/* float arithmetic */
+#define FLOAT_BINARY(expression) { \
+				double a = sp[-2].f, b = sp[-1].f; \
+				sp--; \
+				sp[-1].f      = (expression); \
+				sp[-1].is_ref = 0; \
 			}
-			break;
-			case OP_XOR: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				PUSH_STACK(a ^ b);
+#define FLOAT_COMPARE(expression) { \
+				double a = sp[-2].f, b = sp[-1].f; \
+				sp--; \
+				sp[-1].i      = (expression); \
+				sp[-1].is_ref = 0; \
 			}
-			break;
-			case OP_AND: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				PUSH_STACK(a & b);
-			}
-			break;
-			case OP_MOD: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-				int64_t c = b % a;
-				PUSH_STACK(c);
-			}
-			break;
-			case OP_FADD: {
-				double a = POP_STACK_DOUBLE();
-				double b = POP_STACK_DOUBLE();
-				double c = b + a;
-				PUSH_STACK_DOUBLE(c);
-			}
-			break;
-			case OP_FSUB: {
-				double a = POP_STACK_DOUBLE();
-				double b = POP_STACK_DOUBLE();
-				double c = b - a;
-				PUSH_STACK_DOUBLE(c);
-			}
-			break;
-			case OP_FMUL: {
-				double a = POP_STACK_DOUBLE();
-				double b = POP_STACK_DOUBLE();
-				double c = b * a;
-				PUSH_STACK_DOUBLE(c);
-			}
-			break;
-			case OP_FDIV: {
-				double a = POP_STACK_DOUBLE();
-				double b = POP_STACK_DOUBLE();
-				double c = b / a;
-				PUSH_STACK_DOUBLE(c);
-			}
-			break;
+			case OP_FADD: FLOAT_BINARY(a + b) break;
+			case OP_FSUB: FLOAT_BINARY(a - b) break;
+			case OP_FMUL: FLOAT_BINARY(a * b) break;
+			case OP_FDIV: FLOAT_BINARY(a / b) break;
+			case OP_FMOD: FLOAT_BINARY(chip_rt_fmod(a, b)) break;
+			case OP_FEQ:  FLOAT_COMPARE(a == b) break;
+			case OP_FNE:  FLOAT_COMPARE(a != b) break;
+			case OP_FLT:  FLOAT_COMPARE(a <  b) break;
+			case OP_FLE:  FLOAT_COMPARE(a <= b) break;
+			case OP_FGT:  FLOAT_COMPARE(a >  b) break;
+			case OP_FGE:  FLOAT_COMPARE(a >= b) break;
+#undef FLOAT_BINARY
+#undef FLOAT_COMPARE
 			case OP_FNEG: {
-				double a = POP_STACK_DOUBLE();
-				PUSH_STACK_DOUBLE(-a);
+				sp[-1].f      = -sp[-1].f;
+				sp[-1].is_ref = 0;
 			}
 			break;
-			case OP_FMOD: {
-				double a = POP_STACK_DOUBLE();
-				double b = POP_STACK_DOUBLE();
-				double c = fmod(a, b);
-				PUSH_STACK_DOUBLE(c);
-			}
-			break;
+
+			/* conversions */
 			case OP_I2F: {
-				int64_t a = POP_STACK();
-				double  b = (double)a;
-				PUSH_STACK_DOUBLE(b);
+				sp[-1].f      = (double)sp[-1].i;
+				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_F2I: {
+				sp[-1].i      = chip_rt_f2i(sp[-1].f);
+				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_I2C: {
+				sp[-1].i      = sp[-1].i & 0xff;
+				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_R2I: {
+				sp[-1].is_ref = 0;
+			}
+			break;
+
+			/* control flow */
+			case OP_JMP: {
+				pc = (uint32_t)insn->target;
+			}
+			break;
+			case OP_JZ: {
+				if((--sp)->i == 0) {
+					pc = (uint32_t)insn->target;
+				}
+			}
+			break;
+			case OP_JNZ: {
+				if((--sp)->i != 0) {
+					pc = (uint32_t)insn->target;
+				}
 			}
 			break;
 			case OP_CALL: {
-				int64_t arg_length = POP_STACK();
+				uint32_t       callee = (uint32_t)insn->operand;
+				chip_method_t *target = &program->methods[callee];
 
-				slot_t args[arg_length];
-				for(int i = 0; i < arg_length; i++) {
-					args[i] = POP_STACK_SLOT();
+				if(depth == frames_capacity) {
+					frames_capacity = frames_capacity ? frames_capacity * 2 : 256;
+					frames = xrealloc(frames, sizeof(frame_t) * frames_capacity);
 				}
-				slot_t instance = POP_STACK_SLOT();
+				frames[depth].method = method;
+				frames[depth].pc     = pc;
+				frames[depth].fp     = fp;
+				depth++;
 
-				PUSH_FRAME(); 
-
-				PUSH_STACK(pc);
-
-				PUSH_STACK_SLOT(instance);
-				for(int i = 0; i < arg_length; i++) {
-					PUSH_STACK_SLOT(args[i]);
+				/* the arguments on our stack become the callee's first locals */
+				fp = sp - target->nparams;
+				if(fp + target->nlocals + target->max_stack > chip_rt_stack_limit) {
+					chip_rt_panic(RT_ERR_STACK_OVERFLOW, target->name, -1, 0, 0);
 				}
+				memset(fp + target->nparams, 0, sizeof(slot_t) * (target->nlocals - target->nparams));
+				sp = fp + target->nlocals;
 
-				pc = (uint32_t)left;
-
-				continue;
-			}
-			break;
-			case OP_SYSCALL: {
-				int name = (int)POP_STACK();
-
-				if(name == 1) {
-					int64_t arg = POP_STACK();
-					printf("%li\n", arg);
-
-					PUSH_STACK(0);
-				} else if(name == 2000) {
-					object_t *arg = POP_STACK_OBJECT();
-
-					for(int i = 0; i < 32; i++) {
-						printf("%02x\n", arg->array[i] & 0xff);
-					}
-
-					PUSH_STACK(0);
-				} else if(name == 8000) {
-					object_t  *dst        = POP_STACK_OBJECT();
-					int64_t  dst_offset = POP_STACK();
-					object_t  *src        = POP_STACK_OBJECT();
-					int64_t  src_offset = POP_STACK();
-					int64_t  b          = POP_STACK();
-
-					memcpy(dst->array + (dst_offset * src->type), src->array + (src_offset * src->type), b * src->type);
-
-					PUSH_STACK(0);
-				} else if(name == 2) {
-					int64_t arg = POP_STACK();
-					printf("%c", (char)arg);
-
-					PUSH_STACK(0);
-				} else if(name == 5) {
-					object_t *arg = POP_STACK_OBJECT();
-					free_object(arg);
-					PUSH_STACK(0);
-				} else if(name == 60) {
-					int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-
-					setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int));
-
-					PUSH_STACK(sockfd);
-				} else if(name == 61) {
-					int64_t fd   = POP_STACK();
-					object_t  *ip   = POP_STACK_OBJECT();
-					int64_t port = POP_STACK();
-					char ip_c[128];
-
-					strncpy(ip_c, ip->array, ip->varlist[0].value);
-
-
-					struct sockaddr_in servaddr;
-					servaddr.sin_family = AF_INET;
-					servaddr.sin_addr.s_addr = inet_addr(ip_c);
-					servaddr.sin_port = htons((int)port);
-
-					int result = bind((int)fd, (struct sockaddr*)&servaddr, sizeof(servaddr));
-					listen((int)fd, 5);
-
-					PUSH_STACK(result == 0);
-				} 
-				else if(name == 62) {
-					int64_t fd = POP_STACK();
-
-					int newfd = accept((int)fd, NULL, 0);
-
-					PUSH_STACK(newfd);
-				} else if(name == 63) {
-					int64_t fd = POP_STACK();
-					object_t *buffer = POP_STACK_OBJECT();
-					int64_t size = POP_STACK();
-
-					int r = read((int)fd, buffer->array, size);
-
-					PUSH_STACK(r);
-				} else if(name == 64) {
-					int64_t fd = POP_STACK();
-					object_t *buffer = POP_STACK_OBJECT();
-					int64_t size = POP_STACK();
-
-					int w = write((int)fd, buffer->array, size);
-
-					PUSH_STACK(w);
-				} else if(name == 65) {
-					int64_t fd = POP_STACK();
-
-					close((int)fd);
-
-					PUSH_STACK(0);
-				} else if(name == 13) {
-					begin = clock();
-				} else if(name == 6969) {
-					exit(0);
-				} else if(name == 14) {
-					clock_t end = clock();
-					double time_spent = (double)(end - begin) / CLOCKS_PER_SEC;
-					printf("%f\n", time_spent);
-				} else if(name == 33) {
-					PUSH_STACK(rand());
-				} else if(name == 49935) {
-					double  number = POP_STACK_DOUBLE();
-					object_t *buffer    = POP_STACK_OBJECT();
-					int length = sprintf(buffer->array, "%f", number);
-					PUSH_STACK(length);
-				} else if(name == 34569) {
-					object_t *buffer = POP_STACK_OBJECT();
-					int64_t size = POP_STACK();
-
-					int r = read(STDIN_FILENO, buffer->array, size);
-
-					PUSH_STACK(r - 1);
-				} else if(name == 34555) {
-					gc(stack, 128 * 1024);
-					PUSH_STACK(0);
-				} else {
-					printf("unknown syscall %i\n", name);
-					exit(1);
-				}
-			}
-			break;
-			case OP_ALLOC: {
-				object_t *o = new_object((int)left);
-				o->type = sizeof(o);
-				PUSH_STACK_OBJECT(o);
-			}
-			break;
-			case OP_NEW_ARRAY: {
-				int64_t count = POP_STACK();
-				int8_t  type  = (int8_t)left;
-
-				object_t *instance = new_object(count * type);
-				instance->type = type;
-
-				instance->array = malloc(sizeof(char) * (count * type));
-
-				memset(instance->array, 0, sizeof(char) * (count * type));
-
-				instance->varlist[0].is_ref = false;
-				instance->varlist[0].value  = count;
-
-				PUSH_STACK_OBJECT(instance);
-			}
-			break;
-			case OP_LOAD_ARRAY: {
-				int64_t index    = POP_STACK();
-				object_t *instance = POP_STACK_OBJECT();
-
-				if(index > instance->size - 1) {
-					printf("array out of bound access read error %li %i\n", index, instance->size - 1);
-					exit(1);
-				}
-
-				int64_t item = 0;
-				memcpy(&item, instance->array + index, instance->type);
-				PUSH_STACK(item);
-			}
-			break;
-			case OP_STORE_ARRAY: {
-				int64_t index = POP_STACK();
-				object_t *instance = POP_STACK_OBJECT();
-				int64_t value = POP_STACK();
-
-				if(index > instance->size - 1) {
-					printf("array out of bound access write error %li %i\n", index, instance->size - 1);
-					exit(1);
-				}
-
-				memcpy(instance->array + index, &value, instance->type);
-			}
-			break;
-			case OP_JE: {
-				int64_t a = POP_STACK();
-				int64_t b = POP_STACK();
-
-				if(a == b) {
-					pc = left;
-					continue;
-				}
-			}
-			break;
-			case OP_JMP: {
-				pc = left;
-				continue;
+				method = callee;
+				code   = decoded[callee].insns;
+				pc     = 0;
 			}
 			break;
 			case OP_RET: {
-				slot_t ret_data = POP_STACK_SLOT();
-				int64_t ret_addr = POP_STACK();
+				/* the result replaces the callee's frame */
+				*fp = sp[-1];
+				sp  = fp + 1;
 
-				POP_FRAME();
+				if(depth == 0) {
+					fflush(stdout);
+					for(uint32_t m = 0; m < program->nmethods; m++) {
+						free(decoded[m].insns);
+					}
+					free(decoded);
+					free(frames);
+					return 0;
+				}
 
-				PUSH_STACK_SLOT(ret_data);
-
-				pc = ret_addr;
-
-				continue;
+				depth--;
+				method = frames[depth].method;
+				pc     = frames[depth].pc;
+				fp     = frames[depth].fp;
+				code   = decoded[method].insns;
 			}
 			break;
-			case OP_HALT: {
-				int64_t ret_code = POP_STACK();
-				exit(ret_code);
+			case OP_SYSCALL: {
+				int     argc = chip_syscall_argc(insn->operand);
+				slot_t *args = sp - argc;
+				switch(insn->operand) {
+#define DEFINE_SYSCALL(number, name, argc, function) case number: chip_sys_##function(args, sp); break;
+					CHIP_SYSCALLS
+#undef DEFINE_SYSCALL
+				}
+				sp = args + 1;
 			}
 			break;
+
+			/* objects and arrays */
+			case OP_NEW: {
+				chip_rt_new(insn->operand, sp);
+				sp++;
+			}
+			break;
+			case OP_GETFIELD: {
+				CHECK_OBJECT(sp[-1], sp[-1].ref->kind != RT_KIND_OBJECT || insn->operand >= sp[-1].ref->count);
+				sp[-1] = sp[-1].ref->slots[insn->operand];
+			}
+			break;
+			case OP_PUTFIELD: {
+				CHECK_OBJECT(sp[-2], sp[-2].ref->kind != RT_KIND_OBJECT || insn->operand >= sp[-2].ref->count);
+				sp[-2].ref->slots[insn->operand] = sp[-1];
+				sp -= 2;
+			}
+			break;
+			case OP_NEWARRAY: {
+				if(sp[-1].i < 0) {
+					chip_rt_panic(RT_ERR_NEGATIVE_SIZE, program->methods[method].name, insn->addr, sp[-1].i, 0);
+				}
+				chip_rt_newarray(&sp[-1], insn->operand);
+			}
+			break;
+			case OP_ALOAD: {
+				CHECK_OBJECT(sp[-2], sp[-2].ref->kind != RT_KIND_SLOTS);
+				CHECK_INDEX(sp[-2].ref, sp[-1].i);
+				sp[-2] = sp[-2].ref->slots[sp[-1].i];
+				sp--;
+			}
+			break;
+			case OP_ASTORE: {
+				CHECK_OBJECT(sp[-3], sp[-3].ref->kind != RT_KIND_SLOTS);
+				CHECK_INDEX(sp[-3].ref, sp[-2].i);
+				sp[-3].ref->slots[sp[-2].i] = sp[-1];
+				sp -= 3;
+			}
+			break;
+			case OP_BALOAD: {
+				CHECK_OBJECT(sp[-2], sp[-2].ref->kind != RT_KIND_BYTES);
+				CHECK_INDEX(sp[-2].ref, sp[-1].i);
+				int64_t value = ((uint8_t *)sp[-2].ref->slots)[sp[-1].i];
+				sp--;
+				sp[-1].i      = value;
+				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_BASTORE: {
+				CHECK_OBJECT(sp[-3], sp[-3].ref->kind != RT_KIND_BYTES);
+				CHECK_INDEX(sp[-3].ref, sp[-2].i);
+				((uint8_t *)sp[-3].ref->slots)[sp[-2].i] = (uint8_t)sp[-1].i;
+				sp -= 3;
+			}
+			break;
+			case OP_ALEN: {
+				CHECK_OBJECT(sp[-1], sp[-1].ref->kind == RT_KIND_OBJECT);
+				sp[-1].i      = sp[-1].ref->count;
+				sp[-1].is_ref = 0;
+			}
+			break;
+
 			default: {
-				printf("illegal instruction %i\n", op);
-				exit(1);
+				fprintf(stderr, "runtime error: illegal instruction %d\n", insn->op);
+				return 1;
 			}
-			break;
 		}
 	}
-
-	return 0;
 }
 
-void interpreter(const char *input) {
-	/* code */
-	srand(time(NULL));
-	signal(SIGPIPE, SIG_IGN);
+int interpreter(const char *path) {
+	chip_program_t program;
 
-	list_clear(&objects);
+	if(!chip_program_read(&program, path)) {
+		return 1;
+	}
 
-	uint64_t entry = load_file(input);
-
-	eval(entry);
+	int status = interpreter_run(&program);
+	chip_program_free(&program);
+	return status;
 }

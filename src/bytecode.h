@@ -1,0 +1,251 @@
+/*
+	Chip bytecode: instruction set, file format, verifier and disassembler.
+
+	Instructions are one opcode byte, optionally followed by a single operand
+	encoded as a signed LEB128 integer (1 to 10 bytes, small values are
+	short). Jump operands are byte offsets from the start of the method,
+	call operands are method indices.
+
+	The machine is a stack machine. Every value is a 16-byte slot that holds
+	an int, a float or an object reference; references are tagged so the
+	garbage collector can find them. Each call gets a frame of local slots:
+	slot 0 is 'this', followed by the parameters and then the locals. The
+	operand stack sits right above the locals.
+
+	The verifier (chip_method_decode) proves that the operand stack depth
+	is the same on every path into each instruction, so the depth at every
+	instruction is a compile-time constant. The interpreter uses that to
+	size frames and the native compiler uses it to give every stack entry a
+	fixed address.
+
+	A program file contains (all integers little-endian u32):
+
+		magic "\x7f" "CHIP" 0 0 0, version, entry method, method count,
+		constant count, code size
+		methods:   name length, name, code offset, code size,
+		           parameter count (including 'this'), local count
+		constants: length, bytes
+		code:      code size bytes
+*/
+
+#ifndef BYTECODE_H
+#define BYTECODE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define CHIP_MAGIC        "\x7f" "CHIP\0\0\0"
+#define CHIP_MAGIC_SIZE   8
+#define CHIP_VERSION      2
+
+#define CHIP_MAX_LOCALS   65535
+#define CHIP_MAX_STACK    65535
+#define CHIP_MAX_FIELDS   65535
+
+/*
+	DEFINE_OP(name, mnemonic, has operand, pops, pushes)
+
+	A pop count of -1 means the count depends on the operand: 'call' pops the
+	callee's parameters and 'syscall' pops the syscall's arguments.
+
+	Stack effects, top of stack on the right:
+		dup_x1   a b     -> b a b
+		dup_x2   a b c   -> c a b c
+		dup2     a b     -> a b a b
+		putfield obj v   -> (obj.field = v)
+		astore   arr i v -> (arr[i] = v)
+		jz/jnz   v       -> (jump if v is zero / not zero)
+*/
+#define CHIP_OPCODES \
+	DEFINE_OP(OP_NOP,      "nop",      false,  0, 0) \
+	/* constants */ \
+	DEFINE_OP(OP_PUSH,     "push",     true,   0, 1) \
+	DEFINE_OP(OP_PUSH_0,   "push_0",   false,  0, 1) \
+	DEFINE_OP(OP_PUSH_1,   "push_1",   false,  0, 1) \
+	DEFINE_OP(OP_PUSH_2,   "push_2",   false,  0, 1) \
+	DEFINE_OP(OP_PUSH_3,   "push_3",   false,  0, 1) \
+	DEFINE_OP(OP_PUSH_4,   "push_4",   false,  0, 1) \
+	DEFINE_OP(OP_PUSH_5,   "push_5",   false,  0, 1) \
+	DEFINE_OP(OP_FPUSH,    "fpush",    true,   0, 1) \
+	DEFINE_OP(OP_LDC,      "ldc",      true,   0, 1) \
+	/* stack */ \
+	DEFINE_OP(OP_POP,      "pop",      false,  1, 0) \
+	DEFINE_OP(OP_DUP,      "dup",      false,  1, 2) \
+	DEFINE_OP(OP_DUP_X1,   "dup_x1",   false,  2, 3) \
+	DEFINE_OP(OP_DUP_X2,   "dup_x2",   false,  3, 4) \
+	DEFINE_OP(OP_DUP2,     "dup2",     false,  2, 4) \
+	/* locals */ \
+	DEFINE_OP(OP_LOAD,     "load",     true,   0, 1) \
+	DEFINE_OP(OP_LOAD_0,   "load_0",   false,  0, 1) \
+	DEFINE_OP(OP_LOAD_1,   "load_1",   false,  0, 1) \
+	DEFINE_OP(OP_LOAD_2,   "load_2",   false,  0, 1) \
+	DEFINE_OP(OP_LOAD_3,   "load_3",   false,  0, 1) \
+	DEFINE_OP(OP_LOAD_4,   "load_4",   false,  0, 1) \
+	DEFINE_OP(OP_LOAD_5,   "load_5",   false,  0, 1) \
+	DEFINE_OP(OP_STORE,    "store",    true,   1, 0) \
+	DEFINE_OP(OP_STORE_0,  "store_0",  false,  1, 0) \
+	DEFINE_OP(OP_STORE_1,  "store_1",  false,  1, 0) \
+	DEFINE_OP(OP_STORE_2,  "store_2",  false,  1, 0) \
+	DEFINE_OP(OP_STORE_3,  "store_3",  false,  1, 0) \
+	DEFINE_OP(OP_STORE_4,  "store_4",  false,  1, 0) \
+	DEFINE_OP(OP_STORE_5,  "store_5",  false,  1, 0) \
+	/* integer arithmetic (64-bit, wrapping) */ \
+	DEFINE_OP(OP_ADD,      "add",      false,  2, 1) \
+	DEFINE_OP(OP_SUB,      "sub",      false,  2, 1) \
+	DEFINE_OP(OP_MUL,      "mul",      false,  2, 1) \
+	DEFINE_OP(OP_DIV,      "div",      false,  2, 1) \
+	DEFINE_OP(OP_MOD,      "mod",      false,  2, 1) \
+	DEFINE_OP(OP_NEG,      "neg",      false,  1, 1) \
+	DEFINE_OP(OP_AND,      "and",      false,  2, 1) \
+	DEFINE_OP(OP_OR,       "or",       false,  2, 1) \
+	DEFINE_OP(OP_XOR,      "xor",      false,  2, 1) \
+	DEFINE_OP(OP_NOT,      "not",      false,  1, 1) \
+	DEFINE_OP(OP_SHL,      "shl",      false,  2, 1) \
+	DEFINE_OP(OP_SHR,      "shr",      false,  2, 1) \
+	/* float arithmetic (IEEE 754 double) */ \
+	DEFINE_OP(OP_FADD,     "fadd",     false,  2, 1) \
+	DEFINE_OP(OP_FSUB,     "fsub",     false,  2, 1) \
+	DEFINE_OP(OP_FMUL,     "fmul",     false,  2, 1) \
+	DEFINE_OP(OP_FDIV,     "fdiv",     false,  2, 1) \
+	DEFINE_OP(OP_FMOD,     "fmod",     false,  2, 1) \
+	DEFINE_OP(OP_FNEG,     "fneg",     false,  1, 1) \
+	/* comparisons, push 1 or 0 */ \
+	DEFINE_OP(OP_EQ,       "eq",       false,  2, 1) \
+	DEFINE_OP(OP_NE,       "ne",       false,  2, 1) \
+	DEFINE_OP(OP_LT,       "lt",       false,  2, 1) \
+	DEFINE_OP(OP_LE,       "le",       false,  2, 1) \
+	DEFINE_OP(OP_GT,       "gt",       false,  2, 1) \
+	DEFINE_OP(OP_GE,       "ge",       false,  2, 1) \
+	DEFINE_OP(OP_FEQ,      "feq",      false,  2, 1) \
+	DEFINE_OP(OP_FNE,      "fne",      false,  2, 1) \
+	DEFINE_OP(OP_FLT,      "flt",      false,  2, 1) \
+	DEFINE_OP(OP_FLE,      "fle",      false,  2, 1) \
+	DEFINE_OP(OP_FGT,      "fgt",      false,  2, 1) \
+	DEFINE_OP(OP_FGE,      "fge",      false,  2, 1) \
+	/* conversions */ \
+	DEFINE_OP(OP_I2F,      "i2f",      false,  1, 1) \
+	DEFINE_OP(OP_F2I,      "f2i",      false,  1, 1) /* truncates, NaN and out of range give INT64_MIN */ \
+	DEFINE_OP(OP_I2C,      "i2c",      false,  1, 1) /* keeps the low 8 bits */ \
+	DEFINE_OP(OP_R2I,      "r2i",      false,  1, 1) /* reference to its address, null is 0 */ \
+	/* control flow */ \
+	DEFINE_OP(OP_JMP,      "jmp",      true,   0, 0) \
+	DEFINE_OP(OP_JZ,       "jz",       true,   1, 0) \
+	DEFINE_OP(OP_JNZ,      "jnz",      true,   1, 0) \
+	DEFINE_OP(OP_CALL,     "call",     true,  -1, 1) \
+	DEFINE_OP(OP_RET,      "ret",      false,  1, 0) \
+	DEFINE_OP(OP_SYSCALL,  "syscall",  true,  -1, 1) \
+	/* objects and arrays */ \
+	DEFINE_OP(OP_NEW,      "new",      true,   0, 1) \
+	DEFINE_OP(OP_GETFIELD, "getfield", true,   1, 1) \
+	DEFINE_OP(OP_PUTFIELD, "putfield", true,   2, 0) \
+	DEFINE_OP(OP_NEWARRAY, "newarray", true,   1, 1) \
+	DEFINE_OP(OP_ALOAD,    "aload",    false,  2, 1) \
+	DEFINE_OP(OP_ASTORE,   "astore",   false,  3, 0) \
+	DEFINE_OP(OP_BALOAD,   "baload",   false,  2, 1) \
+	DEFINE_OP(OP_BASTORE,  "bastore",  false,  3, 0) \
+	DEFINE_OP(OP_ALEN,     "alen",     false,  1, 1)
+
+#define DEFINE_OP(name, mnemonic, operand, pops, pushes) name,
+typedef enum {
+	CHIP_OPCODES
+	OP_COUNT
+} opcode_t;
+#undef DEFINE_OP
+
+/*
+	Element kinds for OP_NEWARRAY. char[] stores one byte per element and is
+	accessed with baload/bastore, every other array stores slots and is
+	accessed with aload/astore.
+*/
+#define ARRAY_BYTES 0
+#define ARRAY_SLOTS 1
+
+/*
+	DEFINE_SYSCALL(number, name, argument count, runtime function). The
+	arguments are pushed left to right and every syscall pushes exactly one
+	result. Syscall N is implemented by chip_sys_<function> in runtime.c.
+*/
+#define CHIP_SYSCALLS \
+	DEFINE_SYSCALL(1, SYS_PRINT_INT, 1, print_int) /* (int n): print n and a newline */ \
+	DEFINE_SYSCALL(2, SYS_PUTCHAR, 1, putchar) /* (char c): write c to stdout */ \
+	DEFINE_SYSCALL(3, SYS_PRINT, 3, print) /* (char[] s, int offset, int length): write part of s to stdout */ \
+	DEFINE_SYSCALL(13, SYS_CLOCK_START, 0, clock_start) /* start the stopwatch */ \
+	DEFINE_SYSCALL(14, SYS_CLOCK_ELAPSED, 0, clock_elapsed) /* float seconds since SYS_CLOCK_START */ \
+	DEFINE_SYSCALL(33, SYS_RAND, 0, rand) /* pseudo random int >= 0 */ \
+	DEFINE_SYSCALL(60, SYS_SOCKET, 0, socket) /* new TCP socket fd */ \
+	DEFINE_SYSCALL(61, SYS_BIND, 3, bind) /* (fd, char[] ip, port): bind and listen, 1 on success */ \
+	DEFINE_SYSCALL(62, SYS_ACCEPT, 1, accept) /* (fd): accept a client fd */ \
+	DEFINE_SYSCALL(63, SYS_READ, 3, read) /* (fd, char[] buffer, size): bytes read */ \
+	DEFINE_SYSCALL(64, SYS_WRITE, 3, write) /* (fd, char[] buffer, size): bytes written */ \
+	DEFINE_SYSCALL(65, SYS_CLOSE, 1, close) /* (fd) */ \
+	DEFINE_SYSCALL(6969, SYS_EXIT, 1, exit) /* (code): exit the program */ \
+	DEFINE_SYSCALL(8000, SYS_ARRAY_COPY, 5, array_copy) /* (dst, dst offset, src, src offset, length) */ \
+	DEFINE_SYSCALL(34555, SYS_GC, 0, gc) /* run the garbage collector */ \
+	DEFINE_SYSCALL(34569, SYS_READ_LINE, 2, read_line) /* (char[] buffer, size): read a line from stdin, length without newline */ \
+	DEFINE_SYSCALL(49935, SYS_FLOAT_TO_STRING, 2, float_to_string) /* (float f, char[] buffer): length written */
+
+#define DEFINE_SYSCALL(number, name, argc, function) name = number,
+typedef enum {
+	CHIP_SYSCALLS
+} syscall_t;
+#undef DEFINE_SYSCALL
+
+typedef struct chip_opcode_info_t {
+	const char *mnemonic;
+	bool        has_operand;
+	int         pops;
+	int         pushes;
+} chip_opcode_info_t;
+
+extern const chip_opcode_info_t chip_opcodes[OP_COUNT];
+
+typedef struct chip_method_t {
+	char     *name;
+	uint32_t  code_offset;
+	uint32_t  code_size;
+	uint32_t  nparams;      /* including 'this' */
+	uint32_t  nlocals;      /* local slots, >= nparams */
+	uint32_t  max_stack;    /* computed by chip_method_decode, not stored */
+} chip_method_t;
+
+typedef struct chip_constant_t {
+	uint32_t  length;
+	char     *data;
+} chip_constant_t;
+
+typedef struct chip_program_t {
+	uint32_t          entry;
+	uint32_t          nmethods;
+	chip_method_t    *methods;
+	uint32_t          nconstants;
+	chip_constant_t  *constants;
+	uint32_t          code_size;
+	uint8_t          *code;
+} chip_program_t;
+
+typedef struct chip_insn_t {
+	opcode_t  op;
+	int64_t   operand;
+	uint32_t  addr;       /* byte offset in the method */
+	uint32_t  size;       /* encoded size in bytes */
+	int32_t   depth;      /* operand stack depth before the instruction, -1 if unreachable */
+	int32_t   target;     /* jumps: index of the target instruction */
+} chip_insn_t;
+
+int                  chip_syscall_argc(int64_t number);
+const char          *chip_syscall_name(int64_t number);
+
+int                  leb128_size(int64_t value);
+int                  leb128_encode(uint8_t *out, int64_t value);
+bool                 leb128_decode(const uint8_t *in, uint32_t size, uint32_t *pos, int64_t *value);
+
+bool                 chip_decode(const uint8_t *code, uint32_t size, uint32_t addr, chip_insn_t *insn);
+bool                 chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **insns, uint32_t *count);
+
+bool                 chip_program_write(const chip_program_t *program, const char *path);
+bool                 chip_program_read(chip_program_t *program, const char *path);
+void                 chip_program_free(chip_program_t *program);
+bool                 chip_program_disasm(chip_program_t *program, FILE *out);
+
+#endif

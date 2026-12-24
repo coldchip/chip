@@ -1,19 +1,17 @@
 #ifndef OPTIMIZE_H
 #define OPTIMIZE_H
 
-#include "list.h"
 #include "codegen.h"
 
-typedef struct graph_t {
-	list_node_t node;
-	label_t label;
-	op_t *codes[8192];
-	int code_count;
-} graph_t;
+/*
+	Peephole optimizer for one method:
 
-void            optimize(op_t **codes, int code_count, label_t *labels, int label_count);
-void            optimize_shortcut(op_t **codes, int code_count, label_t *labels, int label_count);
-void            optimize_deadcode(op_t **codes, int code_count, label_t *labels, int label_count);
-void            optimize_graph(op_t **codes, int code_count, label_t *labels, int label_count);
+	- jumps to a jmp go straight to its target
+	- jumps to the next instruction are removed
+	- dup/store/pop sequences left by assignment statements are fused
+	- unreachable instructions are removed
+	- load/store/push with operands 0-5 use the short forms
+*/
+void              optimize_method(method_code_t *code);
 
 #endif

@@ -1,6 +1,10 @@
+import Array;
+import Convert;
+
 class String {
 	char[] buffer;
 	int count;
+
 	method constructor() : void {
 		this.buffer = new char[](16);
 		this.count = 0;
@@ -8,7 +12,7 @@ class String {
 
 	method constructor(String a) : void {
 		this.constructor();
-		this.append(a.getBytes());
+		this.append(a);
 	}
 
 	method constructor(char[] a) : void {
@@ -26,65 +30,135 @@ class String {
 		this.append(a, offset, length);
 	}
 
-	method expandCapacity(int minimumCapacity) : int {
+	method ensureCapacity(int minimumCapacity) : void {
+		if(minimumCapacity <= this.buffer.count) {
+			return;
+		}
+
 		int newCapacity = this.buffer.count * 2 + 2;
-        if(newCapacity - minimumCapacity < 0) {
-            newCapacity = minimumCapacity;
-        }
+		if(newCapacity < minimumCapacity) {
+			newCapacity = minimumCapacity;
+		}
 
 		char[] newData = new char[](newCapacity);
-        Array.copy(newData, this.buffer, this.buffer.count);
+		Array.copy(newData, this.buffer, this.count);
 
-        this.buffer = newData;
+		this.buffer = newData;
 	}
 
-	method ensureCapacityInternal(int minimumCapacity) : void {
-		int oldCapacity = this.buffer.count;
-        if(minimumCapacity - oldCapacity > 0) {
-            this.expandCapacity(minimumCapacity);
-        }
+	method append(char[] b) : void {
+		this.append(b, 0, b.count);
 	}
 
+	method append(char[] b, int length) : void {
+		this.append(b, 0, length);
+	}
+
+	method append(char[] b, int offset, int length) : void {
+		this.ensureCapacity(this.count + length);
+		Array.copy(this.buffer, this.count, b, offset, length);
+		this.count += length;
+	}
+
+	method append(String b) : void {
+		this.append(b.buffer, 0, b.count);
+	}
+
+	method append(char c) : void {
+		this.ensureCapacity(this.count + 1);
+		this.buffer[this.count++] = c;
+	}
+
+	method append(int n) : void {
+		this.append(Convert.string(n));
+	}
+
+	method append(float f) : void {
+		this.append(Convert.string(f));
+	}
+
+	// s + x makes a new String, s += x appends to a copy
+	method operator+(String other) : String {
+		String result = new String(this);
+		result.append(other);
+		return result;
+	}
+
+	method operator+(char[] other) : String {
+		String result = new String(this);
+		result.append(other);
+		return result;
+	}
+
+	method operator+(char c) : String {
+		String result = new String(this);
+		result.append(c);
+		return result;
+	}
+
+	method operator+(int n) : String {
+		String result = new String(this);
+		result.append(n);
+		return result;
+	}
+
+	method operator+(float f) : String {
+		String result = new String(this);
+		result.append(f);
+		return result;
+	}
+
+	method equals(String other) : int {
+		if(other == null || other.count != this.count) {
+			return 0;
+		}
+		for(int i = 0; i < this.count; i++) {
+			if(this.buffer[i] != other.buffer[i]) {
+				return 0;
+			}
+		}
+		return 1;
+	}
+
+	method equals(char[] other) : int {
+		return this.equals(new String(other));
+	}
+
+	// index of the first c, -1 if there is none
+	method indexOf(char c) : int {
+		for(int i = 0; i < this.count; i++) {
+			if(this.buffer[i] == c) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	method substring(int begin, int end) : String {
+		return new String(this.buffer, begin, end - begin);
+	}
+
+	// pieces between the delimiters, an empty string between two delimiters in a row
 	method split(char delim) : String[] {
-		String[] result = new String[](8192);
+		int pieces = 1;
+		for(int i = 0; i < this.count; i++) {
+			if(this.buffer[i] == delim) {
+				pieces++;
+			}
+		}
+
+		String[] result = new String[](pieces);
 
 		int j = 0;
 		int pos = 0;
-		for(int i = 0; i < this.buffer.count; i = i + 1) {
-			if(this.buffer[i] == delim || i == this.buffer.count - 1) {
-				int length = i - pos;
-				result[j] = new String(this.buffer, pos, length);
-				j = j + 1;
+		for(int i = 0; i <= this.count; i++) {
+			if(i == this.count || this.buffer[i] == delim) {
+				result[j++] = new String(this.buffer, pos, i - pos);
 				pos = i + 1;
 			}
 		}
 
 		return result;
-	}
-
-	method append(char[] b) : void {
-		this.append(b, b.count);
-		return;
-	}
-
-	method append(char[] b, int length) : void {
-		this.append(b, 0, length);
-
-		return;
-	}
-
-	method append(char[] b, int offset, int length) : void {
-		this.ensureCapacityInternal(this.count + length);
-		Array.copy(this.buffer, this.count, b, offset, length);
-
-		this.count = this.count + length;
-
-		return;
-	}
-
-	method append(String bb) : void {
-		this.append(bb.getBytes());
-		return;
 	}
 
 	method getBytes() : char[] {
