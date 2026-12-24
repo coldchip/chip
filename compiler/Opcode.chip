@@ -100,14 +100,16 @@ class Opcode {
 	// number of arguments a syscall takes, -1 if there is no such syscall
 	method syscallArgs(int number) : int {
 		switch(number) {
-			case 13, 14, 33, 60, 71, 34555:
+			case 13, 14, 15, 33, 60, 71, 82, 83, 34555:
 				return 0;
-			case 1, 2, 62, 65, 6969, 72, 73, 74, 75, 76, 77:
+			case 1, 2, 16, 62, 65, 6969, 72, 73, 74, 75, 76, 77, 81, 90, 91, 92, 94, 95, 97:
 				return 1;
-			case 70, 34569, 49935:
+			case 70, 93, 96, 34569, 49935:
 				return 2;
 			case 3, 61, 63, 64:
 				return 3;
+			case 80:
+				return 4;
 			case 8000:
 				return 5;
 		}

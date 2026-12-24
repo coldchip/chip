@@ -1,6 +1,6 @@
 import String;
 
-// the program's arguments, environment and exit
+// the program's arguments, environment, time and exit
 class System {
 	// number of arguments after the program's name
 	method argc() : int {
@@ -15,6 +15,16 @@ class System {
 	method getenv(char[] name) : String {
 		char[] value = syscall(73, name) : char[];
 		return value == null ? null : new String(value);
+	}
+
+	// nanoseconds of a clock that only goes forward, for measuring time
+	method nanoTime() : int {
+		return syscall(15) : int;
+	}
+
+	// pauses the program
+	method sleep(int milliseconds) : void {
+		syscall(16, milliseconds) : void;
 	}
 
 	// stops the program with status code

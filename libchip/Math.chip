@@ -1,44 +1,63 @@
+// numbers: minimum, maximum, absolute value, roots, trigonometry, powers
 class Math {
-	method min(int a, int b) :  int {
-		if(a < b) {
-			return a;
-		}
-		return b;
+	const float PI = 3.141592653589793;
+	const float E = 2.718281828459045;
+
+	method min(int a, int b) : int {
+		return a < b ? a : b;
 	}
-	method max(int a, int b) :  int {
-		if(a > b) {
-			return a;
-		}
-		return b;
+
+	method max(int a, int b) : int {
+		return a > b ? a : b;
 	}
-	method sqrt(int n) :  float {
-		float lo = Math.min(1, n); 
-		float hi = Math.max(1, n);
 
-		while(100 * lo * lo < n) {
-			lo = lo * 10;
-		}
-		while(0.01 * hi * hi > n) {
-			hi = hi * 0.1;
-		}
+	method min(float a, float b) : float {
+		return a < b ? a : b;
+	}
 
-		float i = 0;
-		float mid = 0;
-		while(i < 100) {
-			mid = (lo + hi) / 2;
+	method max(float a, float b) : float {
+		return a > b ? a : b;
+	}
 
-			if(mid * mid == n) {
-				return mid;
-			}
-			if(mid * mid > n) {
-				hi = mid;
-			} else {
-				lo = mid;
-			}
+	method abs(int a) : int {
+		return a < 0 ? -a : a;
+	}
 
-			i = i + 1;
-		}
+	method abs(float a) : float {
+		return a < 0.0 ? -a : a;
+	}
 
-		return mid;
+	method sqrt(float x) : float {
+		return syscall(90, x) : float;
+	}
+
+	method sin(float x) : float {
+		return syscall(91, x) : float;
+	}
+
+	method cos(float x) : float {
+		return syscall(92, x) : float;
+	}
+
+	// the angle of the point (x, y) in radians, from -PI to PI
+	method atan2(float y, float x) : float {
+		return syscall(93, y, x) : float;
+	}
+
+	method exp(float x) : float {
+		return syscall(94, x) : float;
+	}
+
+	// natural logarithm
+	method log(float x) : float {
+		return syscall(95, x) : float;
+	}
+
+	method pow(float x, float y) : float {
+		return syscall(96, x, y) : float;
+	}
+
+	method floor(float x) : float {
+		return syscall(97, x) : float;
 	}
 }

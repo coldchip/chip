@@ -324,6 +324,22 @@ void chip_sys_clock_start(slot_t *args, slot_t *top) {
 }
 
 /* seconds since clock_start, which starts the clock if it never ran */
+void chip_sys_nano_time(slot_t *args, slot_t *top) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	result(args, (int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
+}
+
+void chip_sys_sleep(slot_t *args, slot_t *top) {
+	int64_t milliseconds = args[0].i;
+	if(milliseconds > 0) {
+		struct timespec delay = { (time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000 };
+		while(nanosleep(&delay, &delay) != 0) {
+		}
+	}
+	result(args, 0);
+}
+
 void chip_sys_clock_elapsed(slot_t *args, slot_t *top) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);

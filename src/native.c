@@ -1575,7 +1575,7 @@ int main(int argc, char *argv[]) {
 		(char *)(cc && *cc ? cc : "cc"), "-o", (char *)output,
 		"-no-pie", "-s", "-Wl,--gc-sections", "-Wl,--as-needed", "-Wl,-z,noseparate-code",
 		"-Wl,-z,norelro", "-Wl,--build-id=none", "-Wl,--hash-style=gnu", "-Wl,--no-eh-frame-hdr",
-		asm_path, runtime, "-lm", NULL
+		asm_path, runtime, "-lm", "-ldl", NULL
 	};
 
 	int status = run(cc_argv);

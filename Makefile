@@ -2,7 +2,7 @@ CC      ?= cc
 AR      ?= ar
 CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-parameter
-LDLIBS  += -lm
+LDLIBS  += -lm -ldl
 
 # the runtime is linked into every native executable, so it is built for size
 RTFLAGS  = -Os -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-parameter \
@@ -11,9 +11,9 @@ RTFLAGS  = -Os -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-parameter \
 
 COMPILER_SRC = src/main.c src/chip.c src/list.c src/tokenize.c src/parse.c src/parse_expr.c \
                src/type.c src/varscope.c src/semantic.c src/codegen.c src/optimize.c \
-               src/bytecode.c src/interpreter.c src/runtime.c src/runtime_math.c
+               src/bytecode.c src/interpreter.c src/runtime.c src/runtime_math.c src/runtime_window.c
 NATIVE_SRC   = src/native.c src/chip.c src/bytecode.c
-RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_native.c
+RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_window.c src/runtime_native.c
 
 HEADERS      = $(wildcard src/*.h)
 CHIP_SOURCES = $(wildcard compiler/*.chip) $(wildcard libchip/*.chip)

@@ -32,14 +32,78 @@ class Vector<T> {
 		this.items[i] = item;
 	}
 
+	// inserts item at position i, moving the items from i on up by one
+	method insert(int i, T item) : void {
+		if(i < 0 || i > this.count) {
+			System.panic("Vector.insert: index out of bounds");
+		}
+		this.add(item);
+		for(int j = this.count - 1; j > i; j--) {
+			this.items[j] = this.items[j - 1];
+		}
+		this.items[i] = item;
+	}
+
+	// removes the item at position i and returns it
+	method removeAt(int i) : T {
+		T item = get(i);
+		for(int j = i; j < this.count - 1; j++) {
+			this.items[j] = this.items[j + 1];
+		}
+		this.items[--this.count] = null;
+		return item;
+	}
+
+	// removes the first occurrence of item, compared by reference; whether it was there
+	method remove(T item) : int {
+		int i = this.indexOf(item);
+		if(i < 0) {
+			return false;
+		}
+		this.removeAt(i);
+		return true;
+	}
+
+	// position of the first occurrence of item, compared by reference, -1 if none
+	method indexOf(T item) : int {
+		for(int i = 0; i < this.count; i++) {
+			if(this.items[i] == item) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	method contains(T item) : int {
+		return this.indexOf(item) >= 0;
+	}
+
+	method addAll(Vector<T> other) : void {
+		for(int i = 0; i < other.count; i++) {
+			this.add(other.items[i]);
+		}
+	}
+
+	// removes every item that other contains
+	method removeAll(Vector<T> other) : void {
+		int kept = 0;
+		for(int i = 0; i < this.count; i++) {
+			if(!other.contains(this.items[i])) {
+				this.items[kept++] = this.items[i];
+			}
+		}
+		for(int i = kept; i < this.count; i++) {
+			this.items[i] = null;
+		}
+		this.count = kept;
+	}
+
 	method last() : T {
 		return get(this.count - 1);
 	}
 
 	method pop() : T {
-		T item = get(this.count - 1);
-		this.items[--this.count] = null;
-		return item;
+		return this.removeAt(this.count - 1);
 	}
 
 	method size() : int {

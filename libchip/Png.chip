@@ -1,0 +1,447 @@
+import File;
+import String;
+
+// a picture of width * height pixels, row by row, each 0xAARRGGBB
+class Image {
+	int width;
+	int height;
+	int[] pixels;
+
+	method constructor(int width, int height) : void {
+		this.width = width;
+		this.height = height;
+		this.pixels = new int[](width * height);
+	}
+}
+
+/*
+	Reads PNG images of every color type and bit depth, except interlaced
+	ones. Checksums are not verified.
+
+	    Image image = Png.read(new String("icons.png"));
+*/
+class Png {
+	// null if the file cannot be read or is not a PNG image this can decode
+	method read(String path) : Image {
+		char[] data = File.read(path);
+		if(data == null) {
+			return null;
+		}
+		return Png.decode(data);
+	}
+
+	method decode(char[] data) : Image {
+		if(data.count < 8 || Png.u32(data, 0) != 0x89504e47 || Png.u32(data, 4) != 0x0d0a1a0a) {
+			return null;
+		}
+
+		int width = 0;
+		int height = 0;
+		int depth = 0;
+		int colorType = -1;
+		char[] palette = null;
+		char[] alpha = null;
+		String compressed = new String();
+
+		for(int pos = 8; pos + 12 <= data.count; ) {
+			int length = Png.u32(data, pos);
+			int type = Png.u32(data, pos + 4);
+			int start = pos + 8;
+			if(length < 0 || start + length + 4 > data.count) {
+				return null;
+			}
+			switch(type) {
+				case 0x49484452:   // IHDR
+					width = Png.u32(data, start);
+					height = Png.u32(data, start + 4);
+					depth = data[start + 8];
+					colorType = data[start + 9];
+					if(data[start + 12] != 0) {
+						return null;   // interlaced
+					}
+				case 0x504c5445:   // PLTE
+					palette = Png.slice(data, start, length);
+				case 0x74524e53:   // tRNS
+					alpha = Png.slice(data, start, length);
+				case 0x49444154:   // IDAT
+					compressed.append(data, start, length);
+				case 0x49454e44:   // IEND
+					pos = data.count;
+					continue;
+			}
+			pos = start + length + 4;
+		}
+
+		int channels = Png.channels(colorType);
+		if(width <= 0 || height <= 0 || channels == 0 || (colorType == 3 && palette == null)) {
+			return null;
+		}
+
+		int bitsPerPixel = channels * depth;
+		int stride = (width * bitsPerPixel + 7) / 8;
+		Inflater inflater = new Inflater(compressed.buffer, compressed.count);
+		char[] raw = inflater.zlib((stride + 1) * height);
+		if(raw == null || inflater.length != (stride + 1) * height) {
+			return null;
+		}
+		Png.unfilter(raw, stride, height, (bitsPerPixel + 7) / 8);
+
+		Image image = new Image(width, height);
+		for(int y = 0; y < height; y++) {
+			int row = y * (stride + 1) + 1;
+			for(int x = 0; x < width; x++) {
+				image.pixels[y * width + x] = Png.pixel(raw, row, x, depth, colorType, palette, alpha);
+			}
+		}
+		return image;
+	}
+
+	// big-endian u32 at data[pos]
+	method u32(char[] data, int pos) : int {
+		return data[pos] << 24 | data[pos + 1] << 16 | data[pos + 2] << 8 | data[pos + 3];
+	}
+
+	method slice(char[] data, int start, int length) : char[] {
+		char[] part = new char[](length);
+		for(int i = 0; i < length; i++) {
+			part[i] = data[start + i];
+		}
+		return part;
+	}
+
+	// samples per pixel of a color type, 0 for an unknown one
+	method channels(int colorType) : int {
+		switch(colorType) {
+			case 0, 3:
+				return 1;   // gray, palette index
+			case 4:
+				return 2;   // gray and alpha
+			case 2:
+				return 3;   // red, green, blue
+			case 6:
+				return 4;   // red, green, blue, alpha
+		}
+		return 0;
+	}
+
+	// undoes the filter each row starts with; bpp is the bytes per pixel, at least 1
+	method unfilter(char[] raw, int stride, int height, int bpp) : void {
+		for(int y = 0; y < height; y++) {
+			int row = y * (stride + 1);
+			int filter = raw[row];
+			for(int i = 1; i <= stride; i++) {
+				int a = i > bpp ? raw[row + i - bpp] : 0;
+				int b = y > 0 ? raw[row - stride - 1 + i] : 0;
+				int c = i > bpp && y > 0 ? raw[row - stride - 1 + i - bpp] : 0;
+				int predicted = 0;
+				switch(filter) {
+					case 1:
+						predicted = a;
+					case 2:
+						predicted = b;
+					case 3:
+						predicted = (a + b) / 2;
+					case 4:
+						predicted = Png.paeth(a, b, c);
+				}
+				raw[row + i] = <char>(raw[row + i] + predicted);
+			}
+		}
+	}
+
+	// of the left, upper and upper left bytes, the one closest to left + upper - upper left
+	method paeth(int a, int b, int c) : int {
+		int p = a + b - c;
+		int pa = p > a ? p - a : a - p;
+		int pb = p > b ? p - b : b - p;
+		int pc = p > c ? p - c : c - p;
+		if(pa <= pb && pa <= pc) {
+			return a;
+		}
+		return pb <= pc ? b : c;
+	}
+
+	// sample number i of a row, scaled to 8 bits; 16-bit samples keep their high byte
+	method sample(char[] raw, int row, int i, int depth) : int {
+		if(depth == 8) {
+			return raw[row + i];
+		}
+		if(depth == 16) {
+			return raw[row + i * 2];
+		}
+		int perByte = 8 / depth;
+		int value = (raw[row + i / perByte] >> ((perByte - 1 - i % perByte) * depth)) & ((1 << depth) - 1);
+		return value * 255 / ((1 << depth) - 1);
+	}
+
+	method pixel(char[] raw, int row, int x, int depth, int colorType, char[] palette, char[] alpha) : int {
+		switch(colorType) {
+			case 0:
+				int gray = Png.sample(raw, row, x, depth);
+				return 0xff000000 | gray << 16 | gray << 8 | gray;
+			case 2:
+				return 0xff000000 | Png.sample(raw, row, x * 3, depth) << 16 | Png.sample(raw, row, x * 3 + 1, depth) << 8 | Png.sample(raw, row, x * 3 + 2, depth);
+			case 3:
+				// the index is not scaled
+				int perByte = 8 / depth;
+				int index = depth == 8 ? raw[row + x] : (raw[row + x / perByte] >> ((perByte - 1 - x % perByte) * depth)) & ((1 << depth) - 1);
+				if(index * 3 + 2 >= palette.count) {
+					return 0;
+				}
+				int a = alpha != null && index < alpha.count ? alpha[index] : 255;
+				return a << 24 | palette[index * 3] << 16 | palette[index * 3 + 1] << 8 | palette[index * 3 + 2];
+			case 4:
+				int value = Png.sample(raw, row, x * 2, depth);
+				return Png.sample(raw, row, x * 2 + 1, depth) << 24 | value << 16 | value << 8 | value;
+		}
+		return Png.sample(raw, row, x * 4 + 3, depth) << 24 | Png.sample(raw, row, x * 4, depth) << 16 | Png.sample(raw, row, x * 4 + 1, depth) << 8 | Png.sample(raw, row, x * 4 + 2, depth);
+	}
+}
+
+/*
+	Decompresses zlib data (RFC 1950 around RFC 1951 deflate), the format
+	of PNG image data. Huffman codes are decoded a bit at a time, like
+	zlib's puff.c.
+*/
+class Inflater {
+	char[] input;
+	int size;
+	int pos;
+	int bitBuffer;
+	int bitCount;
+
+	char[] output;
+	int length;
+
+	method constructor(char[] input, int size) : void {
+		this.input = input;
+		this.size = size;
+	}
+
+	// the decompressed data, at least 'expected' bytes long with this.length used; null if it is corrupt
+	method zlib(int expected) : char[] {
+		if(this.size < 2 || (this.input[0] & 0x0f) != 8 || (this.input[0] << 8 | this.input[1]) % 31 != 0 || (this.input[1] & 0x20) != 0) {
+			return null;
+		}
+		this.pos = 2;
+		this.output = new char[](expected > 0 ? expected : 1024);
+		this.length = 0;
+
+		int last = 0;
+		while(!last) {
+			last = this.bits(1);
+			int type = this.bits(2);
+			int ok = 0;
+			switch(type) {
+				case 0:
+					ok = this.stored();
+				case 1:
+					ok = this.fixed();
+				case 2:
+					ok = this.dynamic();
+			}
+			if(!ok) {
+				return null;
+			}
+		}
+		return this.output;
+	}
+
+	// the next n bits, least significant first; 0 bits past the end, which a later check catches
+	method bits(int n) : int {
+		while(this.bitCount < n) {
+			int next = this.pos < this.size ? this.input[this.pos] : 0;
+			this.pos++;
+			this.bitBuffer |= next << this.bitCount;
+			this.bitCount += 8;
+		}
+		int value = this.bitBuffer & ((1 << n) - 1);
+		this.bitBuffer >>= n;
+		this.bitCount -= n;
+		return value;
+	}
+
+	method put(int byte) : void {
+		if(this.length == this.output.count) {
+			char[] bigger = new char[](this.length * 2);
+			for(int i = 0; i < this.length; i++) {
+				bigger[i] = this.output[i];
+			}
+			this.output = bigger;
+		}
+		this.output[this.length++] = <char>byte;
+	}
+
+	method stored() : int {
+		this.bitBuffer = 0;
+		this.bitCount = 0;
+		if(this.pos + 4 > this.size) {
+			return 0;
+		}
+		int n = this.input[this.pos] | this.input[this.pos + 1] << 8;
+		int complement = this.input[this.pos + 2] | this.input[this.pos + 3] << 8;
+		this.pos += 4;
+		if(n != (~complement & 0xffff) || this.pos + n > this.size) {
+			return 0;
+		}
+		for(int i = 0; i < n; i++) {
+			this.put(this.input[this.pos++]);
+		}
+		return 1;
+	}
+
+	method fixed() : int {
+		int[] lengths = new int[](288 + 30);
+		for(int i = 0; i < 288; i++) {
+			lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+		}
+		for(int i = 0; i < 30; i++) {
+			lengths[288 + i] = 5;
+		}
+		return this.codes(new Huffman(lengths, 0, 288), new Huffman(lengths, 288, 30));
+	}
+
+	method dynamic() : int {
+		int nlengths = this.bits(5) + 257;
+		int ndistances = this.bits(5) + 1;
+		int ncodes = this.bits(4) + 4;
+		if(nlengths > 286 || ndistances > 30) {
+			return 0;
+		}
+
+		// the code lengths of the code that encodes the code lengths, in this order
+		char[] order = "\x10\x11\x12\x00\x08\x07\x09\x06\x0a\x05\x0b\x04\x0c\x03\x0d\x02\x0e\x01\x0f";
+		int[] lengths = new int[](nlengths + ndistances);
+		int[] codeLengths = new int[](19);
+		for(int i = 0; i < ncodes; i++) {
+			codeLengths[order[i]] = this.bits(3);
+		}
+		Huffman lengthCode = new Huffman(codeLengths, 0, 19);
+
+		for(int i = 0; i < nlengths + ndistances; ) {
+			int symbol = lengthCode.decode(this);
+			if(symbol < 0) {
+				return 0;
+			}
+			if(symbol < 16) {
+				lengths[i++] = symbol;
+				continue;
+			}
+			int repeat;
+			int value = 0;
+			if(symbol == 16) {
+				if(i == 0) {
+					return 0;
+				}
+				value = lengths[i - 1];
+				repeat = 3 + this.bits(2);
+			} else if(symbol == 17) {
+				repeat = 3 + this.bits(3);
+			} else {
+				repeat = 11 + this.bits(7);
+			}
+			if(i + repeat > nlengths + ndistances) {
+				return 0;
+			}
+			for(int r = 0; r < repeat; r++) {
+				lengths[i++] = value;
+			}
+		}
+		return this.codes(new Huffman(lengths, 0, nlengths), new Huffman(lengths, nlengths, ndistances));
+	}
+
+	// the symbols of a block until its end code; lengths 3 to 258 and distances 1 to 32768 copy earlier bytes
+	method codes(Huffman literals, Huffman distances) : int {
+		for(;;) {
+			int symbol = literals.decode(this);
+			if(symbol < 0 || symbol > 285) {
+				return 0;
+			}
+			if(symbol < 256) {
+				this.put(symbol);
+				continue;
+			}
+			if(symbol == 256) {
+				return this.pos <= this.size;
+			}
+
+			// the length codes 257 to 284 have (code - 261) / 4 extra bits from 265 on, 285 is 258
+			int code = symbol - 257;
+			int length = 3;
+			for(int c = 0; c < code; c++) {
+				length += 1 << Inflater.lengthExtra(c);
+			}
+			if(code == 28) {
+				length = 258;
+			} else {
+				length += this.bits(Inflater.lengthExtra(code));
+			}
+
+			int d = distances.decode(this);
+			if(d < 0 || d > 29) {
+				return 0;
+			}
+			int distance = 1;
+			for(int c = 0; c < d; c++) {
+				distance += 1 << Inflater.distanceExtra(c);
+			}
+			distance += this.bits(Inflater.distanceExtra(d));
+			if(distance > this.length) {
+				return 0;
+			}
+			for(int i = 0; i < length; i++) {
+				this.put(this.output[this.length - distance]);
+			}
+		}
+	}
+
+	method lengthExtra(int code) : int {
+		return code < 8 || code == 28 ? 0 : (code - 4) / 4;
+	}
+
+	method distanceExtra(int code) : int {
+		return code < 4 ? 0 : (code - 2) / 2;
+	}
+}
+
+// a canonical Huffman code given by the code length of each symbol
+class Huffman {
+	int[] counts;    // number of codes of each length, 1 to 15
+	int[] symbols;   // the symbols in code order
+
+	method constructor(int[] lengths, int offset, int n) : void {
+		this.counts = new int[](16);
+		this.symbols = new int[](n);
+		for(int i = 0; i < n; i++) {
+			this.counts[lengths[offset + i]]++;
+		}
+		int[] next = new int[](16);
+		for(int length = 1; length < 16; length++) {
+			next[length] = next[length - 1] + (length > 1 ? this.counts[length - 1] : 0);
+		}
+		for(int i = 0; i < n; i++) {
+			int length = lengths[offset + i];
+			if(length > 0) {
+				this.symbols[next[length]++] = i;
+			}
+		}
+	}
+
+	// the next symbol, -1 if the bits are no code
+	method decode(Inflater in) : int {
+		int code = 0;
+		int first = 0;
+		int index = 0;
+		for(int length = 1; length < 16; length++) {
+			code |= in.bits(1);
+			int count = this.counts[length];
+			if(code - count < first) {
+				return this.symbols[index + code - first];
+			}
+			index += count;
+			first = (first + count) << 1;
+			code <<= 1;
+		}
+		return -1;
+	}
+}
