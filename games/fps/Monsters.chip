@@ -40,6 +40,9 @@ class Monster extends Thing {
 	int walk;
 	int sees;
 	int stuck;
+	// ticks left of stepping sideways, and to which side
+	int dodge;
+	int dodgeSide;
 	float aimAngle;
 
 	method constructor(int type) : void {
@@ -247,6 +250,18 @@ class Monster extends Thing {
 		}
 		mx = mx / length * speed;
 		my = my / length * speed;
+		// now and then a monster in sight steps aside, and one that is blocked tries going around
+		if(this.dodge == 0 && this.sees && this.type != BOSS && world.random.nextInt(90) == 0) {
+			this.dodge = 15 + world.random.nextInt(20);
+			this.dodgeSide = world.random.nextInt(2) * 2 - 1;
+		}
+		if(this.dodge > 0) {
+			this.dodge--;
+			float sx = -my * this.dodgeSide;
+			float sy = mx * this.dodgeSide;
+			mx = (mx + sx * 2.0) / 3.0;
+			my = (my + sy * 2.0) / 3.0;
+		}
 		int moved = false;
 		if(!level.blocked(this.x + mx, this.y, this.radius) && !world.bumps(this, this.x + mx, this.y)) {
 			this.x += mx;
@@ -258,6 +273,12 @@ class Monster extends Thing {
 		}
 		if(!moved) {
 			this.stuck = 30;
+			if(this.dodge == 0) {
+				this.dodge = 10 + world.random.nextInt(15);
+				this.dodgeSide = world.random.nextInt(2) * 2 - 1;
+			} else {
+				this.dodgeSide = -this.dodgeSide;
+			}
 		}
 	}
 

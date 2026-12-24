@@ -547,7 +547,7 @@ class Textures {
 				float wx = x + Math.sin(phase + y * 0.19) * 3.0;
 				float wy = y + Math.cos(phase + x * 0.17) * 3.0;
 				float n = Noise.fractal(wx + 64.0, wy + 64.0, 16, 64, seed);
-				image.set(x, y, Palette.color(ramp, 0.25 + n * 0.6));
+				image.set(x, y, Palette.color(ramp, 0.18 + n * 0.55));
 			}
 		}
 		return image;
