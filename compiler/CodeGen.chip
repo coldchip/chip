@@ -1,0 +1,579 @@
+import String;
+import Convert;
+import Vector;
+import Node;
+import Type;
+import Opcode;
+import Optimizer;
+import Program;
+import Errors;
+
+// an instruction before assembly; jumps refer to a label instead of an address
+class Instruction {
+	int op;
+	int operand;
+	int label;       // jump target, -1 for other instructions
+}
+
+class Loop {
+	int breakLabel;
+	int continueLabel;
+}
+
+/*
+	Walks the checked syntax tree and emits bytecode, one method at a time.
+	A method is generated the first time a call to it is generated,
+	starting from Main.main(), so unused library methods are left out.
+*/
+class CodeGen {
+	Vector<Instruction> code;    // the method being generated
+	IntVector labels;            // label -> index of the instruction it marks
+	Vector<Loop> loops;
+	Vector<Method> methods;      // the method table, by index
+	Program program;
+
+	method generate(Method entry, int optimize) : Program {
+		this.code = new Vector<Instruction>();
+		this.labels = new IntVector();
+		this.loops = new Vector<Loop>();
+		this.methods = new Vector<Method>();
+		this.program = new Program();
+
+		methodIndex(entry);
+
+		// generating a method can add the methods it calls to the table
+		for(int i = 0; i < this.methods.size(); i++) {
+			generateMethod(this.methods.get(i), optimize);
+		}
+
+		this.program.entry = entry.index;
+		return this.program;
+	}
+
+	method generateMethod(Method generated, int optimize) : void {
+		this.code.clear();
+		this.labels.clear();
+		this.loops.clear();
+
+		statement(generated.decl.body);
+
+		// falling off the end returns 0, 0.0 or null
+		emit(Opcode.PUSH, 0);
+		emit(Opcode.RET);
+
+		if(optimize) {
+			Optimizer optimizer = new Optimizer();
+			optimizer.optimize(this.code, this.labels);
+		}
+
+		this.program.addMethod(generated.signature, this.code, this.labels, generated.nparams() + 1, generated.nlocals);
+	}
+
+	/*
+		emitting
+	*/
+
+	method emit(int op, int operand) : Instruction {
+		Instruction instruction = new Instruction();
+		instruction.op = op;
+		instruction.operand = operand;
+		instruction.label = -1;
+		this.code.add(instruction);
+		return instruction;
+	}
+
+	method emit(int op) : void {
+		emit(op, 0);
+	}
+
+	method newLabel() : int {
+		this.labels.add(-1);
+		return this.labels.size() - 1;
+	}
+
+	method placeLabel(int label) : void {
+		this.labels.set(label, this.code.size());
+	}
+
+	method emitJump(int op, int label) : void {
+		emit(op, 0).label = label;
+	}
+
+	method methodIndex(Method called) : int {
+		if(called.index < 0) {
+			called.index = this.methods.size();
+			this.methods.add(called);
+		}
+		return called.index;
+	}
+
+	/*
+		conversions and operators
+	*/
+
+	method isByteArray(Type array) : int {
+		return array.element.kind == Type.CHAR;
+	}
+
+	method convert(Type from, Type to) : void {
+		if(from == to) {
+			return;
+		}
+		switch(to.kind) {
+			case Type.FLOAT:
+				if(from.isInteger()) {
+					emit(Opcode.I2F);
+				}
+			case Type.INT:
+				if(from.kind == Type.FLOAT) {
+					emit(Opcode.F2I);
+				} else if(from.isReference()) {
+					emit(Opcode.R2I);
+				}
+			case Type.CHAR:
+				if(from.kind == Type.FLOAT) {
+					emit(Opcode.F2I);
+				}
+				emit(Opcode.I2C);
+		}
+		// null to a reference type: nothing to do
+	}
+
+	method binaryOperator(int kind, Type ty) : void {
+		int f = ty.kind == Type.FLOAT;
+
+		switch(kind) {
+			case Node.ADD:
+				emit(f ? Opcode.FADD : Opcode.ADD);
+			case Node.SUB:
+				emit(f ? Opcode.FSUB : Opcode.SUB);
+			case Node.MUL:
+				emit(f ? Opcode.FMUL : Opcode.MUL);
+			case Node.DIV:
+				emit(f ? Opcode.FDIV : Opcode.DIV);
+			case Node.MOD:
+				emit(f ? Opcode.FMOD : Opcode.MOD);
+			case Node.BITAND:
+				emit(Opcode.AND);
+			case Node.BITOR:
+				emit(Opcode.OR);
+			case Node.BITXOR:
+				emit(Opcode.XOR);
+			case Node.SHL:
+				emit(Opcode.SHL);
+			case Node.SHR:
+				emit(Opcode.SHR);
+			case Node.EQ:
+				emit(f ? Opcode.FEQ : Opcode.EQ);
+			case Node.NE:
+				emit(f ? Opcode.FNE : Opcode.NE);
+			case Node.LT:
+				emit(f ? Opcode.FLT : Opcode.LT);
+			case Node.LE:
+				emit(f ? Opcode.FLE : Opcode.LE);
+			case Node.GT:
+				emit(f ? Opcode.FGT : Opcode.GT);
+			case Node.GE:
+				emit(f ? Opcode.FGE : Opcode.GE);
+			default:
+				Errors.fatal(new String("internal error: no instruction for operator ") + kind);
+		}
+	}
+
+	/*
+		conditions: jump to label when the condition is when. && || and !
+		become jumps instead of 0/1 values.
+	*/
+	method jump(Node node, int label, int when) : void {
+		switch(node.kind) {
+			case Node.NOT:
+				jump(node.body, label, !when);
+			case Node.AND:
+				if(when) {
+					int skip = newLabel();
+					jump(node.left, skip, 0);
+					jump(node.right, label, 1);
+					placeLabel(skip);
+				} else {
+					jump(node.left, label, 0);
+					jump(node.right, label, 0);
+				}
+			case Node.OR:
+				if(when) {
+					jump(node.left, label, 1);
+					jump(node.right, label, 1);
+				} else {
+					int skip = newLabel();
+					jump(node.left, skip, 1);
+					jump(node.right, label, 0);
+					placeLabel(skip);
+				}
+			case Node.NUMBER:
+				if((node.value != 0) == when) {
+					emitJump(Opcode.JMP, label);
+				}
+			default:
+				expression(node);
+				emitJump(when ? Opcode.JNZ : Opcode.JZ, label);
+		}
+	}
+
+	/*
+		assignments
+	*/
+
+	// pushes what a store to target needs below the value: the object, or the array and index
+	method pushTarget(Node target) : void {
+		switch(target.kind) {
+			case Node.MEMBER:
+				expression(target.body);
+			case Node.INDEX:
+				expression(target.body);
+				expression(target.index);
+		}
+	}
+
+	// copies the value on top of the stack below the target's operands
+	method dupUnderTarget(Node target) : void {
+		switch(target.kind) {
+			case Node.MEMBER:
+				emit(Opcode.DUP_X1);
+			case Node.INDEX:
+				emit(Opcode.DUP_X2);
+			default:
+				emit(Opcode.DUP);
+		}
+	}
+
+	// stores the value on top of the stack, the target's operands are below it
+	method store(Node target) : void {
+		switch(target.kind) {
+			case Node.VARIABLE:
+				emit(Opcode.STORE, target.offset);
+			case Node.MEMBER:
+				emit(Opcode.PUTFIELD, target.offset);
+			case Node.INDEX:
+				emit(isByteArray(target.body.ty) ? Opcode.BASTORE : Opcode.ASTORE);
+			default:
+				Errors.fatal(new String("internal error: store to node ") + target.kind);
+		}
+	}
+
+	method assign(Node node) : void {
+		pushTarget(node.left);
+		expression(node.right);
+		dupUnderTarget(node.left);
+		store(node.left);
+	}
+
+	/*
+		x op= y, ++x, x++: the target's object and index are evaluated once
+
+		    a[i] += y    a i dup2 aload y add dup_x2 astore
+		    a[i]++       a i dup2 aload dup_x2 push_1 add astore
+	*/
+	method compound(Node node) : void {
+		Node target = node.left;
+		Type ty = target.ty;
+
+		pushTarget(target);
+		switch(target.kind) {
+			case Node.VARIABLE:
+				emit(Opcode.LOAD, target.offset);
+			case Node.MEMBER:
+				emit(Opcode.DUP);
+				emit(Opcode.GETFIELD, target.offset);
+			case Node.INDEX:
+				emit(Opcode.DUP2);
+				emit(isByteArray(target.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
+		}
+
+		if(node.postfix) {
+			dupUnderTarget(target);
+		}
+
+		if(node.function != null) {
+			// an operator method, e.g. String.operator+
+			expression(node.right);
+			emit(Opcode.CALL, methodIndex(node.function));
+			convert(node.function.type, ty);
+		} else {
+			Type common = node.right.ty;
+			convert(ty, common);
+			expression(node.right);
+			binaryOperator(node.op, common);
+			convert(common, ty);
+		}
+
+		if(!node.postfix) {
+			dupUnderTarget(target);
+		}
+
+		store(target);
+	}
+
+	/*
+		expressions, each pushes exactly one value
+	*/
+
+	method arguments(Node args) : void {
+		for(int i = 0; i < args.size(); i++) {
+			expression(args.get(i));
+		}
+	}
+
+	method expression(Node node) : void {
+		switch(node.kind) {
+			case Node.NUMBER, Node.CHAR:
+				emit(Opcode.PUSH, node.value);
+			case Node.FLOAT:
+				emit(Opcode.FPUSH, Convert.bits(node.fvalue));
+			case Node.STRING:
+				emit(Opcode.LDC, this.program.constantIndex(node.token.text));
+			case Node.NULL:
+				emit(Opcode.PUSH, 0);
+			case Node.VARIABLE:
+				emit(Opcode.LOAD, node.offset);
+			case Node.ASSIGN:
+				assign(node);
+			case Node.COMPOUND:
+				compound(node);
+			case Node.TERNARY:
+				int alternate = newLabel();
+				int end = newLabel();
+				jump(node.condition, alternate, 0);
+				expression(node.left);
+				emitJump(Opcode.JMP, end);
+				placeLabel(alternate);
+				expression(node.right);
+				placeLabel(end);
+			case Node.AND, Node.OR:
+				int isFalse = newLabel();
+				int end = newLabel();
+				jump(node, isFalse, 0);
+				emit(Opcode.PUSH, 1);
+				emitJump(Opcode.JMP, end);
+				placeLabel(isFalse);
+				emit(Opcode.PUSH, 0);
+				placeLabel(end);
+			case Node.NOT:
+				expression(node.body);
+				emit(Opcode.PUSH, 0);
+				emit(Opcode.EQ);
+			case Node.EQ, Node.NE, Node.LT, Node.LE, Node.GT, Node.GE:
+				expression(node.left);
+				expression(node.right);
+				binaryOperator(node.kind, node.left.ty);
+			case Node.ADD, Node.SUB, Node.MUL, Node.DIV, Node.MOD, Node.BITAND, Node.BITOR, Node.BITXOR, Node.SHL, Node.SHR:
+				expression(node.left);
+				expression(node.right);
+				binaryOperator(node.kind, node.ty);
+			case Node.NEG:
+				expression(node.body);
+				emit(node.ty.kind == Type.FLOAT ? Opcode.FNEG : Opcode.NEG);
+			case Node.BITNOT:
+				expression(node.body);
+				emit(Opcode.NOT);
+			case Node.CAST:
+				expression(node.body);
+				convert(node.body.ty, node.ty);
+			case Node.MEMBER:
+				expression(node.body);
+				if(node.body.ty.kind == Type.ARRAY) {
+					emit(Opcode.ALEN);
+				} else {
+					emit(Opcode.GETFIELD, node.offset);
+				}
+			case Node.INDEX:
+				expression(node.body);
+				expression(node.index);
+				emit(isByteArray(node.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
+			case Node.CALL:
+				if(node.body == null) {
+					emit(Opcode.LOAD, 0);       // foo() is this.foo()
+				} else if(node.body.isClass) {
+					emit(Opcode.PUSH, 0);       // Console.write(): no object, this is null
+				} else {
+					expression(node.body);
+				}
+				arguments(node.args);
+				emit(Opcode.CALL, methodIndex(node.function));
+			case Node.NEW:
+				// Vector<String> objects have the layout of Vector
+				emit(Opcode.NEW, node.ty.base().nfields);
+				if(node.function != null) {
+					emit(Opcode.DUP);
+					arguments(node.args);
+					emit(Opcode.CALL, methodIndex(node.function));
+					emit(Opcode.POP);
+				}
+			case Node.NEWARRAY:
+				expression(node.args);
+				emit(Opcode.NEWARRAY, isByteArray(node.ty) ? Opcode.ARRAY_BYTES : Opcode.ARRAY_SLOTS);
+			case Node.SYSCALL:
+				arguments(node.args);
+				emit(Opcode.SYSCALL, node.value);
+			default:
+				Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in codegen");
+		}
+	}
+
+	/*
+		statements
+	*/
+
+	method pushLoop(int breakLabel, int continueLabel) : void {
+		Loop loop = new Loop();
+		loop.breakLabel = breakLabel;
+		loop.continueLabel = continueLabel;
+		this.loops.add(loop);
+	}
+
+	// x++ whose value is thrown away is the cheaper ++x
+	method discard(Node node) : void {
+		if(node.kind == Node.COMPOUND) {
+			node.postfix = 0;
+		}
+		expression(node);
+		emit(Opcode.POP);
+	}
+
+	method statement(Node node) : void {
+		switch(node.kind) {
+			case Node.BLOCK:
+				for(int i = 0; i < node.size(); i++) {
+					statement(node.get(i));
+				}
+			case Node.DECL:
+				// variables without an initializer start as 0, 0.0 or null
+				if(node.body != null) {
+					expression(node.body);
+				} else {
+					emit(Opcode.PUSH, 0);
+				}
+				emit(Opcode.STORE, node.offset);
+			case Node.EXPR:
+				discard(node.body);
+			case Node.IF:
+				int alternate = newLabel();
+				jump(node.condition, alternate, 0);
+				statement(node.body);
+				if(node.alternate != null) {
+					int end = newLabel();
+					emitJump(Opcode.JMP, end);
+					placeLabel(alternate);
+					statement(node.alternate);
+					placeLabel(end);
+				} else {
+					placeLabel(alternate);
+				}
+			case Node.WHILE:
+				// the condition is at the bottom, so each iteration takes one jump
+				int body = newLabel();
+				int check = newLabel();
+				int end = newLabel();
+				emitJump(Opcode.JMP, check);
+				placeLabel(body);
+				pushLoop(end, check);
+				statement(node.body);
+				this.loops.pop();
+				placeLabel(check);
+				jump(node.condition, body, 1);
+				placeLabel(end);
+			case Node.DO:
+				int body = newLabel();
+				int check = newLabel();
+				int end = newLabel();
+				placeLabel(body);
+				pushLoop(end, check);
+				statement(node.body);
+				this.loops.pop();
+				placeLabel(check);
+				jump(node.condition, body, 1);
+				placeLabel(end);
+			case Node.FOR:
+				int body = newLabel();
+				int increment = newLabel();
+				int check = newLabel();
+				int end = newLabel();
+				if(node.init != null) {
+					statement(node.init);
+				}
+				emitJump(Opcode.JMP, check);
+				placeLabel(body);
+				pushLoop(end, increment);
+				statement(node.body);
+				this.loops.pop();
+				placeLabel(increment);
+				if(node.increment != null) {
+					discard(node.increment);
+				}
+				placeLabel(check);
+				if(node.condition != null) {
+					jump(node.condition, body, 1);
+				} else {
+					emitJump(Opcode.JMP, body);
+				}
+				placeLabel(end);
+			case Node.SWITCH:
+				switchStatement(node);
+			case Node.BREAK:
+				emitJump(Opcode.JMP, this.loops.last().breakLabel);
+			case Node.CONTINUE:
+				emitJump(Opcode.JMP, this.loops.last().continueLabel);
+			case Node.RETURN:
+				if(node.body != null) {
+					expression(node.body);
+				} else {
+					emit(Opcode.PUSH, 0);
+				}
+				emit(Opcode.RET);
+			default:
+				Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in statement");
+		}
+	}
+
+	/*
+		    <x> dup push 1 eq jnz L1 dup push 2 eq jnz L2 pop jmp Ldefault
+		L1: pop <case 1> jmp end
+		L2: pop <case 2> jmp end
+		Ldefault: <default>
+		end:
+	*/
+	method switchStatement(Node node) : void {
+		IntVector caseLabels = new IntVector();
+		int end = newLabel();
+		int missing = end;
+
+		expression(node.condition);
+		for(int c = 0; c < node.size(); c++) {
+			Node label = node.get(c);
+			caseLabels.add(newLabel());
+			if(label.args.size() == 0) {
+				missing = caseLabels.get(c);
+			}
+			for(int v = 0; v < label.args.size(); v++) {
+				emit(Opcode.DUP);
+				emit(Opcode.PUSH, label.args.get(v).value);
+				emit(Opcode.EQ);
+				emitJump(Opcode.JNZ, caseLabels.get(c));
+			}
+		}
+		emit(Opcode.POP);
+		emitJump(Opcode.JMP, missing);
+
+		// break leaves the switch, continue still goes to the enclosing loop
+		pushLoop(end, this.loops.size() > 0 ? this.loops.last().continueLabel : -1);
+		for(int c = 0; c < node.size(); c++) {
+			Node label = node.get(c);
+			placeLabel(caseLabels.get(c));
+			if(label.args.size() > 0) {
+				emit(Opcode.POP);
+			}
+			statement(label.body);
+			emitJump(Opcode.JMP, end);
+		}
+		this.loops.pop();
+		placeLabel(end);
+	}
+}

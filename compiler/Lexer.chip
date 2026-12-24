@@ -1,0 +1,251 @@
+import String;
+import Array;
+import Convert;
+import Vector;
+import Token;
+import Errors;
+
+// turns source text into tokens, decoding the escapes of string and char literals
+class Lexer {
+	String file;
+	char[] input;      // the source and a few zero bytes, so looking ahead never runs past the end
+	int pos;
+	int line;
+	Vector<Token> tokens;
+
+	method tokenize(String file, char[] source) : Vector<Token> {
+		this.file = file;
+		this.input = new char[](source.count + 4);
+		Array.copy(this.input, source, source.count);
+		this.pos = 0;
+		this.line = 1;
+		this.tokens = new Vector<Token>();
+
+		while(peek(0) != 0) {
+			char c = peek(0);
+			int start = this.pos;
+
+			if(c == '\n') {
+				this.line++;
+				this.pos++;
+			} else if(c == ' ' || c == '\t' || c == '\r' || c == '\x0c' || c == '\x0b') {
+				this.pos++;
+			} else if(c == '/' && peek(1) == '/') {
+				while(peek(0) != 0 && peek(0) != '\n') {
+					this.pos++;
+				}
+			} else if(c == '/' && peek(1) == '*') {
+				skipComment();
+			} else if(isNameStart(c)) {
+				while(isNameStart(peek(0)) || isDigit(peek(0))) {
+					this.pos++;
+				}
+				add(Token.IDENTIFIER, start);
+			} else if(isDigit(c)) {
+				number(start);
+			} else if(c == '"') {
+				string();
+			} else if(c == '\'') {
+				character();
+			} else {
+				int length = punctuator();
+				if(length == 0) {
+					unexpected(c);
+				}
+				this.pos += length;
+				add(Token.PUNCTUATION, start);
+			}
+		}
+
+		this.tokens.add(new Token(Token.EOF, new String(), this.file, this.line));
+		return this.tokens;
+	}
+
+	method peek(int ahead) : char {
+		return this.input[this.pos + ahead];
+	}
+
+	// a token spelled like the source from start to here
+	method add(int kind, int start) : void {
+		this.tokens.add(new Token(kind, new String(this.input, start, this.pos - start), this.file, this.line));
+	}
+
+	method fail(int line, String message) : void {
+		Errors.at(this.file, line, message);
+	}
+
+	method fail(char[] message) : void {
+		fail(this.line, new String(message));
+	}
+
+	method skipComment() : void {
+		int first = this.line;
+		this.pos += 2;
+		while(!(peek(0) == '*' && peek(1) == '/')) {
+			if(peek(0) == 0) {
+				fail(first, new String("unterminated comment"));
+			}
+			if(peek(0) == '\n') {
+				this.line++;
+			}
+			this.pos++;
+		}
+		this.pos += 2;
+	}
+
+	method number(int start) : void {
+		if(peek(0) == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
+			this.pos += 2;
+			while(isHexDigit(peek(0))) {
+				this.pos++;
+			}
+			if(this.pos - start == 2) {
+				fail("hex literal needs digits");
+			}
+		} else if(peek(0) == '0' && (peek(1) == 'b' || peek(1) == 'B')) {
+			this.pos += 2;
+			while(peek(0) == '0' || peek(0) == '1') {
+				this.pos++;
+			}
+			if(this.pos - start == 2) {
+				fail("binary literal needs digits");
+			}
+		} else {
+			while(isDigit(peek(0))) {
+				this.pos++;
+			}
+			// a fraction only if a digit follows the dot, so 1.foo stays a member access
+			if(peek(0) == '.' && isDigit(peek(1))) {
+				this.pos++;
+				while(isDigit(peek(0))) {
+					this.pos++;
+				}
+			}
+		}
+
+		if(isNameStart(peek(0)) || isDigit(peek(0))) {
+			fail(this.line, new String("invalid number '") + new String(this.input, start, this.pos - start + 1) + "'");
+		}
+		add(Token.NUMBER, start);
+	}
+
+	method string() : void {
+		String value = new String();
+		this.pos++;
+		while(peek(0) != '"') {
+			if(peek(0) == 0 || peek(0) == '\n') {
+				fail("unterminated string");
+			}
+			value.append(readChar());
+		}
+		this.pos++;
+		this.tokens.add(new Token(Token.STRING, value, this.file, this.line));
+	}
+
+	method character() : void {
+		this.pos++;
+		if(peek(0) == '\'' || peek(0) == 0 || peek(0) == '\n') {
+			fail("empty character literal");
+		}
+		String value = new String();
+		value.append(readChar());
+		if(peek(0) != '\'') {
+			fail("character literal must contain exactly one character");
+		}
+		this.pos++;
+		this.tokens.add(new Token(Token.CHAR, value, this.file, this.line));
+	}
+
+	// one possibly escaped character of a string or char literal
+	method readChar() : char {
+		char c = peek(0);
+		if(c != '\\') {
+			this.pos++;
+			return c;
+		}
+
+		char escape = peek(1);
+		this.pos += 2;
+		switch(escape) {
+			case 'n':
+				return '\n';
+			case 'r':
+				return '\r';
+			case 't':
+				return '\t';
+			case '0':
+				return '\0';
+			case '\\':
+				return '\\';
+			case '\'':
+				return '\'';
+			case '"':
+				return '"';
+			case 'x':
+				if(!isHexDigit(peek(0)) || !isHexDigit(peek(1))) {
+					fail("\\x needs two hex digits");
+				}
+				char value = <char>(hexValue(peek(0)) * 16 + hexValue(peek(1)));
+				this.pos += 2;
+				return value;
+		}
+
+		if(escape == 0 || escape == '\n') {
+			fail("unterminated literal");
+		}
+		fail(this.line, new String("unknown escape sequence '\\") + escape + "'");
+		return 0;
+	}
+
+	// length of the punctuator here, longest first, 0 if there is none
+	method punctuator() : int {
+		char a = peek(0);
+		char b = peek(1);
+
+		if((a == '<' || a == '>') && b == a && peek(2) == '=') {
+			return 3;
+		}
+		if(b == '=') {
+			switch(a) {
+				case '=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^':
+					return 2;
+			}
+		}
+		if(b == a) {
+			switch(a) {
+				case '&', '|', '+', '-', '<', '>':
+					return 2;
+			}
+		}
+		switch(a) {
+			case '+', '-', '*', '/', '%', '=', '<', '>', '!', '~', '&', '|', '^',
+			     '(', ')', '{', '}', '[', ']', ',', ';', ':', '.', '?':
+				return 1;
+		}
+		return 0;
+	}
+
+	method unexpected(char c) : void {
+		if(c < 32 || c > 126) {
+			String hex = Convert.string(c, 16);
+			fail(this.line, new String("unexpected character 0x") + (hex.count < 2 ? "0" : "") + hex);
+		}
+		fail(this.line, new String("unexpected character '") + c + "'");
+	}
+
+	method isNameStart(char c) : int {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+	}
+
+	method isDigit(char c) : int {
+		return c >= '0' && c <= '9';
+	}
+
+	method isHexDigit(char c) : int {
+		return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+	}
+
+	method hexValue(char c) : int {
+		return isDigit(c) ? c - '0' : (c | 32) - 'a' + 10;
+	}
+}

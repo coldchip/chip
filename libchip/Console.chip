@@ -51,6 +51,15 @@ class Console {
 		write('\n');
 	}
 
+	// to stderr, unbuffered
+	method error(String text) : void {
+		syscall(64, 2, text.buffer, text.count) : int;
+	}
+
+	method error(char[] text) : void {
+		syscall(64, 2, text, text.count) : int;
+	}
+
 	// reads a line without the newline, null at the end of the input
 	method read() : String {
 		char[] input = new char[](8192);

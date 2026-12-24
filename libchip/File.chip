@@ -43,4 +43,13 @@ class File {
 	method exists(String path) : int {
 		return realpath(path) != null;
 	}
+
+	method readable(String path) : int {
+		int fd = syscall(70, path.getBytes(), 0) : int;
+		if(fd < 0) {
+			return 0;
+		}
+		syscall(65, fd) : int;
+		return 1;
+	}
 }

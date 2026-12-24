@@ -137,6 +137,27 @@ class String {
 		return equals(other, other.count);
 	}
 
+	// negative, zero or positive as this sorts before, with or after other
+	method compare(char[] other) : int {
+		int length = this.count < other.count ? this.count : other.count;
+		for(int i = 0; i < length; i++) {
+			if(this.buffer[i] != other[i]) {
+				return this.buffer[i] - other[i];
+			}
+		}
+		return this.count - other.count;
+	}
+
+	// index of the last c, -1 if there is none
+	method lastIndexOf(char c) : int {
+		for(int i = this.count - 1; i >= 0; i--) {
+			if(this.buffer[i] == c) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
 	// index of the first c, -1 if there is none
 	method indexOf(char c) : int {
 		for(int i = 0; i < this.count; i++) {

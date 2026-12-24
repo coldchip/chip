@@ -1,0 +1,123 @@
+import String;
+import Vector;
+import File;
+import System;
+import Token;
+import Lexer;
+import Node;
+import Parser;
+import Errors;
+
+/*
+	Parses a program and the modules it imports into one PROGRAM node.
+
+	import <Name>; looks for <Name>.chip next to the importing file, then in
+	the standard library. Every file is parsed once, so modules can import
+	each other freely.
+*/
+class Loader {
+	Node program;
+	Vector<String> parsed;    // real paths of the files parsed so far
+	String library;
+
+	method load(String file) : Node {
+		this.program = new Node(Node.PROGRAM, null);
+		this.parsed = new Vector<String>();
+		parseFile(file, null);
+		return this.program;
+	}
+
+	method parseFile(String file, Token importedBy) : void {
+		if(!markParsed(file)) {
+			return;
+		}
+
+		char[] source = File.read(file);
+		if(source == null) {
+			if(importedBy != null) {
+				Errors.at(importedBy, new String("cannot read ") + file);
+			}
+			Errors.fatal(new String("cannot read ") + file);
+		}
+
+		Lexer lexer = new Lexer();
+		Parser parser = new Parser(lexer.tokenize(file, source));
+
+		while(parser.current.kind != Token.EOF) {
+			if(parser.is("import")) {
+				parseImport(parser, file);
+			} else if(parser.is("class")) {
+				this.program.add(parser.parseClass());
+			} else {
+				Errors.at(parser.current, new String("expected 'import' or 'class' but found '") + parser.current.text + "'");
+			}
+		}
+	}
+
+	method parseImport(Parser parser, String file) : void {
+		Token keyword = parser.advance();
+		Token name = parser.expectName();
+		parser.expect(";");
+
+		String path = dirOf(file) + "/" + name.text + ".chip";
+		if(!File.readable(path)) {
+			path = libraryDir() + "/" + name.text + ".chip";
+		}
+		if(!File.readable(path)) {
+			Errors.at(keyword, new String("cannot find module ") + name.text + " (looked next to " + file + " and in " + libraryDir() + ")");
+		}
+
+		parseFile(path, keyword);
+	}
+
+	// false if the file was parsed already
+	method markParsed(String path) : int {
+		String key = File.realpath(path);
+		if(key == null) {
+			key = path;
+		}
+		for(int i = 0; i < this.parsed.size(); i++) {
+			if(this.parsed.get(i).equals(key)) {
+				return 0;
+			}
+		}
+		this.parsed.add(key);
+		return 1;
+	}
+
+	method dirOf(String path) : String {
+		int slash = path.lastIndexOf('/');
+		if(slash < 0) {
+			return new String(".");
+		}
+		if(slash == 0) {
+			return new String("/");
+		}
+		return path.substring(0, slash);
+	}
+
+	// the standard library: $CHIP_LIB, else libchip next to the running executable, else ./libchip
+	method libraryDir() : String {
+		if(this.library != null) {
+			return this.library;
+		}
+
+		String env = System.getenv("CHIP_LIB");
+		if(env != null && env.count > 0) {
+			this.library = env;
+			return env;
+		}
+
+		String exe = File.realpath(new String("/proc/self/exe"));
+		if(exe != null) {
+			String dir = dirOf(exe) + "/libchip";
+			if(File.exists(dir)) {
+				this.library = dir;
+				return dir;
+			}
+		}
+
+		this.library = new String("libchip");
+		return this.library;
+	}
+}

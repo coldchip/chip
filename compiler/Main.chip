@@ -1,0 +1,61 @@
+import Console;
+import String;
+import System;
+import Loader;
+import Checker;
+import CodeGen;
+import Program;
+import Node;
+import Type;
+import Errors;
+
+/*
+	chipc, the Chip compiler written in Chip.
+
+	It compiles a program to the same bytecode as "chip compile", byte for
+	byte, so it can compile itself:
+
+	    chip compile compiler/Main.chip -o chipc.bin      the C compiler builds chipc
+	    chip run chipc.bin compiler/Main.chip -o chipc2   chipc builds itself
+*/
+class Main {
+	method usage() : void {
+		Console.error("usage: chipc <file.chip> [-o <program>] [-O0]\n");
+		System.exit(2);
+	}
+
+	method main() : void {
+		String input = null;
+		String output = new String("a.out");
+		int optimize = 1;
+
+		for(int i = 0; i < System.argc(); i++) {
+			String arg = System.arg(i);
+			if(arg.equals("-o") && i + 1 < System.argc()) {
+				output = System.arg(++i);
+			} else if(arg.equals("-O0")) {
+				optimize = 0;
+			} else if(arg.count > 0 && arg.buffer[0] != '-' && input == null) {
+				input = arg;
+			} else {
+				usage();
+			}
+		}
+		if(input == null) {
+			usage();
+		}
+
+		Loader loader = new Loader();
+		Node program = loader.load(input);
+
+		Checker checker = new Checker();
+		Method entry = checker.check(program);
+
+		CodeGen generator = new CodeGen();
+		Program compiled = generator.generate(entry, optimize);
+
+		if(!compiled.write(output)) {
+			Errors.fatal(new String("cannot write ") + output);
+		}
+	}
+}

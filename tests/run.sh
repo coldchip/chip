@@ -10,6 +10,8 @@
 #                                first line: // expect: <text>
 #   tests/errors/runtime/*.chip  must compile, then stop with the message in the
 #                                first line, on the interpreter and natively
+#   chipc                        compiles itself to the same bytecode, and gives the
+#                                same output as chip compile for every file above
 #
 # CHIP_RANDOM_SEED is fixed so programs using Random give the same output.
 # Set NATIVE=0 to skip the native compiler.
@@ -143,6 +145,53 @@ for file in tests/errors/runtime/*.chip; do
 		fi
 	done
 done
+
+echo "self-hosted compiler"
+if [ -f chipc.bin ]; then
+	# chipc.bin is chipc as built by the C compiler; built by itself it must not change
+	if $CHIP run chipc.bin compiler/Main.chip -o "$BUILD/stage2.bin" && cmp -s chipc.bin "$BUILD/stage2.bin"; then
+		pass "chipc compiles itself on the interpreter"
+	else
+		fail "chipc compiles itself on the interpreter" "output differs from chipc.bin"
+	fi
+	if $CHIP run "$BUILD/stage2.bin" compiler/Main.chip -o "$BUILD/stage3.bin" && cmp -s "$BUILD/stage2.bin" "$BUILD/stage3.bin"; then
+		pass "its output compiles itself again"
+	else
+		fail "its output compiles itself again" "stage 3 differs from stage 2"
+	fi
+
+	CHIPC="$CHIP run chipc.bin"
+	if [ "$NATIVE" = 1 ] && [ -x ./chipc ]; then
+		CHIPC=./chipc
+		if ./chipc compiler/Main.chip -o "$BUILD/stage2n.bin" && cmp -s chipc.bin "$BUILD/stage2n.bin"; then
+			pass "native chipc compiles itself"
+		else
+			fail "native chipc compiles itself" "output differs from chipc.bin"
+		fi
+	fi
+
+	# for every test, chipc and chip compile give the same bytecode, errors and status
+	same=0
+	different=""
+	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip; do
+		$CHIP compile "$file" -o "$BUILD/c.bin" > "$BUILD/c.txt" 2>&1
+		c_status=$?
+		$CHIPC "$file" -o "$BUILD/s.bin" > "$BUILD/s.txt" 2>&1
+		s_status=$?
+		if [ $c_status -eq $s_status ] && cmp -s "$BUILD/c.txt" "$BUILD/s.txt" && { [ $c_status -ne 0 ] || cmp -s "$BUILD/c.bin" "$BUILD/s.bin"; }; then
+			same=$((same + 1))
+		else
+			different="$different $file"
+		fi
+	done
+	if [ -z "$different" ]; then
+		pass "chipc output matches chip compile for all $same test files"
+	else
+		fail "chipc output matches chip compile" "differs for$different"
+	fi
+else
+	fail "chipc" "chipc.bin is not built"
+fi
 
 echo
 echo "$passed passed, $failed failed"

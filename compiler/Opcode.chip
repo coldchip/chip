@@ -1,0 +1,111 @@
+// the instruction set and syscalls of src/bytecode.h, which this must match
+
+class Opcode {
+	const int NOP = 0;
+	const int PUSH = 1;
+	const int PUSH_0 = 2;
+	const int PUSH_1 = 3;
+	const int PUSH_2 = 4;
+	const int PUSH_3 = 5;
+	const int PUSH_4 = 6;
+	const int PUSH_5 = 7;
+	const int FPUSH = 8;
+	const int LDC = 9;
+	const int POP = 10;
+	const int DUP = 11;
+	const int DUP_X1 = 12;
+	const int DUP_X2 = 13;
+	const int DUP2 = 14;
+	const int LOAD = 15;
+	const int LOAD_0 = 16;
+	const int LOAD_1 = 17;
+	const int LOAD_2 = 18;
+	const int LOAD_3 = 19;
+	const int LOAD_4 = 20;
+	const int LOAD_5 = 21;
+	const int STORE = 22;
+	const int STORE_0 = 23;
+	const int STORE_1 = 24;
+	const int STORE_2 = 25;
+	const int STORE_3 = 26;
+	const int STORE_4 = 27;
+	const int STORE_5 = 28;
+	const int ADD = 29;
+	const int SUB = 30;
+	const int MUL = 31;
+	const int DIV = 32;
+	const int MOD = 33;
+	const int NEG = 34;
+	const int AND = 35;
+	const int OR = 36;
+	const int XOR = 37;
+	const int NOT = 38;
+	const int SHL = 39;
+	const int SHR = 40;
+	const int FADD = 41;
+	const int FSUB = 42;
+	const int FMUL = 43;
+	const int FDIV = 44;
+	const int FMOD = 45;
+	const int FNEG = 46;
+	const int EQ = 47;
+	const int NE = 48;
+	const int LT = 49;
+	const int LE = 50;
+	const int GT = 51;
+	const int GE = 52;
+	const int FEQ = 53;
+	const int FNE = 54;
+	const int FLT = 55;
+	const int FLE = 56;
+	const int FGT = 57;
+	const int FGE = 58;
+	const int I2F = 59;
+	const int F2I = 60;
+	const int I2C = 61;
+	const int R2I = 62;
+	const int JMP = 63;
+	const int JZ = 64;
+	const int JNZ = 65;
+	const int CALL = 66;
+	const int RET = 67;
+	const int SYSCALL = 68;
+	const int NEW = 69;
+	const int GETFIELD = 70;
+	const int PUTFIELD = 71;
+	const int NEWARRAY = 72;
+	const int ALOAD = 73;
+	const int ASTORE = 74;
+	const int BALOAD = 75;
+	const int BASTORE = 76;
+	const int ALEN = 77;
+
+	const int ARRAY_BYTES = 0;
+	const int ARRAY_SLOTS = 1;
+
+	// instructions followed by a LEB128 operand
+	method hasOperand(int op) : int {
+		switch(op) {
+			case PUSH, FPUSH, LDC, LOAD, STORE, JMP, JZ, JNZ, CALL, SYSCALL, NEW, GETFIELD, PUTFIELD, NEWARRAY:
+				return 1;
+		}
+		return 0;
+	}
+
+	// number of arguments a syscall takes, -1 if there is no such syscall
+	method syscallArgs(int number) : int {
+		switch(number) {
+			case 13, 14, 33, 60, 71, 34555:
+				return 0;
+			case 1, 2, 62, 65, 6969, 72, 73, 74, 75, 76, 77:
+				return 1;
+			case 70, 34569, 49935:
+				return 2;
+			case 3, 61, 63, 64:
+				return 3;
+			case 8000:
+				return 5;
+		}
+		return -1;
+	}
+}

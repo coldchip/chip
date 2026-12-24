@@ -1,5 +1,7 @@
 chip
 chip-native
+chipc
+chipc.bin
 libchiprt.a
 build/
 a.out

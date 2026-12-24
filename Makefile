@@ -16,8 +16,9 @@ NATIVE_SRC   = src/native.c src/chip.c src/bytecode.c
 RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_native.c
 
 HEADERS      = $(wildcard src/*.h)
+CHIP_SOURCES = $(wildcard compiler/*.chip) $(wildcard libchip/*.chip)
 
-all: chip chip-native libchiprt.a
+all: chip chip-native libchiprt.a chipc
 
 # compiler and interpreter
 chip: $(COMPILER_SRC) $(HEADERS)
@@ -36,10 +37,26 @@ libchiprt.a: $(patsubst src/%.c,build/rt/%.o,$(RUNTIME_SRC))
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# chipc, the compiler written in Chip: built by the C compiler, then natively
+chipc.bin: chip $(CHIP_SOURCES)
+	./chip compile compiler/Main.chip -o $@
+
+chipc: chipc.bin chip-native libchiprt.a
+	./chip-native chipc.bin -o $@
+
+# chipc compiles itself twice, every stage must produce the same bytecode
+bootstrap: chipc.bin
+	@mkdir -p build/bootstrap
+	./chip run chipc.bin compiler/Main.chip -o build/bootstrap/stage2.bin
+	./chip run build/bootstrap/stage2.bin compiler/Main.chip -o build/bootstrap/stage3.bin
+	cmp chipc.bin build/bootstrap/stage2.bin
+	cmp build/bootstrap/stage2.bin build/bootstrap/stage3.bin
+	@echo "bootstrap ok: chipc compiles itself to the same bytecode as chip compile"
+
 test: all
 	@sh tests/run.sh
 
 clean:
-	rm -rf chip chip-native libchiprt.a build a.out a.native
+	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native
 
-.PHONY: all test clean
+.PHONY: all bootstrap test clean

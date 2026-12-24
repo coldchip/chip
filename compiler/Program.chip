@@ -1,0 +1,174 @@
+import String;
+import Vector;
+import File;
+import Opcode;
+import CodeGen;
+
+class ProgramMethod {
+	String name;
+	int codeOffset;
+	int codeSize;
+	int nparams;      // including this
+	int nlocals;
+}
+
+/*
+	A bytecode program as described in src/bytecode.h: a method table,
+	string constants and the code. Integers in the file are little-endian
+	u32s, instruction operands signed LEB128.
+*/
+class Program {
+	const int VERSION = 2;
+
+	int entry;
+	Vector<ProgramMethod> methods;
+	Vector<String> constants;
+	String code;
+
+	method constructor() : void {
+		this.methods = new Vector<ProgramMethod>();
+		this.constants = new Vector<String>();
+		this.code = new String();
+	}
+
+	method constantIndex(String data) : int {
+		for(int i = 0; i < this.constants.size(); i++) {
+			if(this.constants.get(i).equals(data)) {
+				return i;
+			}
+		}
+		this.constants.add(data);
+		return this.constants.size() - 1;
+	}
+
+	/*
+		Assembles a method and appends it to the code. A jump's operand is a
+		byte offset whose size depends on the offsets. Sizes start at the
+		minimum and only grow, so the loop ends with every jump encoded in
+		exactly the bytes it needs.
+	*/
+	method addMethod(String name, Vector<Instruction> code, IntVector labels, int nparams, int nlocals) : void {
+		int count = code.size();
+		int[] addr = new int[](count + 1);
+		int[] size = new int[](count + 1);
+
+		for(int i = 0; i < count; i++) {
+			Instruction instruction = code.get(i);
+			size[i] = 1;
+			if(Opcode.hasOperand(instruction.op)) {
+				size[i] += instruction.label >= 0 ? 1 : leb128Size(instruction.operand);
+			}
+		}
+
+		int changed = 1;
+		while(changed) {
+			changed = 0;
+
+			int at = 0;
+			for(int i = 0; i < count; i++) {
+				addr[i] = at;
+				at += size[i];
+			}
+			addr[count] = at;
+
+			for(int i = 0; i < count; i++) {
+				Instruction instruction = code.get(i);
+				if(instruction.label < 0) {
+					continue;
+				}
+				instruction.operand = addr[labels.get(instruction.label)];
+				int needed = 1 + leb128Size(instruction.operand);
+				if(needed > size[i]) {
+					size[i] = needed;
+					changed = 1;
+				}
+			}
+		}
+
+		ProgramMethod added = new ProgramMethod();
+		added.name = name;
+		added.codeOffset = this.code.count;
+		for(int i = 0; i < count; i++) {
+			Instruction instruction = code.get(i);
+			this.code.append(<char>instruction.op);
+			if(Opcode.hasOperand(instruction.op)) {
+				leb128(this.code, instruction.operand);
+			}
+		}
+		added.codeSize = this.code.count - added.codeOffset;
+		added.nparams = nparams;
+		added.nlocals = nlocals;
+		this.methods.add(added);
+	}
+
+	// signed LEB128: 7 bits per byte, low group first, the high bit says another byte follows
+	method leb128(String out, int value) : void {
+		for(;;) {
+			int group = value & 0x7f;
+			value = value >> 7;
+			int done = (value == 0 && (group & 0x40) == 0) || (value == -1 && (group & 0x40) != 0);
+			out.append(<char>(done ? group : group | 0x80));
+			if(done) {
+				return;
+			}
+		}
+	}
+
+	method leb128Size(int value) : int {
+		int size = 1;
+		for(;;) {
+			int group = value & 0x7f;
+			value = value >> 7;
+			if((value == 0 && (group & 0x40) == 0) || (value == -1 && (group & 0x40) != 0)) {
+				return size;
+			}
+			size++;
+		}
+	}
+
+	method u32(String out, int value) : void {
+		out.append(<char>value);
+		out.append(<char>(value >> 8));
+		out.append(<char>(value >> 16));
+		out.append(<char>(value >> 24));
+	}
+
+	method bytes(String out, String data) : void {
+		u32(out, data.count);
+		out.append(data);
+	}
+
+	// 1 on success
+	method write(String path) : int {
+		String out = new String();
+
+		out.append('\x7f');
+		out.append("CHIP");
+		out.append('\0');
+		out.append('\0');
+		out.append('\0');
+
+		u32(out, VERSION);
+		u32(out, this.entry);
+		u32(out, this.methods.size());
+		u32(out, this.constants.size());
+		u32(out, this.code.count);
+
+		for(int i = 0; i < this.methods.size(); i++) {
+			ProgramMethod m = this.methods.get(i);
+			bytes(out, m.name);
+			u32(out, m.codeOffset);
+			u32(out, m.codeSize);
+			u32(out, m.nparams);
+			u32(out, m.nlocals);
+		}
+
+		for(int i = 0; i < this.constants.size(); i++) {
+			bytes(out, this.constants.get(i));
+		}
+
+		out.append(this.code);
+
+		return File.write(path, out.buffer, out.count);
+	}
+}

@@ -1,0 +1,230 @@
+import Vector;
+import Opcode;
+import CodeGen;
+
+/*
+	Peephole optimizer for one method:
+
+	- jumps to a jmp go straight to its target
+	- jumps to the next instruction are removed
+	- dup/store/pop sequences left by assignment statements are fused
+	- unreachable instructions are removed
+	- load/store/push with operands 0-5 use the short forms
+*/
+class Optimizer {
+	Vector<Instruction> code;
+	IntVector labels;
+
+	method optimize(Vector<Instruction> code, IntVector labels) : void {
+		this.code = code;
+		this.labels = labels;
+
+		int changed = 1;
+		for(int round = 0; changed && round < 8; round++) {
+			changed = 0;
+			changed |= threadJumps();
+			changed |= removeUnreachable();
+			changed |= removeUselessJumps();
+			changed |= fuseAssignments();
+		}
+
+		useShortForms();
+	}
+
+	method isJump(int op) : int {
+		return op == Opcode.JMP || op == Opcode.JZ || op == Opcode.JNZ;
+	}
+
+	method targetOf(Instruction instruction) : int {
+		return this.labels.get(instruction.label);
+	}
+
+	// targeted[i] is 1 when some jump lands on instruction i
+	method findTargets() : int[] {
+		int[] targeted = new int[](this.code.size() + 1);
+		for(int i = 0; i < this.code.size(); i++) {
+			if(isJump(this.code.get(i).op)) {
+				targeted[targetOf(this.code.get(i))] = 1;
+			}
+		}
+		return targeted;
+	}
+
+	// removes the instructions with keep[i] == 0 and moves the labels along
+	method compact(int[] keep) : void {
+		int count = this.code.size();
+		int[] newIndex = new int[](count + 1);
+		Vector<Instruction> kept = new Vector<Instruction>();
+
+		for(int i = 0; i < count; i++) {
+			newIndex[i] = kept.size();
+			if(keep[i]) {
+				kept.add(this.code.get(i));
+			}
+		}
+		newIndex[count] = kept.size();
+
+		// a label on a removed instruction now marks the next instruction that is kept
+		for(int l = 0; l < this.labels.size(); l++) {
+			if(this.labels.get(l) >= 0) {
+				this.labels.set(l, newIndex[this.labels.get(l)]);
+			}
+		}
+
+		this.code.clear();
+		for(int i = 0; i < kept.size(); i++) {
+			this.code.add(kept.get(i));
+		}
+	}
+
+	// a jump to a jmp goes to its target directly
+	method threadJumps() : int {
+		int changed = 0;
+
+		for(int i = 0; i < this.code.size(); i++) {
+			Instruction instruction = this.code.get(i);
+			if(!isJump(instruction.op)) {
+				continue;
+			}
+			for(int hops = 0; hops < 16; hops++) {
+				int target = targetOf(instruction);
+				if(target >= this.code.size() || this.code.get(target).op != Opcode.JMP || this.code.get(target).label == instruction.label) {
+					break;
+				}
+				instruction.label = this.code.get(target).label;
+				changed = 1;
+			}
+		}
+
+		return changed;
+	}
+
+	// jumps to the next instruction do nothing, except that jz/jnz still pop the condition
+	method removeUselessJumps() : int {
+		int changed = 0;
+		int[] keep = new int[](this.code.size() + 1);
+
+		for(int i = 0; i < this.code.size(); i++) {
+			Instruction instruction = this.code.get(i);
+			keep[i] = 1;
+			if(isJump(instruction.op) && targetOf(instruction) == i + 1) {
+				if(instruction.op == Opcode.JMP) {
+					keep[i] = 0;
+				} else {
+					instruction.op = Opcode.POP;
+					instruction.label = -1;
+				}
+				changed = 1;
+			}
+		}
+
+		if(changed) {
+			compact(keep);
+		}
+		return changed;
+	}
+
+	/*
+		x = y; as a statement generates "y dup store x pop": the dup only kept
+		the value of the assignment expression, which the pop throws away.
+	*/
+	method fuseAssignments() : int {
+		int changed = 0;
+		int[] targeted = findTargets();
+		int[] keep = new int[](this.code.size() + 1);
+
+		for(int i = 0; i < this.code.size(); i++) {
+			keep[i] = 1;
+		}
+
+		for(int i = 0; i + 2 < this.code.size(); i++) {
+			Instruction dup = this.code.get(i);
+			Instruction store = this.code.get(i + 1);
+			Instruction pop = this.code.get(i + 2);
+			int pair;
+
+			switch(store.op) {
+				case Opcode.STORE:
+					pair = Opcode.DUP;
+				case Opcode.PUTFIELD:
+					pair = Opcode.DUP_X1;
+				case Opcode.ASTORE, Opcode.BASTORE:
+					pair = Opcode.DUP_X2;
+				default:
+					continue;
+			}
+
+			if(dup.op == pair && pop.op == Opcode.POP && keep[i] && !targeted[i + 1] && !targeted[i + 2]) {
+				keep[i] = 0;
+				keep[i + 2] = 0;
+				changed = 1;
+				i += 2;
+			}
+		}
+
+		if(changed) {
+			compact(keep);
+		}
+		return changed;
+	}
+
+	method removeUnreachable() : int {
+		int count = this.code.size();
+		int[] reachable = new int[](count + 1);
+		IntVector worklist = new IntVector();
+
+		if(count > 0) {
+			reachable[0] = 1;
+			worklist.add(0);
+		}
+
+		while(worklist.size() > 0) {
+			int i = worklist.pop();
+			Instruction instruction = this.code.get(i);
+
+			if(instruction.op != Opcode.JMP && instruction.op != Opcode.RET && i + 1 < count && !reachable[i + 1]) {
+				reachable[i + 1] = 1;
+				worklist.add(i + 1);
+			}
+			if(isJump(instruction.op)) {
+				int target = targetOf(instruction);
+				if(target < count && !reachable[target]) {
+					reachable[target] = 1;
+					worklist.add(target);
+				}
+			}
+		}
+
+		int changed = 0;
+		for(int i = 0; i < count; i++) {
+			if(!reachable[i]) {
+				changed = 1;
+			}
+		}
+
+		if(changed) {
+			compact(reachable);
+		}
+		return changed;
+	}
+
+	method useShortForms() : void {
+		for(int i = 0; i < this.code.size(); i++) {
+			Instruction instruction = this.code.get(i);
+			if(instruction.operand < 0 || instruction.operand > 5) {
+				continue;
+			}
+			switch(instruction.op) {
+				case Opcode.LOAD:
+					instruction.op = Opcode.LOAD_0 + instruction.operand;
+				case Opcode.STORE:
+					instruction.op = Opcode.STORE_0 + instruction.operand;
+				case Opcode.PUSH:
+					instruction.op = Opcode.PUSH_0 + instruction.operand;
+				default:
+					continue;
+			}
+			instruction.operand = 0;
+		}
+	}
+}
