@@ -1,6 +1,6 @@
 /*
 	Window syscalls: one window showing a framebuffer of 0xRRGGBB ints,
-	scaled up, and the keyboard events it receives.
+	scaled up, and the keyboard and mouse events it receives.
 
 	The window is an X11 window. libX11 is loaded with dlopen when a
 	program opens a window, so neither the chip binaries nor native
@@ -50,6 +50,38 @@ typedef struct x_key_event_t {
 	int            same_screen;
 } x_key_event_t;
 
+/* XButtonEvent and XMotionEvent */
+typedef struct x_button_event_t {
+	int            type;
+	unsigned long  serial;
+	int            send_event;
+	x_display_t   *display;
+	x_id_t         window, root, subwindow;
+	unsigned long  time;
+	int            x, y, x_root, y_root;
+	unsigned int   state, button;
+	int            same_screen;
+} x_button_event_t;
+
+typedef struct x_motion_event_t {
+	int            type;
+	unsigned long  serial;
+	int            send_event;
+	x_display_t   *display;
+	x_id_t         window, root, subwindow;
+	unsigned long  time;
+	int            x, y, x_root, y_root;
+	unsigned int   state;
+	char           is_hint;
+	int            same_screen;
+} x_motion_event_t;
+
+typedef struct x_color_t {
+	unsigned long  pixel;
+	unsigned short red, green, blue;
+	char           flags, pad;
+} x_color_t;
+
 typedef struct x_client_message_event_t {
 	int            type;
 	unsigned long  serial;
@@ -74,6 +106,8 @@ typedef struct x_focus_change_event_t {
 typedef union x_event_t {
 	int                       type;
 	x_key_event_t             key;
+	x_button_event_t          button;
+	x_motion_event_t          motion;
 	x_focus_change_event_t    focus;
 	x_client_message_event_t  client;
 	long                      pad[24];
@@ -91,6 +125,10 @@ typedef struct x_size_hints_t {
 enum {
 	X_KEY_PRESS        = 2,
 	X_KEY_RELEASE      = 3,
+	X_BUTTON_PRESS     = 4,
+	X_BUTTON_RELEASE   = 5,
+	X_MOTION_NOTIFY    = 6,
+	X_ENTER_NOTIFY     = 7,
 	X_FOCUS_IN         = 9,
 	X_FOCUS_OUT        = 10,
 	X_EXPOSE           = 12,
@@ -98,6 +136,9 @@ enum {
 
 	X_KEY_PRESS_MASK   = 1 << 0,
 	X_KEY_RELEASE_MASK = 1 << 1,
+	X_BUTTON_MASKS     = 1 << 2 | 1 << 3,   /* ButtonPressMask, ButtonReleaseMask */
+	X_ENTER_MASK       = 1 << 4,
+	X_MOTION_MASK      = 1 << 6,
 	X_EXPOSURE_MASK    = 1 << 15,
 	X_FOCUS_MASK       = 1 << 21,
 
@@ -105,6 +146,9 @@ enum {
 	X_NOTIFY_UNGRAB    = 2,
 	X_NOTIFY_INFERIOR  = 2,
 	X_NOTIFY_POINTER   = 5,
+
+	X_GRAB_MODE_ASYNC  = 1,
+	X_GRAB_SUCCESS     = 0,
 
 	X_Z_PIXMAP         = 2,
 	X_LSB_FIRST        = 0,
@@ -135,6 +179,12 @@ enum {
 	X_FUNCTION(unsigned long, XLookupKeysym, (x_key_event_t *, int)) \
 	X_FUNCTION(int, XSync, (x_display_t *, int)) \
 	X_FUNCTION(int, XkbSetDetectableAutoRepeat, (x_display_t *, int, int *)) \
+	X_FUNCTION(int, XGrabPointer, (x_display_t *, x_id_t, int, unsigned, int, int, x_id_t, x_id_t, unsigned long)) \
+	X_FUNCTION(int, XUngrabPointer, (x_display_t *, unsigned long)) \
+	X_FUNCTION(int, XWarpPointer, (x_display_t *, x_id_t, x_id_t, int, int, unsigned, unsigned, int, int)) \
+	X_FUNCTION(x_id_t, XCreateBitmapFromData, (x_display_t *, x_id_t, const char *, unsigned, unsigned)) \
+	X_FUNCTION(x_id_t, XCreatePixmapCursor, (x_display_t *, x_id_t, x_id_t, x_color_t *, x_color_t *, unsigned, unsigned)) \
+	X_FUNCTION(int, XFreePixmap, (x_display_t *, x_id_t)) \
 	X_FUNCTION(int, XDestroyWindow, (x_display_t *, x_id_t)) \
 	X_FUNCTION(int, XCloseDisplay, (x_display_t *))
 
@@ -150,6 +200,18 @@ static int          width, height, scale;
 static x_id_t       delete_atom;
 static int          shifts[3], bits[3];     /* red, green and blue in a pixel of the window's visual */
 
+/* the pointer, in window pixels, and how far it moved since window_mouse last asked */
+static int          pointer_known, pointer_x, pointer_y;
+static int64_t      motion_x, motion_y;
+/*
+	While the program grabs the mouse, the pointer is hidden, kept in the
+	window and moved back to the middle after it moves, so it never stops at
+	an edge. Events still queued from before a warp are relative to where it
+	was: warping counts down the events to wait for the one the warp makes.
+*/
+static int          grab_wanted, grabbed, warping;
+static x_id_t       invisible_cursor;
+
 /* key codes of SYS_WINDOW_EVENT, matching libchip/Window.chip */
 enum {
 	KEY_BACKSPACE = 8, KEY_TAB = 9, KEY_ENTER = 10, KEY_ESCAPE = 27, KEY_SPACE = 32,
@@ -158,7 +220,8 @@ enum {
 	KEY_INSERT, KEY_DELETE, KEY_HOME, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN,
 	KEY_F1 = 270,
 	KEY_KEYPAD_0 = 290,
-	EVENT_CLOSE = 512, EVENT_FOCUS_IN, EVENT_FOCUS_OUT
+	EVENT_CLOSE = 512, EVENT_FOCUS_IN, EVENT_FOCUS_OUT,
+	MOUSE_LEFT = 520, MOUSE_MIDDLE, MOUSE_RIGHT, WHEEL_UP, WHEEL_DOWN
 };
 
 static void result(slot_t *args, int64_t value) {
@@ -262,13 +325,19 @@ void chip_sys_window_open(slot_t *args, slot_t *top) {
 	x_XStoreName(display, window, name ? name : "chip");
 	free(name);
 
-	x_XSelectInput(display, window, X_KEY_PRESS_MASK | X_KEY_RELEASE_MASK | X_EXPOSURE_MASK | X_FOCUS_MASK);
+	x_XSelectInput(display, window, X_KEY_PRESS_MASK | X_KEY_RELEASE_MASK | X_BUTTON_MASKS | X_ENTER_MASK | X_MOTION_MASK |
+	                                X_EXPOSURE_MASK | X_FOCUS_MASK);
 	/* held keys repeat as presses only, without releases in between */
 	int supported;
 	x_XkbSetDetectableAutoRepeat(display, 1, &supported);
 	x_XMapWindow(display, window);
 	x_XSync(display, 0);
 
+	pointer_known = 0;
+	pointer_x     = w / 2;
+	pointer_y     = h / 2;
+	motion_x      = motion_y = 0;
+	grab_wanted   = grabbed = warping = 0;
 	result(args, 1);
 }
 
@@ -368,10 +437,69 @@ static int key_code(unsigned long keysym) {
 	return 0;
 }
 
+static int grab_pointer(void) {
+	if(!invisible_cursor) {
+		static const char blank[1];
+		x_color_t black;
+		memset(&black, 0, sizeof(black));
+		x_id_t pixmap = x_XCreateBitmapFromData(display, window, blank, 1, 1);
+		invisible_cursor = x_XCreatePixmapCursor(display, pixmap, pixmap, &black, &black, 0, 0);
+		x_XFreePixmap(display, pixmap);
+	}
+	grabbed = x_XGrabPointer(display, window, 1, X_BUTTON_MASKS | X_MOTION_MASK, X_GRAB_MODE_ASYNC, X_GRAB_MODE_ASYNC,
+	                         window, invisible_cursor, 0) == X_GRAB_SUCCESS;
+	warping = 0;
+	return grabbed;
+}
+
+static void ungrab_pointer(void) {
+	if(grabbed) {
+		x_XUngrabPointer(display, 0);
+		grabbed = 0;
+	}
+}
+
+/* a grabbed pointer goes back to the middle of the window once the events are read */
+static void center_pointer(void) {
+	int center_x = width * scale / 2, center_y = height * scale / 2;
+	if(warping > 0) {
+		warping--;
+	}
+	if(grabbed && !warping && (pointer_x != center_x || pointer_y != center_y)) {
+		x_XWarpPointer(display, 0, window, 0, 0, 0, 0, center_x, center_y);
+		warping = 30;
+	}
+}
+
+static void pointer_moved(int x, int y) {
+	if(warping && x == width * scale / 2 && y == height * scale / 2) {
+		/* the event of the warp, not a motion */
+		warping = 0;
+	} else if(pointer_known) {
+		motion_x += x - pointer_x;
+		motion_y += y - pointer_y;
+	}
+	pointer_known = 1;
+	pointer_x     = x;
+	pointer_y     = y;
+}
+
+static int button_code(unsigned int button) {
+	switch(button) {
+		case 1: return MOUSE_LEFT;
+		case 2: return MOUSE_MIDDLE;
+		case 3: return MOUSE_RIGHT;
+		case 4: return WHEEL_UP;
+		case 5: return WHEEL_DOWN;
+	}
+	return 0;
+}
+
 /*
-	(): the next event, 0 if there is none: a key code for a key press,
-	minus the code for a release, or EVENT_CLOSE, EVENT_FOCUS_IN and
-	EVENT_FOCUS_OUT
+	(): the next event, 0 if there is none: a key or mouse button code for a
+	press, minus the code for a release, or EVENT_CLOSE, EVENT_FOCUS_IN and
+	EVENT_FOCUS_OUT. The wheel gives presses only. Pointer motion is no
+	event: it adds up for window_mouse.
 */
 void chip_sys_window_event(slot_t *args, slot_t *top) {
 	result(args, 0);
@@ -379,6 +507,24 @@ void chip_sys_window_event(slot_t *args, slot_t *top) {
 		x_event_t event;
 		x_XNextEvent(display, &event);
 		switch(event.type) {
+			case X_BUTTON_PRESS:
+			case X_BUTTON_RELEASE: {
+				int code = button_code(event.button.button);
+				pointer_moved(event.button.x, event.button.y);
+				if(code && (event.type == X_BUTTON_PRESS || (code != WHEEL_UP && code != WHEEL_DOWN))) {
+					result(args, event.type == X_BUTTON_PRESS ? code : -code);
+					return;
+				}
+			}
+			break;
+			case X_MOTION_NOTIFY:
+				pointer_moved(event.motion.x, event.motion.y);
+			break;
+			case X_ENTER_NOTIFY:
+				/* back in the window, maybe somewhere else: no motion; XCrossingEvent starts like XMotionEvent */
+				pointer_known = 0;
+				pointer_moved(event.motion.x, event.motion.y);
+			break;
 			case X_KEY_PRESS:
 			case X_KEY_RELEASE: {
 				int code = key_code(x_XLookupKeysym(&event.key, 0));
@@ -393,6 +539,12 @@ void chip_sys_window_event(slot_t *args, slot_t *top) {
 				/* like SDL: not the focus moving for a keyboard grab, to a child window or with the pointer */
 				int mode = event.focus.mode, detail = event.focus.detail;
 				if(mode != X_NOTIFY_GRAB && mode != X_NOTIFY_UNGRAB && detail != X_NOTIFY_INFERIOR && detail != X_NOTIFY_POINTER) {
+					/* give the pointer back while another window has the focus */
+					if(event.type == X_FOCUS_OUT) {
+						ungrab_pointer();
+					} else if(grab_wanted) {
+						grab_pointer();
+					}
 					result(args, event.type == X_FOCUS_IN ? EVENT_FOCUS_IN : EVENT_FOCUS_OUT);
 					return;
 				}
@@ -409,11 +561,56 @@ void chip_sys_window_event(slot_t *args, slot_t *top) {
 			break;
 		}
 	}
+	if(display) {
+		center_pointer();
+	}
+}
+
+/*
+	(int[] state): state[0] and state[1] become the pointer's position in
+	framebuffer pixels, state[2] and state[3] how far it moved in window
+	pixels since the last call, with the events read so far; 0 if no window
+	is open
+*/
+void chip_sys_window_mouse(slot_t *args, slot_t *top) {
+	object_t *state = args[0].is_ref ? args[0].ref : NULL;
+	if(!state || state->kind != RT_KIND_SLOTS || state->count < 4) {
+		chip_rt_fail(NULL, -1, "window_mouse: the state must be an int[] of at least 4 values");
+	}
+	int64_t values[4] = { pointer_x / (scale ? scale : 1), pointer_y / (scale ? scale : 1), motion_x, motion_y };
+	for(int i = 0; i < 4; i++) {
+		state->slots[i].i      = values[i];
+		state->slots[i].is_ref = 0;
+	}
+	motion_x = motion_y = 0;
+	result(args, display != NULL);
+}
+
+/*
+	(int on): 1 hides the pointer and keeps it in the window, so the motion
+	never stops at an edge, until 0 gives it back. Returns 1 if the pointer
+	is grabbed; while another window has the focus it is not, and the grab
+	comes back with the focus.
+*/
+void chip_sys_window_grab(slot_t *args, slot_t *top) {
+	grab_wanted = args[0].i != 0;
+	if(!display) {
+		result(args, 0);
+		return;
+	}
+	if(grab_wanted && !grabbed) {
+		grab_pointer();
+	} else if(!grab_wanted) {
+		ungrab_pointer();
+	}
+	result(args, grabbed);
 }
 
 /* (): closes the window */
 void chip_sys_window_close(slot_t *args, slot_t *top) {
 	if(display) {
+		ungrab_pointer();
+		invisible_cursor = 0;
 		x_XDestroyWindow(display, window);
 		x_XCloseDisplay(display);
 		display = NULL;
