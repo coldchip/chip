@@ -446,6 +446,15 @@ bool chip_program_write(const chip_program_t *program, const char *path) {
 	return fclose(fp) == 0 && ok;
 }
 
+/* a program compiled with -s has empty names: call each method and class by its index, like #12 */
+static void name_by_index(char **name, uint32_t index) {
+	if((*name)[0] == '\0') {
+		free(*name);
+		*name = malloc(16);
+		snprintf(*name, 16, "#%u", index);
+	}
+}
+
 bool chip_program_read(chip_program_t *program, const char *path) {
 	memset(program, 0, sizeof(*program));
 
@@ -502,6 +511,9 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 		     m->nparams >= 1 && m->nparams <= m->nlocals && m->nlocals <= CHIP_MAX_LOCALS &&
 		     m->code_offset <= program->code_size &&
 		     m->code_size <= program->code_size - m->code_offset;
+		if(ok) {
+			name_by_index(&m->name, i);
+		}
 	}
 
 	for(uint32_t i = 0; ok && i < program->nconstants; i++) {
@@ -518,6 +530,7 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 		     c->nfields <= CHIP_MAX_FIELDS &&
 		     c->nvtable <= CHIP_MAX_FIELDS;
 		if(ok) {
+			name_by_index(&c->name, i);
 			c->vtable = calloc(c->nvtable + 1, sizeof(uint32_t));
 		}
 		for(uint32_t s = 0; ok && s < c->nvtable; s++) {
@@ -543,6 +556,16 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 	}
 
 	return true;
+}
+
+/* -s: empty the names of the methods and classes, like gcc -s drops the symbol table */
+void chip_program_strip(chip_program_t *program) {
+	for(uint32_t i = 0; i < program->nmethods; i++) {
+		program->methods[i].name[0] = '\0';
+	}
+	for(uint32_t i = 0; i < program->nclasses; i++) {
+		program->classes[i].name[0] = '\0';
+	}
 }
 
 void chip_program_free(chip_program_t *program) {
@@ -589,19 +612,31 @@ static void print_escaped(FILE *out, const char *data, uint32_t length) {
 	fputs(length > 48 ? "\"..." : "\"", out);
 }
 
+/* "#index name", or just "#index" for a program compiled with -s */
+static void print_reference(FILE *out, uint64_t index, const char *name, const char *separator) {
+	fprintf(out, "#%" PRIu64, index);
+	if(name[0] != '#') {
+		fprintf(out, "%s%s", separator, name);
+	}
+}
+
 bool chip_program_disasm(chip_program_t *program, FILE *out) {
 	bool ok = true;
 
 	for(uint32_t c = 0; c < program->nclasses; c++) {
 		chip_class_t *class = &program->classes[c];
-		fprintf(out, "class #%u %s", c, class->name);
+		fputs("class ", out);
+		print_reference(out, c, class->name, " ");
 		if(class->parent != CHIP_NONE) {
-			fprintf(out, " extends #%u %s", class->parent, program->classes[class->parent].name);
+			fputs(" extends ", out);
+			print_reference(out, class->parent, program->classes[class->parent].name, " ");
 		}
 		fprintf(out, "  (fields %u)\n", class->nfields);
 		for(uint32_t s = 0; s < class->nvtable; s++) {
 			if(class->vtable[s] != CHIP_NONE) {
-				fprintf(out, "    slot %u: #%u %s\n", s, class->vtable[s], program->methods[class->vtable[s]].name);
+				fprintf(out, "    slot %u: ", s);
+				print_reference(out, class->vtable[s], program->methods[class->vtable[s]].name, " ");
+				fputc('\n', out);
 			}
 		}
 	}
@@ -626,8 +661,9 @@ bool chip_program_disasm(chip_program_t *program, FILE *out) {
 			}
 		}
 
-		fprintf(out, "%smethod #%u %s  (params %u, locals %u, stack %u, %u bytes",
-			m == program->entry ? "entry " : "", m, method->name,
+		fprintf(out, "%smethod ", m == program->entry ? "entry " : "");
+		print_reference(out, m, method->name, " ");
+		fprintf(out, "  (params %u, locals %u, stack %u, %u bytes",
 			method->nparams, method->nlocals, method->max_stack, method->code_size);
 		if(method->vslot != CHIP_NONE) {
 			fprintf(out, ", virtual slot %u", method->vslot);
@@ -651,12 +687,12 @@ bool chip_program_disasm(chip_program_t *program, FILE *out) {
 				break;
 				case OP_CALL:
 				case OP_CALLVIRT:
-					fprintf(out, "#%" PRId64 "  ; %s", insn->operand, program->methods[insn->operand].name);
+					print_reference(out, (uint64_t)insn->operand, program->methods[insn->operand].name, "  ; ");
 				break;
 				case OP_NEW:
 				case OP_INSTANCEOF:
 				case OP_CHECKCAST:
-					fprintf(out, "#%" PRId64 "  ; %s", insn->operand, program->classes[insn->operand].name);
+					print_reference(out, (uint64_t)insn->operand, program->classes[insn->operand].name, "  ; ");
 				break;
 				case OP_SYSCALL:
 					fprintf(out, "%" PRId64 "  ; %s", insn->operand, chip_syscall_name(insn->operand));

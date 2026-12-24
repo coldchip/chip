@@ -16,8 +16,11 @@
 #                                print tests/minicraft/expected.txt, which is what
 #                                the original Java game prints for the same keys
 #                                and random seeds
+#   -s                           programs compiled with it have no method or class
+#                                names, run the same and call methods #index in errors
 #   chipc                        compiles itself to the same bytecode, and gives the
-#                                same output as chip compile for every file above
+#                                same output as chip compile for every file above,
+#                                with and without -s
 #
 # CHIP_RANDOM_SEED is fixed so programs using Random give the same output.
 # Set NATIVE=0 to skip the native compiler.
@@ -168,6 +171,35 @@ else
 	sed 's/^/        /' "$BUILD/compile.txt" | head -5
 fi
 
+echo "strip"
+for name in inheritance generics objects strings; do
+	dir=tests/$name
+	if ! $CHIP compile "$dir/Main.chip" -o "$BUILD/$name.bin" > /dev/null 2>&1 ||
+	   ! $CHIP compile "$dir/Main.chip" -s -o "$BUILD/$name.s.bin" > "$BUILD/compile.txt" 2>&1; then
+		fail "$name -s" "does not compile"
+		continue
+	fi
+	# none of the method signatures of the program are left in it
+	$CHIP disasm "$BUILD/$name.bin" | sed -n 's/^.*method #[0-9]* \(.*\)  (params.*/\1/p' > "$BUILD/names.txt"
+	if grep -aqF -f "$BUILD/names.txt" "$BUILD/$name.s.bin"; then
+		fail "$name -s" "method names left: $(grep -aoF -f "$BUILD/names.txt" "$BUILD/$name.s.bin" | head -3 | tr '\n' ' ')"
+		continue
+	fi
+	check_output "$name -s" "$dir" $CHIP run "$BUILD/$name.s.bin"
+	if [ "$NATIVE" = 1 ] && $NATIVE_COMPILER "$BUILD/$name.s.bin" -o "$BUILD/$name.s.native" > /dev/null 2>&1; then
+		check_output "$name -s (native)" "$dir" "$BUILD/$name.s.native"
+	fi
+done
+$CHIP compile tests/errors/runtime/bad_cast.chip -s -o "$BUILD/bad_cast.s.bin" > /dev/null 2>&1
+$CHIP run "$BUILD/bad_cast.s.bin" > "$BUILD/error.txt" 2>&1
+if grep -qE '^runtime error: cannot cast #[0-9]+ to #[0-9]+$' "$BUILD/error.txt" &&
+   grep -qE '^    in #[0-9]+ at bytecode offset [0-9a-f]+$' "$BUILD/error.txt" &&
+   $CHIP disasm "$BUILD/bad_cast.s.bin" > /dev/null; then
+	pass "errors and disasm name stripped methods and classes by index"
+else
+	fail "errors and disasm name stripped methods and classes by index" "$(head -2 "$BUILD/error.txt" | tr '\n' ' ')"
+fi
+
 echo "self-hosted compiler"
 if [ -f chipc.bin ]; then
 	# chipc.bin is chipc as built by the C compiler; built by itself it must not change
@@ -192,22 +224,36 @@ if [ -f chipc.bin ]; then
 		fi
 	fi
 
-	# for every test, chipc and chip compile give the same bytecode, errors and status
+	# chipc stripped with -s still builds the same chipc.bin
+	if $CHIPC compiler/Main.chip -s -o "$BUILD/chipc.s.bin" &&
+	   $CHIP run "$BUILD/chipc.s.bin" compiler/Main.chip -o "$BUILD/stage2s.bin" && cmp -s chipc.bin "$BUILD/stage2s.bin"; then
+		pass "chipc compiled with -s compiles itself"
+	else
+		fail "chipc compiled with -s compiles itself" "output differs from chipc.bin"
+	fi
+
+	# for every test, chipc and chip compile give the same bytecode, errors and status, with and without -s
 	same=0
 	different=""
 	for file in tests/*/Main.chip tests/errors/compile/*.chip tests/errors/runtime/*.chip games/minicraft/Main.chip; do
-		$CHIP compile "$file" -o "$BUILD/c.bin" > "$BUILD/c.txt" 2>&1
-		c_status=$?
-		$CHIPC "$file" -o "$BUILD/s.bin" > "$BUILD/s.txt" 2>&1
-		s_status=$?
-		if [ $c_status -eq $s_status ] && cmp -s "$BUILD/c.txt" "$BUILD/s.txt" && { [ $c_status -ne 0 ] || cmp -s "$BUILD/c.bin" "$BUILD/s.bin"; }; then
+		matches=1
+		for strip in "" -s; do
+			$CHIP compile "$file" $strip -o "$BUILD/c.bin" > "$BUILD/c.txt" 2>&1
+			c_status=$?
+			$CHIPC "$file" $strip -o "$BUILD/s.bin" > "$BUILD/s.txt" 2>&1
+			s_status=$?
+			if ! { [ $c_status -eq $s_status ] && cmp -s "$BUILD/c.txt" "$BUILD/s.txt" && { [ $c_status -ne 0 ] || cmp -s "$BUILD/c.bin" "$BUILD/s.bin"; }; }; then
+				matches=0
+			fi
+		done
+		if [ $matches = 1 ]; then
 			same=$((same + 1))
 		else
 			different="$different $file"
 		fi
 	done
 	if [ -z "$different" ]; then
-		pass "chipc output matches chip compile for all $same test files"
+		pass "chipc output matches chip compile, with and without -s, for all $same test files"
 	else
 		fail "chipc output matches chip compile" "differs for$different"
 	fi

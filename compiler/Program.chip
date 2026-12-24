@@ -155,6 +155,18 @@ class Program {
 		out.append(data);
 	}
 
+	// -s: empty the names of the methods and classes, like gcc -s drops the symbol table
+	method strip() : void {
+		for(int i = 0; i < this.methods.size(); i++) {
+			ProgramMethod m = this.methods.get(i);
+			m.name = new String();
+		}
+		for(int i = 0; i < this.classes.size(); i++) {
+			ProgramClass c = this.classes.get(i);
+			c.name = new String();
+		}
+	}
+
 	// 1 on success
 	method write(String path) : int {
 		String out = new String();

@@ -300,6 +300,7 @@ static inline bool   chip_is_instance(const chip_program_t *program, uint32_t cl
 bool                 chip_program_write(const chip_program_t *program, const char *path);
 bool                 chip_program_read(chip_program_t *program, const char *path);
 void                 chip_program_free(chip_program_t *program);
+void                 chip_program_strip(chip_program_t *program);
 bool                 chip_program_disasm(chip_program_t *program, FILE *out);
 
 #endif
