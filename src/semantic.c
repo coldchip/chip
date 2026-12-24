@@ -16,6 +16,11 @@ static ty_t        *current_class  = NULL;
 static ty_method_t *current_method = NULL;
 static int          loop_depth     = 0;     /* loops around the statement, for continue */
 static int          break_depth    = 0;     /* loops and switches around the statement, for break */
+static node_t      *allowed_super  = NULL;  /* the super(...) call that starts the constructor being checked */
+
+static ty_t       **classes        = NULL;  /* every class, depth first: each class is followed by the ones that extend it */
+static int          nclasses       = 0;
+static int          nstatics       = 0;
 
 static ty_t        *walk(node_t *node);
 static ty_t        *walk_value(node_t *node);
@@ -184,12 +189,8 @@ static ty_method_t *resolve_call(token_t *token, ty_t *class, const char *name, 
 		fprintf(stderr, "%s:%d: error: no method %s.%s", token->file, token->line, class->name, wanted);
 		if(type_has_method(class, name)) {
 			fprintf(stderr, ", candidates are:");
-			ty_t *base = type_base(class);
-			for(list_node_t *m = list_begin(&base->methods); m != list_end(&base->methods); m = list_next(m)) {
-				ty_method_t *candidate = (ty_method_t *)m;
-				if(strcmp(candidate->name, name) == 0) {
-					fprintf(stderr, "\n    %s", candidate->signature);
-				}
+			for(ty_method_t *candidate = type_next_candidate(class, name, NULL); candidate; candidate = type_next_candidate(class, name, candidate)) {
+				fprintf(stderr, "\n    %s", candidate->signature);
 			}
 		}
 		fprintf(stderr, "\n");
@@ -209,6 +210,35 @@ static ty_method_t *resolve_call(token_t *token, ty_t *class, const char *name, 
 }
 
 /* a + b on an object calls the method operator+ of a's class */
+/*
+	The constructor without parameters that runs when an object of 'class'
+	is made without arguments: its own, or for a class without constructors
+	its parent's, and so on. NULL if no class on the way has constructors.
+*/
+static ty_method_t *default_constructor(ty_t *class, token_t *token) {
+	for(; class; class = class->parent) {
+		if(type_has_own_method(class, "constructor")) {
+			ty_method_t *constructor = type_find_exact(class, "constructor", NULL, 0);
+			if(!constructor) {
+				error_at(token, "class %s has no constructor without parameters", class->name);
+			}
+			return constructor;
+		}
+	}
+	return NULL;
+}
+
+/* the constructor that new C(args) and super(args) run, NULL for none */
+static ty_method_t *find_constructor(token_t *token, ty_t *class, node_t *args) {
+	if(type_has_own_method(class, "constructor")) {
+		return resolve_call(token, class, "constructor", args, "constructor");
+	}
+	if(!list_empty(&args->bodylist)) {
+		error_at(token, "class %s has no constructor", class->name);
+	}
+	return default_constructor(type_base(class)->parent, token);
+}
+
 static ty_t *walk_operator_call(node_t *node, ty_t *left) {
 	const char *name = operator_name(node->type);
 
@@ -371,10 +401,12 @@ static ty_t *walk_cast(node_t *node) {
 	ty_t *from = walk_value(node->body);
 	ty_t *to   = resolve_value_type(node->data_type, "cast type");
 
+	/* classes cast up and down their hierarchy, casts down are checked when the program runs */
 	bool ok = from == to ||
 	          (type_is_numeric(from) && type_is_numeric(to)) ||
 	          (type_is_reference(from) && to->kind == TY_INT) ||
-	          (from->kind == TY_NULL && type_is_reference(to));
+	          (from->kind == TY_NULL && type_is_reference(to)) ||
+	          (from->kind == TY_CLASS && to->kind == TY_CLASS && (type_is_subclass(from, to) || type_is_subclass(to, from)));
 
 	if(!ok) {
 		error_at(node->token, "cannot cast %s to %s", from->name, to->name);
@@ -387,7 +419,23 @@ static ty_t *walk_cast(node_t *node) {
 static ty_t *walk_call(node_t *node) {
 	ty_t *class;
 
-	if(!node->body) {
+	if(node->body && node->body->type == ND_SUPER) {
+		ty_t *parent = current_class->parent;
+		if(!parent) {
+			error_at(node->body->token, "class %s does not extend a class, it has no super", current_class->name);
+		}
+		if(node->token == node->body->token) {
+			/* super(args) runs the parent's constructor */
+			if(node != allowed_super) {
+				error_at(node->token, "super(...) can only be the first statement of a constructor");
+			}
+			node->method = find_constructor(node->token, parent, node->args);
+			node->ty     = type_builtin(TY_VOID);
+			return node->ty;
+		}
+		/* super.name(args) calls the parent's method, without virtual dispatch */
+		class = parent;
+	} else if(!node->body) {
 		/* foo() means this.foo() */
 		class = current_class;
 	} else {
@@ -464,6 +512,10 @@ static ty_t *walk(node_t *node) {
 
 			if(current_class && type_get_variable(current_class, node->token->data)) {
 				error_at(node->token, "undefined variable %s (fields are accessed with this.%s)", node->token->data, node->token->data);
+			}
+			ty_variable_t *field = current_class ? type_get_static(current_class, node->token->data) : NULL;
+			if(field) {
+				error_at(node->token, "undefined variable %s (static fields are accessed with %s.%s)", node->token->data, field->owner->name, node->token->data);
 			}
 			error_at(node->token, "undefined variable %s", node->token->data);
 		}
@@ -557,10 +609,17 @@ static ty_t *walk(node_t *node) {
 
 			if(node->body->is_class) {
 				ty_constant_t *constant = type_get_constant(ty, node->token->data);
-				if(!constant) {
-					error_at(node->token, "class %s has no constant %s (fields need an object)", ty->name, node->token->data);
+				if(constant) {
+					use_constant(node, constant);
+					break;
 				}
-				use_constant(node, constant);
+				ty_variable_t *field = type_get_static(ty, node->token->data);
+				if(!field) {
+					error_at(node->token, "class %s has no constant or static field %s (fields need an object)", ty->name, node->token->data);
+				}
+				node->is_static = true;
+				node->offset    = field->offset;
+				node->ty        = field->type;
 				break;
 			}
 
@@ -578,6 +637,10 @@ static ty_t *walk(node_t *node) {
 
 			ty_variable_t *field = type_get_variable(ty, node->token->data);
 			if(!field) {
+				ty_variable_t *other = type_get_static(ty, node->token->data);
+				if(other) {
+					error_at(node->token, "%s is a static field, it is accessed with %s.%s", node->token->data, other->owner->name, node->token->data);
+				}
 				error_at(node->token, "class %s has no field %s", ty->name, node->token->data);
 			}
 
@@ -610,13 +673,8 @@ static ty_t *walk(node_t *node) {
 				error_at(node->token, "cannot create a %s with new, only objects and arrays", ty->name);
 			}
 
-			if(type_has_method(ty, "constructor")) {
-				node->method = resolve_call(node->token, ty, "constructor", node->args, "constructor");
-			} else if(!list_empty(&node->args->bodylist)) {
-				error_at(node->token, "class %s has no constructor", ty->name);
-			}
-
-			node->ty = ty;
+			node->method = find_constructor(node->token, ty, node->args);
+			node->ty     = ty;
 		}
 		break;
 		case ND_NEWARRAY: {
@@ -645,6 +703,26 @@ static ty_t *walk(node_t *node) {
 			}
 
 			node->ty = resolve_type(node->data_type);
+		}
+		break;
+		case ND_INSTANCEOF: {
+			ty_t *ty    = walk_value(node->left);
+			ty_t *class = resolve_type(node->data_type);
+			if(class->kind != TY_CLASS || class->generic) {
+				error_at(node->data_type->token, "instanceof needs a class without type arguments, not %s", class->name);
+			}
+			if(ty->kind != TY_CLASS && ty->kind != TY_PARAM) {
+				error_at(node->token, "instanceof needs an object, not %s", ty->name);
+			}
+			if(ty->kind == TY_CLASS && !type_is_subclass(ty, class) && !type_is_subclass(class, ty)) {
+				error_at(node->token, "a %s is never a %s, the classes are unrelated", ty->name, class->name);
+			}
+			node->data_type->ty = class;
+			node->ty            = type_builtin(TY_INT);
+		}
+		break;
+		case ND_SUPER: {
+			error_at(node->token, "super can only call methods, as in super.name(...) and super(...)");
 		}
 		break;
 		default: {
@@ -829,7 +907,22 @@ static void walk_stmt(node_t *node) {
 	declarations
 */
 
+/* numbers a class and then the classes that extend it, depth first */
+static void number_class(node_t *program, ty_t *class) {
+	class->id = nclasses;
+	classes[nclasses++] = class;
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		ty_t *subclass = ((node_t *)c)->ty;
+		if(subclass->parent == class) {
+			number_class(program, subclass);
+		}
+	}
+	class->last = nclasses - 1;
+}
+
 static void declare_classes(node_t *program) {
+	int count = 0;
+
 	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
 		node_t *class = (node_t *)c;
 		ty_t   *existing = type_get(class->token->data);
@@ -842,6 +935,8 @@ static void declare_classes(node_t *program) {
 		}
 
 		class->ty = type_insert_class(class->token->data, class->token);
+		class->ty->decl = class;
+		count++;
 
 		for(list_node_t *p = list_begin(&class->args->bodylist); p != list_end(&class->args->bodylist); p = list_next(p)) {
 			token_t *param = ((node_t *)p)->token;
@@ -854,6 +949,42 @@ static void declare_classes(node_t *program) {
 				error_at(param, "type parameter %s has the name of a type", param->data);
 			}
 			type_insert_param(class->ty, param->data);
+		}
+	}
+
+	/* class A extends B */
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		node_t *class = (node_t *)c;
+		if(!class->data_type) {
+			continue;
+		}
+		if(class->ty->nparams > 0) {
+			error_at(class->token, "generic class %s cannot extend a class", class->ty->name);
+		}
+		ty_t *parent = resolve_type(class->data_type);
+		if(parent->kind != TY_CLASS) {
+			error_at(class->data_type->token, "class %s can only extend a class, not %s", class->ty->name, parent->name);
+		}
+		if(parent->generic || parent->nparams > 0) {
+			error_at(class->data_type->token, "class %s cannot extend the generic class %s", class->ty->name, parent->name);
+		}
+		class->ty->parent = parent;
+	}
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		node_t *class = (node_t *)c;
+		int     steps = 0;
+		for(ty_t *ancestor = class->ty->parent; ancestor && steps < count; ancestor = ancestor->parent, steps++) {
+			if(ancestor == class->ty) {
+				error_at(class->token, "class %s extends itself", class->ty->name);
+			}
+		}
+	}
+
+	classes = xmalloc(sizeof(ty_t *) * (count + 1));
+	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
+		ty_t *class = ((node_t *)c)->ty;
+		if(!class->parent) {
+			number_class(program, class);
 		}
 	}
 }
@@ -879,19 +1010,21 @@ static void declare_constant(ty_t *class, node_t *member) {
 		}
 	}
 
-	if(type_get_constant(class, member->token->data) || type_get_variable(class, member->token->data)) {
+	if(type_get_constant(class, member->token->data) || type_get_variable(class, member->token->data) || type_get_static(class, member->token->data)) {
 		error_at(member->token, "%s is already defined in class %s", member->token->data, class->name);
 	}
 
 	type_insert_constant(class, member->token->data, ty, value->value, value->fvalue, member->token);
 }
 
-static void declare_members(node_t *program) {
-	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
-		node_t *class = (node_t *)c;
-		ty_t   *class_ty = class->ty;
+/* parents before the classes that extend them, which add their fields after the inherited ones */
+static void declare_members(void) {
+	for(int c = 0; c < nclasses; c++) {
+		ty_t   *class_ty = classes[c];
+		node_t *class    = class_ty->decl;
 
-		current_class = class_ty;
+		current_class     = class_ty;
+		class_ty->nfields = class_ty->parent ? class_ty->parent->nfields : 0;
 
 		for(list_node_t *m = list_begin(&class->bodylist); m != list_end(&class->bodylist); m = list_next(m)) {
 			node_t *member = (node_t *)m;
@@ -902,9 +1035,23 @@ static void declare_members(node_t *program) {
 			}
 
 			if(member->type == ND_FIELD) {
-				ty_t *ty = resolve_value_type(member->data_type, "field type");
-				if(type_get_variable(class_ty, member->token->data) || type_get_constant(class_ty, member->token->data)) {
-					error_at(member->token, "field %s is already defined in class %s", member->token->data, class_ty->name);
+				ty_t          *ty       = resolve_value_type(member->data_type, "field type");
+				ty_variable_t *existing = type_get_variable(class_ty, member->token->data);
+				if(!existing) {
+					existing = type_get_static(class_ty, member->token->data);
+				}
+				if(existing || type_get_constant(class_ty, member->token->data)) {
+					error_at(member->token, "field %s is already defined in class %s", member->token->data, existing ? existing->owner->name : class_ty->name);
+				}
+				if(member->is_static) {
+					if(class_ty->nparams > 0) {
+						error_at(member->token, "generic class %s cannot have static fields", class_ty->name);
+					}
+					if(nstatics >= CHIP_MAX_STATICS) {
+						error_at(member->token, "the program has too many static fields");
+					}
+					type_insert_static(class_ty, member->token->data, ty, nstatics++);
+					continue;
 				}
 				if(class_ty->nfields >= CHIP_MAX_FIELDS) {
 					error_at(member->token, "class %s has too many fields", class_ty->name);
@@ -939,6 +1086,47 @@ static void declare_members(node_t *program) {
 	}
 }
 
+/*
+	Virtual slots: a method that a subclass overrides gets the next slot of
+	its class's vtable and the methods overriding it share the slot. Other
+	methods are called directly.
+*/
+static bool overridden_below(ty_t *class, ty_method_t *method) {
+	for(int d = class->id + 1; d <= class->last; d++) {
+		if(type_find_exact(classes[d], method->name, method->params, method->nparams)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void assign_virtual_slots(void) {
+	for(int c = 0; c < nclasses; c++) {
+		ty_t *class = classes[c];
+		class->vsize = class->parent ? class->parent->vsize : 0;
+
+		for(list_node_t *m = list_begin(&class->methods); m != list_end(&class->methods); m = list_next(m)) {
+			ty_method_t *method = (ty_method_t *)m;
+			ty_method_t *base   = NULL;
+
+			if(strcmp(method->name, "constructor") == 0) {
+				continue;
+			}
+			for(ty_t *ancestor = class->parent; ancestor && !base; ancestor = ancestor->parent) {
+				base = type_find_exact(ancestor, method->name, method->params, method->nparams);
+			}
+			if(base) {
+				if(base->type != method->type) {
+					error_at(method->token, "%s overrides %s, it must return %s", method->signature, base->signature, base->type->name);
+				}
+				method->vslot = base->vslot;
+			} else if(overridden_below(class, method)) {
+				method->vslot = class->vsize++;
+			}
+		}
+	}
+}
+
 static void check_method(ty_t *class, node_t *node) {
 	ty_method_t *method = node->method;
 
@@ -950,6 +1138,18 @@ static void check_method(ty_t *class, node_t *node) {
 	varscope_reset();
 	varscope_push();
 	varscope_add("this", class);
+
+	/* a constructor first runs the parent's: the super(...) it starts with, or the one without parameters */
+	allowed_super = NULL;
+	if(strcmp(method->name, "constructor") == 0 && class->parent) {
+		node_t *first = list_empty(&node->body->bodylist) ? NULL : (node_t *)list_front(&node->body->bodylist);
+		if(first && first->type == ND_EXPR && first->body->type == ND_CALL && first->body->body &&
+		   first->body->body->type == ND_SUPER && first->body->token == first->body->body->token) {
+			allowed_super = first->body;
+		} else {
+			method->super_call = default_constructor(class->parent, node->token);
+		}
+	}
 
 	for(list_node_t *p = list_begin(&node->args->bodylist); p != list_end(&node->args->bodylist); p = list_next(p)) {
 		node_t *param = (node_t *)p;
@@ -973,7 +1173,8 @@ ty_method_t *semantic(node_t *program) {
 	type_init();
 
 	declare_classes(program);
-	declare_members(program);
+	declare_members();
+	assign_virtual_slots();
 
 	for(list_node_t *c = list_begin(&program->bodylist); c != list_end(&program->bodylist); c = list_next(c)) {
 		node_t *class = (node_t *)c;
@@ -998,4 +1199,13 @@ ty_method_t *semantic(node_t *program) {
 	}
 
 	return entry;
+}
+
+ty_t **semantic_classes(int *count) {
+	*count = nclasses;
+	return classes;
+}
+
+int semantic_nstatics(void) {
+	return nstatics;
 }

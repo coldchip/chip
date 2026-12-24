@@ -68,17 +68,22 @@ class Opcode {
 	const int JZ = 64;
 	const int JNZ = 65;
 	const int CALL = 66;
-	const int RET = 67;
-	const int SYSCALL = 68;
-	const int NEW = 69;
-	const int GETFIELD = 70;
-	const int PUTFIELD = 71;
-	const int NEWARRAY = 72;
-	const int ALOAD = 73;
-	const int ASTORE = 74;
-	const int BALOAD = 75;
-	const int BASTORE = 76;
-	const int ALEN = 77;
+	const int CALLVIRT = 67;
+	const int RET = 68;
+	const int SYSCALL = 69;
+	const int NEW = 70;
+	const int GETFIELD = 71;
+	const int PUTFIELD = 72;
+	const int GETSTATIC = 73;
+	const int PUTSTATIC = 74;
+	const int NEWARRAY = 75;
+	const int ALOAD = 76;
+	const int ASTORE = 77;
+	const int BALOAD = 78;
+	const int BASTORE = 79;
+	const int ALEN = 80;
+	const int INSTANCEOF = 81;
+	const int CHECKCAST = 82;
 
 	const int ARRAY_BYTES = 0;
 	const int ARRAY_SLOTS = 1;
@@ -86,7 +91,7 @@ class Opcode {
 	// instructions followed by a LEB128 operand
 	method hasOperand(int op) : int {
 		switch(op) {
-			case PUSH, FPUSH, LDC, LOAD, STORE, JMP, JZ, JNZ, CALL, SYSCALL, NEW, GETFIELD, PUTFIELD, NEWARRAY:
+			case PUSH, FPUSH, LDC, LOAD, STORE, JMP, JZ, JNZ, CALL, CALLVIRT, SYSCALL, NEW, GETFIELD, PUTFIELD, GETSTATIC, PUTSTATIC, NEWARRAY, INSTANCEOF, CHECKCAST:
 				return 1;
 		}
 		return 0;

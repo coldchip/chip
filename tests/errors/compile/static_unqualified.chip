@@ -1,0 +1,8 @@
+// expect: :6: error: undefined variable count (static fields are accessed with Main.count)
+class Main {
+	static int count;
+
+	method main() : void {
+		count = 1;
+	}
+}

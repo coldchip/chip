@@ -57,10 +57,14 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 	chip_rt_init();
 	chip_rt_set_args(argc, argv);
 
+	slot_t *statics = xcalloc(program->nstatics + 1, sizeof(slot_t));
+	chip_rt_set_statics(statics, program->nstatics);
+
 	frame_t  *frames          = NULL;
 	uint32_t  depth           = 0;
 	uint32_t  frames_capacity = 0;
 
+	uint32_t     callee;
 	uint32_t     method = program->entry;
 	chip_insn_t *code   = decoded[method].insns;
 	uint32_t     pc     = 0;
@@ -274,8 +278,22 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 				}
 			}
 			break;
+			case OP_CALLVIRT: {
+				/* the object is the first argument, its class's vtable has the method at the named method's slot */
+				chip_method_t *named  = &program->methods[insn->operand];
+				slot_t        *object = sp - named->nparams;
+				CHECK_OBJECT(*object, object->ref->kind != RT_KIND_OBJECT);
+				chip_class_t  *class  = &program->classes[object->ref->class];
+				callee = named->vslot < class->nvtable ? class->vtable[named->vslot] : CHIP_NONE;
+				if(callee == CHIP_NONE || program->methods[callee].nparams != named->nparams) {
+					chip_rt_panic(RT_ERR_ARRAY_KIND, program->methods[method].name, insn->addr, 0, 0);
+				}
+			}
+			goto call;
 			case OP_CALL: {
-				uint32_t       callee = (uint32_t)insn->operand;
+				callee = (uint32_t)insn->operand;
+			}
+			call: {
 				chip_method_t *target = &program->methods[callee];
 
 				if(depth == frames_capacity) {
@@ -312,6 +330,7 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 					}
 					free(decoded);
 					free(frames);
+					free(statics);
 					return 0;
 				}
 
@@ -336,7 +355,7 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 
 			/* objects and arrays */
 			case OP_NEW: {
-				chip_rt_new(insn->operand, sp);
+				chip_rt_new(program->classes[insn->operand].nfields, insn->operand, sp);
 				sp++;
 			}
 			break;
@@ -349,6 +368,14 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 				CHECK_OBJECT(sp[-2], sp[-2].ref->kind != RT_KIND_OBJECT || insn->operand >= sp[-2].ref->count);
 				sp[-2].ref->slots[insn->operand] = sp[-1];
 				sp -= 2;
+			}
+			break;
+			case OP_GETSTATIC: {
+				*sp++ = statics[insn->operand];
+			}
+			break;
+			case OP_PUTSTATIC: {
+				statics[insn->operand] = *--sp;
 			}
 			break;
 			case OP_NEWARRAY: {
@@ -392,6 +419,20 @@ int interpreter_run(chip_program_t *program, int argc, char **argv) {
 				CHECK_OBJECT(sp[-1], sp[-1].ref->kind == RT_KIND_OBJECT);
 				sp[-1].i      = sp[-1].ref->count;
 				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_INSTANCEOF: {
+				object_t *object = sp[-1].is_ref ? sp[-1].ref : NULL;
+				sp[-1].i      = object && object->kind == RT_KIND_OBJECT && chip_is_instance(program, object->class, (uint32_t)insn->operand);
+				sp[-1].is_ref = 0;
+			}
+			break;
+			case OP_CHECKCAST: {
+				object_t *object = sp[-1].is_ref ? sp[-1].ref : NULL;
+				if(sp[-1].i != 0 && !(object && object->kind == RT_KIND_OBJECT && chip_is_instance(program, object->class, (uint32_t)insn->operand))) {
+					const char *from = !object ? "an int" : object->kind == RT_KIND_OBJECT ? program->classes[object->class].name : "an array";
+					chip_rt_fail(program->methods[method].name, insn->addr, "cannot cast %s to %s", from, program->classes[insn->operand].name);
+				}
 			}
 			break;
 

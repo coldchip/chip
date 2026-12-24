@@ -80,6 +80,10 @@ static uint32_t        current;       /* method being compiled */
 static uint32_t        nlocals;
 static bool            uses_bounds;   /* needs the bounds failure stub */
 static bool            uses_null;     /* needs the null failure stub */
+static uint32_t       *cast_sites;    /* class of each checkcast in the method, for its failure stub */
+static uint32_t        ncast_sites;
+static bool            uses_vtables;  /* the program makes virtual calls */
+static bool            uses_casts;    /* the program has checkcasts, which name classes in errors */
 
 static ventry_t       *vstack;
 static int32_t         vdepth;
@@ -874,6 +878,23 @@ static void compile_insn(chip_insn_t *insn) {
 			vpush(V_MEM, 0, 0, NULL);
 		}
 		break;
+		case OP_CALLVIRT: {
+			/* the vtable of the object's class; a null object faults reading its class */
+			chip_method_t *named = &program->methods[arg];
+			int32_t        first = vdepth - (int32_t)named->nparams;
+			flush();
+			uses_vtables = true;
+			emit("movq %s, %%rax", stack_value(first));
+			emit("movl %d(%%rax), %%eax", RT_OBJ_CLASS);
+			emit("movq .Lvtables(,%%rax,8), %%rax");
+			emit("pushq %%rbx");
+			emit("leaq %" PRId64 "(%%rbx), %%rbx", stack_offset(first) + BIAS);
+			emit("call *%u(%%rax)", named->vslot * 8);
+			emit("popq %%rbx");
+			vdepth = first;
+			vpush(V_MEM, 0, 0, NULL);
+		}
+		break;
 		case OP_RET: {
 			ventry_t e = vpop();
 			if(!(e.kind == V_LOCAL && e.local == 0)) {
@@ -906,8 +927,9 @@ static void compile_insn(chip_insn_t *insn) {
 		break;
 		case OP_NEW:
 			flush();
-			load_imm(arg, "%rdi", "%edi");
-			emit("leaq %s, %%rsi", stack_value(vdepth));
+			load_imm(program->classes[arg].nfields, "%rdi", "%edi");
+			load_imm(arg, "%rsi", "%esi");
+			emit("leaq %s, %%rdx", stack_value(vdepth));
 			emit("call chip_rt_new");
 			vpush(V_MEM, 0, 0, NULL);
 		break;
@@ -947,6 +969,64 @@ static void compile_insn(chip_insn_t *insn) {
 			snprintf(field, sizeof(field), "%" PRId64 "(%%rdx)", offset);
 			snprintf(tag, sizeof(tag), "%" PRId64 "(%%rdx)", offset + RT_SLOT_TAG);
 			store_entry(&value, vdepth + 1, field, tag);
+		}
+		break;
+
+		case OP_GETSTATIC:
+			emit("movups .Lstatics+%" PRId64 "(%%rip), %%xmm0", arg * RT_SLOT_SIZE);
+			emit("movups %%xmm0, %s", stack_value(vdepth));
+			vpush(V_MEM, 0, 0, NULL);
+		break;
+		case OP_PUTSTATIC: {
+			ventry_t value = vpop();
+			char     field[48], tag[48];
+			snprintf(field, sizeof(field), ".Lstatics+%" PRId64 "(%%rip)", arg * RT_SLOT_SIZE);
+			snprintf(tag, sizeof(tag), ".Lstatics+%" PRId64 "(%%rip)", arg * RT_SLOT_SIZE + RT_SLOT_TAG);
+			store_entry(&value, vdepth, field, tag);
+		}
+		break;
+
+		/*
+			Classes are numbered depth first, so an object is an instance of
+			class C when its class index is in [C, C.last]: one unsigned
+			comparison. Arrays have the class index CHIP_NONE.
+		*/
+		case OP_INSTANCEOF: {
+			ventry_t object = vpop();
+			uint32_t last   = program->classes[arg].last;
+			spill_registers();
+			load(&object, vdepth, "%rax", "%eax");
+			emit("xorl %%ecx, %%ecx");
+			emit("testq %%rax, %%rax");
+			emit("je 1f");
+			emit("movl %d(%%rax), %%eax", RT_OBJ_CLASS);
+			emit("subl $%" PRId64 ", %%eax", arg);
+			emit("cmpl $%" PRId64 ", %%eax", (int64_t)last - arg);
+			emit("setbe %%cl");
+			fprintf(out, "1:\n");
+			emit("movl %%ecx, %%eax");
+			vpush(V_RAX, 0, 0, NULL);
+		}
+		break;
+		case OP_CHECKCAST: {
+			/* the object stays where it is, only its class is tested */
+			ventry_t *object = &vstack[vdepth - 1];
+			uint32_t  last   = program->classes[arg].last;
+			if(object->kind == V_IMM) {
+				break;   /* null */
+			}
+			spill_registers();
+			load(object, vdepth - 1, "%rax", "%eax");
+			emit("testq %%rax, %%rax");
+			emit("je 1f");
+			emit("movl %d(%%rax), %%ecx", RT_OBJ_CLASS);
+			emit("subl $%" PRId64 ", %%ecx", arg);
+			emit("cmpl $%" PRId64 ", %%ecx", (int64_t)last - arg);
+			emit("ja .Lcast%u_%u", current, ncast_sites);
+			fprintf(out, "1:\n");
+			cast_sites = xrealloc(cast_sites, sizeof(uint32_t) * (ncast_sites + 1));
+			cast_sites[ncast_sites++] = (uint32_t)arg;
+			uses_casts = true;
 		}
 		break;
 
@@ -1110,9 +1190,14 @@ static void find_int_locals(chip_method_t *method, chip_insn_t *insns, uint32_t 
 				break;
 				case OP_NEW:
 				case OP_LDC:
+				case OP_GETSTATIC:
 					known[depth++] = false;
 				break;
+				case OP_CHECKCAST:
+					known[depth - 1] = false;
+				break;
 				case OP_CALL:
+				case OP_CALLVIRT:
 					depth -= (int32_t)program->methods[insn->operand].nparams;
 					known[depth++] = false;
 				break;
@@ -1148,6 +1233,7 @@ static void compile_method(uint32_t m) {
 	nlocals     = method->nlocals;
 	uses_bounds = false;
 	uses_null   = false;
+	ncast_sites = 0;
 	vstack      = xrealloc(vstack, sizeof(ventry_t) * (method->max_stack + 2));
 	vdepth      = 0;
 
@@ -1236,6 +1322,12 @@ static void compile_method(uint32_t m) {
 		fprintf(out, ".Lnull%u:\n", m);
 		emit("call chip_rt_null_trap");
 	}
+	for(uint32_t c = 0; c < ncast_sites; c++) {
+		fprintf(out, ".Lcast%u_%u:\n", m, c);
+		emit("movl $%u, %%esi", cast_sites[c]);
+		emit("movl $.Lclass_names, %%edx");
+		emit("call chip_rt_cast_trap");
+	}
 
 	free(targeted);
 	free(insns);
@@ -1268,6 +1360,11 @@ static void compile_program(void) {
 	/* argc and argv arrive in %edi and %rsi and go on to the runtime */
 	emit("pushq %%rbx");
 	emit("call chip_rt_init_native");
+	if(program->nstatics > 0) {
+		emit("movl $.Lstatics, %%edi");
+		emit("movl $%u, %%esi", program->nstatics);
+		emit("call chip_rt_set_statics");
+	}
 	/* main() runs in the first frame with a null 'this' */
 	emit("movq chip_rt_stack_base(%%rip), %%rbx");
 	emit("subq $%d, %%rbx", -BIAS);
@@ -1297,6 +1394,53 @@ static void compile_program(void) {
 	for(uint32_t m = 0; debug_names && m < program->nmethods; m++) {
 		fprintf(out, ".Lname%u:\n", m);
 		emit_bytes(program->methods[m].name, (uint32_t)strlen(program->methods[m].name) + 1);
+	}
+
+	/* each class's vtable: method addresses by virtual slot */
+	if(uses_vtables) {
+		fprintf(out, "\t.p2align 3\n");
+		fprintf(out, ".Lvtables:\n");
+		for(uint32_t c = 0; c < program->nclasses; c++) {
+			if(program->classes[c].nvtable > 0) {
+				emit(".quad .Lvtable%u", c);
+			} else {
+				emit(".quad 0");
+			}
+		}
+		for(uint32_t c = 0; c < program->nclasses; c++) {
+			chip_class_t *class = &program->classes[c];
+			if(class->nvtable == 0) {
+				continue;
+			}
+			fprintf(out, ".Lvtable%u:\n", c);
+			for(uint32_t s = 0; s < class->nvtable; s++) {
+				if(class->vtable[s] == CHIP_NONE) {
+					emit(".quad 0");
+				} else {
+					emit(".quad chip_m%u", class->vtable[s]);
+				}
+			}
+		}
+	}
+
+	/* class names for failed casts */
+	if(uses_casts) {
+		fprintf(out, "\t.p2align 3\n");
+		fprintf(out, ".Lclass_names:\n");
+		for(uint32_t c = 0; c < program->nclasses; c++) {
+			emit(".quad .Lclass_name%u", c);
+		}
+		for(uint32_t c = 0; c < program->nclasses; c++) {
+			fprintf(out, ".Lclass_name%u:\n", c);
+			emit_bytes(program->classes[c].name, (uint32_t)strlen(program->classes[c].name) + 1);
+		}
+	}
+
+	if(program->nstatics > 0) {
+		fprintf(out, "\n\t.section .bss\n");
+		fprintf(out, "\t.p2align 4\n");
+		fprintf(out, ".Lstatics:\n");
+		emit(".zero %u", program->nstatics * RT_SLOT_SIZE);
 	}
 
 	fprintf(out, "\n\t.section .note.GNU-stack,\"\",@progbits\n");

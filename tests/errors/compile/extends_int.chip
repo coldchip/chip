@@ -1,0 +1,7 @@
+// expect: :2: error: class A can only extend a class, not int
+class A extends int {
+}
+class Main {
+	method main() : void {
+	}
+}

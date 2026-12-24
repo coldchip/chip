@@ -30,10 +30,16 @@ typedef struct ty_t {
 	struct ty_t          *element;    /* TY_ARRAY: element type */
 	struct ty_t          *array_of;   /* cached T[] of this type */
 	list_t                variables;  /* TY_CLASS: fields, in declaration order */
+	list_t                statics;    /* TY_CLASS: static fields */
 	list_t                methods;    /* TY_CLASS: methods, including overloads */
 	list_t                constants;  /* TY_CLASS: constants */
-	int                   nfields;
+	int                   nfields;    /* including the inherited fields, which come first */
 	token_t              *token;      /* TY_CLASS: where it was declared */
+	void                 *decl;       /* TY_CLASS: the ND_CLASS node */
+	struct ty_t          *parent;     /* TY_CLASS: the class it extends, NULL for none */
+	int                   id;         /* TY_CLASS: index in the class table, classes are numbered depth first */
+	int                   last;       /* TY_CLASS: id of its last descendant, its own id if none */
+	int                   vsize;      /* TY_CLASS: virtual slots, including the inherited ones */
 
 	struct ty_t         **params;     /* generic class: its type parameters */
 	int                   nparams;
@@ -48,7 +54,8 @@ typedef struct ty_variable_t {
 	list_node_t           node;
 	ty_t                 *type;
 	char                 *name;
-	int                   offset;     /* field index */
+	ty_t                 *owner;
+	int                   offset;     /* field index, for static fields the index among all static fields */
 } ty_variable_t;
 
 typedef struct ty_constant_t {
@@ -74,6 +81,8 @@ typedef struct ty_method_t {
 	void                 *decl;       /* the ND_METHOD node */
 	int                   nlocals;    /* local slots, including 'this' and parameters */
 	int                   index;      /* position in the bytecode method table, -1 until used */
+	int                   vslot;      /* virtual slot if a subclass overrides it, else -1 */
+	struct ty_method_t   *super_call; /* constructor: the parent's constructor it runs first, unless it calls super(...) */
 } ty_method_t;
 
 void                 type_init(void);
@@ -101,11 +110,16 @@ ty_constant_t       *type_get_constant(ty_t *class, const char *name);
 
 ty_variable_t       *type_insert_variable(ty_t *class, const char *name, ty_t *type);
 ty_variable_t       *type_get_variable(ty_t *class, const char *name);
+ty_variable_t       *type_insert_static(ty_t *class, const char *name, ty_t *type, int index);
+ty_variable_t       *type_get_static(ty_t *class, const char *name);
+bool                 type_is_subclass(ty_t *class, ty_t *ancestor);
 
 ty_method_t         *type_insert_method(ty_t *class, const char *name, ty_t **params, int nparams, ty_t *type, token_t *token);
 ty_method_t         *type_find_exact(ty_t *class, const char *name, ty_t **params, int nparams);
 ty_method_t         *type_resolve_method(ty_t *class, const char *name, ty_t **args, int nargs, bool *ambiguous);
 bool                 type_has_method(ty_t *class, const char *name);
+bool                 type_has_own_method(ty_t *class, const char *name);
+ty_method_t         *type_next_candidate(ty_t *class, const char *name, ty_method_t *after);
 
 char                *type_signature(const char *prefix, const char *name, ty_t **types, int count);
 

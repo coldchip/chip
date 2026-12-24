@@ -1,0 +1,6 @@
+// expect: :4: error: class Main does not extend a class, it has no super
+class Main {
+	method main() : void {
+		super.main();
+	}
+}

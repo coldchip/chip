@@ -31,6 +31,9 @@ static object_t *objects         = NULL;
 static size_t    allocated_bytes = 0;     /* bytes allocated since the last collection */
 static size_t    gc_threshold    = GC_MIN_THRESHOLD;
 
+static slot_t         *statics      = NULL;
+static int64_t         nstatics     = 0;
+
 static int             program_argc = 0;
 static char          **program_argv = NULL;
 
@@ -38,7 +41,7 @@ static struct timespec clock_start;      /* tv_sec 0: not started */
 static uint64_t        random_state = 0;   /* 0: not seeded yet */
 
 /*
-	Every runtime error goes through fail(). Each libc function the runtime
+	Every runtime error goes through chip_rt_fail(). Each libc function the runtime
 	uses costs native executables a few dozen bytes of linking tables, so
 	errors are written with vdprintf alone, straight to file descriptor 2.
 */
@@ -49,7 +52,7 @@ static void print_error(const char *format, ...) {
 	va_end(args);
 }
 
-static _Noreturn void fail(const char *method, int64_t addr, const char *format, ...) {
+_Noreturn void chip_rt_fail(const char *method, int64_t addr, const char *format, ...) {
 	va_list args;
 
 	fflush(stdout);
@@ -65,7 +68,7 @@ static _Noreturn void fail(const char *method, int64_t addr, const char *format,
 	exit(1);
 }
 
-#define fatal(...) fail(NULL, -1, __VA_ARGS__)
+#define fatal(...) chip_rt_fail(NULL, -1, __VA_ARGS__)
 
 _Noreturn void chip_rt_panic(int error, const char *method, int64_t addr, int64_t a, int64_t b) {
 	static const char *messages[] = {
@@ -77,7 +80,12 @@ _Noreturn void chip_rt_panic(int error, const char *method, int64_t addr, int64_
 		[RT_ERR_STACK_OVERFLOW] = "stack overflow",
 	};
 
-	fail(method, addr, messages[error], (long long)a, (long long)b);
+	chip_rt_fail(method, addr, messages[error], (long long)a, (long long)b);
+}
+
+void chip_rt_set_statics(slot_t *slots, int64_t count) {
+	statics  = slots;
+	nstatics = count;
 }
 
 void chip_rt_set_args(int argc, char **argv) {
@@ -136,7 +144,7 @@ void chip_rt_init(void) {
 	allocation
 */
 
-static object_t *allocate(object_kind_t kind, int64_t count, size_t data_size, slot_t *top) {
+static object_t *allocate(object_kind_t kind, uint32_t class, int64_t count, size_t data_size, slot_t *top) {
 	size_t size = sizeof(object_t) + data_size;
 
 	if(allocated_bytes + size > gc_threshold) {
@@ -155,6 +163,7 @@ static object_t *allocate(object_kind_t kind, int64_t count, size_t data_size, s
 	object->next  = objects;
 	object->count = count;
 	object->kind  = kind;
+	object->class = class;
 	objects       = object;
 
 	allocated_bytes += size;
@@ -167,8 +176,8 @@ static void set_ref(slot_t *slot, object_t *object) {
 	slot->is_ref = 1;
 }
 
-void chip_rt_new(int64_t nfields, slot_t *dest) {
-	set_ref(dest, allocate(RT_KIND_OBJECT, nfields, (size_t)nfields * sizeof(slot_t), dest));
+void chip_rt_new(int64_t nfields, int64_t class, slot_t *dest) {
+	set_ref(dest, allocate(RT_KIND_OBJECT, (uint32_t)class, nfields, (size_t)nfields * sizeof(slot_t), dest));
 }
 
 static object_t *new_array(int64_t count, int64_t kind, slot_t *top) {
@@ -181,9 +190,9 @@ static object_t *new_array(int64_t count, int64_t kind, slot_t *top) {
 
 	if(kind == ARRAY_BYTES) {
 		/* one extra zero byte so the contents can be handed to C as a string */
-		return allocate(RT_KIND_BYTES, count, (size_t)count + 1, top);
+		return allocate(RT_KIND_BYTES, CHIP_NONE, count, (size_t)count + 1, top);
 	}
-	return allocate(RT_KIND_SLOTS, count, (size_t)count * sizeof(slot_t), top);
+	return allocate(RT_KIND_SLOTS, CHIP_NONE, count, (size_t)count * sizeof(slot_t), top);
 }
 
 void chip_rt_newarray(slot_t *slot, int64_t kind) {
@@ -199,8 +208,8 @@ void chip_rt_string(const char *data, int64_t length, slot_t *dest) {
 /*
 	mark & sweep garbage collector
 
-	The roots are the slots in [stack base, top): every frame's locals and
-	operand stack. Marking uses an explicit stack so long linked lists can
+	The roots are the static fields and the slots in [stack base, top):
+	every frame's locals and operand stack. Marking uses an explicit stack so long linked lists can
 	not overflow the C stack.
 */
 
@@ -237,6 +246,7 @@ static void mark_slots(slot_t *begin, slot_t *end) {
 }
 
 void chip_rt_gc(slot_t *top) {
+	mark_slots(statics, statics + nstatics);
 	mark_slots(chip_rt_stack_base, top);
 
 	while(mark_stack_size > 0) {

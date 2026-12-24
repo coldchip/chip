@@ -38,11 +38,11 @@ class Token {
 			case 'd':
 				return s.equals("default") || s.equals("do");
 			case 'e':
-				return s.equals("else");
+				return s.equals("else") || s.equals("extends");
 			case 'f':
-				return s.equals("for");
+				return s.equals("false") || s.equals("for");
 			case 'i':
-				return s.equals("if") || s.equals("import");
+				return s.equals("if") || s.equals("import") || s.equals("instanceof");
 			case 'm':
 				return s.equals("method");
 			case 'n':
@@ -52,7 +52,9 @@ class Token {
 			case 'r':
 				return s.equals("return");
 			case 's':
-				return s.equals("switch") || s.equals("syscall");
+				return s.equals("static") || s.equals("super") || s.equals("switch") || s.equals("syscall");
+			case 't':
+				return s.equals("true");
 			case 'w':
 				return s.equals("while");
 		}

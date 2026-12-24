@@ -15,9 +15,10 @@ static const char *punctuators[] = {
 };
 
 static const char *keywords[] = {
-	"break", "case", "class", "const", "continue", "default", "do", "else", "for",
-	"if", "import", "method", "new", "null", "operator", "return", "switch",
-	"syscall", "while",
+	"break", "case", "class", "const", "continue", "default", "do", "else",
+	"extends", "false", "for", "if", "import", "instanceof", "method", "new",
+	"null", "operator", "return", "static", "super", "switch", "syscall", "true",
+	"while",
 };
 
 bool is_keyword(const char *data) {

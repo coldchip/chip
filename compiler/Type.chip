@@ -24,10 +24,16 @@ class Type {
 	Type element;                // ARRAY: element type
 	Type arrayOf;                // cached [] of this type
 	Vector<Field> fields;        // CLASS: in declaration order
+	Vector<Field> statics;       // CLASS: static fields
 	Vector<Method> methods;      // CLASS: including overloads
 	Vector<Constant> constants;  // CLASS
-	int nfields;
+	int nfields;                 // including the inherited fields, which come first
 	Token token;                 // CLASS: where it was declared
+	Node decl;                   // CLASS: the CLASS node
+	Type parent;                 // CLASS: the class it extends, null for none
+	int id;                      // CLASS: index in the class table, classes are numbered depth first
+	int last;                    // CLASS: id of its last descendant, its own id if none
+	int vsize;                   // CLASS: virtual slots, including the inherited ones
 
 	Vector<Type> params;         // generic class: its type parameters
 	Vector<Type> instances;      // generic class: instance types made so far
@@ -40,6 +46,7 @@ class Type {
 		this.kind = kind;
 		this.name = name;
 		this.fields = new Vector<Field>();
+		this.statics = new Vector<Field>();
 		this.methods = new Vector<Method>();
 		this.constants = new Vector<Constant>();
 		this.params = new Vector<Type>();
@@ -85,8 +92,38 @@ class Type {
 		return this.arrayOf;
 	}
 
+	// whether this class is ancestor or extends it, directly or not
+	method isSubclass(Type ancestor) : int {
+		for(Type c = this; c != null; c = c.parent) {
+			if(c == ancestor) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// constants, fields and static fields are inherited
 	method field(String name) : Field {
-		Vector<Field> fields = base().fields;
+		for(Type c = base(); c != null; c = c.parent) {
+			Field found = Type.find(c.fields, name);
+			if(found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	method staticField(String name) : Field {
+		for(Type c = base(); c != null; c = c.parent) {
+			Field found = Type.find(c.statics, name);
+			if(found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	method find(Vector<Field> fields, String name) : Field {
 		for(int i = 0; i < fields.size(); i++) {
 			if(fields.get(i).name.equals(name)) {
 				return fields.get(i);
@@ -96,19 +133,33 @@ class Type {
 	}
 
 	method constant(String name) : Constant {
-		Vector<Constant> constants = base().constants;
-		for(int i = 0; i < constants.size(); i++) {
-			if(constants.get(i).name.equals(name)) {
-				return constants.get(i);
+		for(Type c = base(); c != null; c = c.parent) {
+			for(int i = 0; i < c.constants.size(); i++) {
+				if(c.constants.get(i).name.equals(name)) {
+					return c.constants.get(i);
+				}
 			}
 		}
 		return null;
 	}
 
-	method hasMethod(String name) : int {
+	method hasOwnMethod(String name) : int {
 		Vector<Method> methods = base().methods;
 		for(int i = 0; i < methods.size(); i++) {
 			if(methods.get(i).name.equals(name)) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// methods are inherited, constructors are not
+	method hasMethod(String name) : int {
+		if(name.equals("constructor")) {
+			return hasOwnMethod(name);
+		}
+		for(Type c = base(); c != null; c = c.parent) {
+			if(c.hasOwnMethod(name)) {
 				return 1;
 			}
 		}
@@ -128,7 +179,8 @@ class Type {
 class Field {
 	Type type;
 	String name;
-	int offset;       // field index
+	Type owner;
+	int offset;       // field index, for static fields the index among all static fields
 }
 
 class Constant {
@@ -151,6 +203,8 @@ class Method {
 	Node decl;
 	int nlocals;              // local slots, including this and the parameters
 	int index;                // position in the bytecode method table, -1 until used
+	int vslot;                // virtual slot if a subclass overrides it, else -1
+	Method superCall;         // constructor: the parent's constructor it runs first, unless it calls super(...)
 
 	method nparams() : int {
 		return this.params.size();
@@ -295,11 +349,19 @@ class Types {
 			if(right.kind == Type.NULL) {
 				return left;
 			}
+			// classes meet at their nearest common ancestor
+			if(left.kind == Type.CLASS && right.kind == Type.CLASS) {
+				for(Type ancestor = left; ancestor != null; ancestor = ancestor.parent) {
+					if(right.isSubclass(ancestor)) {
+						return ancestor;
+					}
+				}
+			}
 		}
 		return null;
 	}
 
-	// implicit conversions: char to int to float, and null to any reference type
+	// implicit conversions: char to int to float, null to any reference type and a class to a class it extends
 	method assignable(Type from, Type to) : int {
 		return conversionCost(from, to) >= 0;
 	}
@@ -315,6 +377,13 @@ class Types {
 		if(from.kind == Type.NULL && to.isReference()) {
 			return 1;
 		}
+		if(from.kind == Type.CLASS && to.kind == Type.CLASS && from.isSubclass(to)) {
+			int distance = 0;
+			for(Type c = from; c != to; c = c.parent) {
+				distance++;
+			}
+			return distance;
+		}
 		return -1;
 	}
 
@@ -326,8 +395,19 @@ class Types {
 		Field field = new Field();
 		field.type = type;
 		field.name = name;
+		field.owner = owner;
 		field.offset = owner.nfields++;
 		owner.fields.add(field);
+		return field;
+	}
+
+	method insertStatic(Type owner, String name, Type type, int index) : Field {
+		Field field = new Field();
+		field.type = type;
+		field.name = name;
+		field.owner = owner;
+		field.offset = index;
+		owner.statics.add(field);
 		return field;
 	}
 
@@ -363,6 +443,7 @@ class Types {
 		created.signature = signature(owner.name + ".", name, params);
 		created.token = token;
 		created.index = -1;
+		created.vslot = -1;
 		owner.methods.add(created);
 		return created;
 	}
@@ -412,9 +493,36 @@ class Types {
 		return 1;
 	}
 
+	// whether a class between view and the candidate's owner declares the same method, overriding it
+	method overriddenFrom(Type view, Method candidate) : int {
+		for(Type c = view.base(); c != candidate.owner; c = c.parent) {
+			if(findExact(c, candidate.name, candidate.params) != null) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// the candidates for a call to name on view: its class's methods, then the inherited ones it does not override
+	method candidates(Type view, String name) : Vector<Method> {
+		Vector<Method> found = new Vector<Method>();
+		for(Type owner = view.base(); owner != null; owner = owner.parent) {
+			for(int i = 0; i < owner.methods.size(); i++) {
+				Method candidate = owner.methods.get(i);
+				if(candidate.name.equals(name) && !overriddenFrom(view, candidate)) {
+					found.add(candidate);
+				}
+			}
+			if(name.equals("constructor")) {
+				break;
+			}
+		}
+		return found;
+	}
+
 	// null with ambiguous[0] set when several methods fit equally well
 	method resolveMethod(Type view, String name, Vector<Type> args, int[] ambiguous) : Method {
-		Vector<Method> methods = view.base().methods;
+		Vector<Method> methods = candidates(view, name);
 		Method best = null;
 
 		ambiguous[0] = 0;

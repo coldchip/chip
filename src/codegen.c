@@ -5,12 +5,14 @@
 #include "bytecode.h"
 #include "codegen.h"
 #include "optimize.h"
+#include "semantic.h"
 
 /*
 	Chip code generator: walks the checked syntax tree and emits bytecode,
 	one method at a time. A method is generated the first time a call to it
 	is generated, starting from Main.main(), so unused library methods do
-	not end up in the program.
+	not end up in the program. A virtual call also generates the methods
+	overriding the one it names.
 */
 
 typedef struct loop_t {
@@ -35,6 +37,10 @@ static uint32_t         bytes_capacity = 0;
 static loop_t          *loops          = NULL;
 static int              nloops         = 0;
 static int              loops_capacity = 0;
+
+static ty_t           **classes        = NULL;   /* the class table, see semantic_classes() */
+static int              nclasses       = 0;
+static ty_t            *current_class  = NULL;   /* class of the method being generated */
 
 static void gen_expr(node_t *node);
 static void gen_stmt(node_t *node);
@@ -86,6 +92,32 @@ static int method_index(ty_method_t *method) {
 		methods[nmethods++] = method;
 	}
 	return method->index;
+}
+
+/*
+	A call on an object whose class is 'class' needs the vtable when a
+	class below it overrides the method; it then generates the overriding
+	methods too.
+*/
+static void emit_call(ty_t *class, ty_method_t *method, bool direct) {
+	class = type_base(class);
+
+	bool overridden = false;
+	for(int d = class->id + 1; !direct && method->vslot >= 0 && d <= class->last; d++) {
+		overridden = overridden || type_find_exact(classes[d], method->name, method->params, method->nparams);
+	}
+	if(!overridden) {
+		emit_op(OP_CALL, method_index(method));
+		return;
+	}
+
+	emit_op(OP_CALLVIRT, method_index(method));
+	for(int d = class->id + 1; d <= class->last; d++) {
+		ty_method_t *override = type_find_exact(classes[d], method->name, method->params, method->nparams);
+		if(override) {
+			method_index(override);
+		}
+	}
 }
 
 static uint32_t constant_index(const char *data, int length) {
@@ -231,7 +263,9 @@ static void gen_jump(node_t *node, int label, bool when) {
 static void gen_target(node_t *target) {
 	switch(target->type) {
 		case ND_MEMBER: {
-			gen_expr(target->body);
+			if(!target->is_static) {
+				gen_expr(target->body);
+			}
 		}
 		break;
 		case ND_INDEX: {
@@ -247,7 +281,7 @@ static void gen_target(node_t *target) {
 /* copies the value on top of the stack below the target's operands */
 static void gen_dup_under_target(node_t *target) {
 	switch(target->type) {
-		case ND_MEMBER: emit(OP_DUP_X1); break;
+		case ND_MEMBER: emit(target->is_static ? OP_DUP : OP_DUP_X1); break;
 		case ND_INDEX:  emit(OP_DUP_X2); break;
 		default:        emit(OP_DUP);    break;
 	}
@@ -261,7 +295,7 @@ static void gen_store(node_t *target) {
 		}
 		break;
 		case ND_MEMBER: {
-			emit_op(OP_PUTFIELD, target->offset);
+			emit_op(target->is_static ? OP_PUTSTATIC : OP_PUTFIELD, target->offset);
 		}
 		break;
 		case ND_INDEX: {
@@ -298,8 +332,12 @@ static void gen_compound(node_t *node) {
 		}
 		break;
 		case ND_MEMBER: {
-			emit(OP_DUP);
-			emit_op(OP_GETFIELD, target->offset);
+			if(target->is_static) {
+				emit_op(OP_GETSTATIC, target->offset);
+			} else {
+				emit(OP_DUP);
+				emit_op(OP_GETFIELD, target->offset);
+			}
 		}
 		break;
 		case ND_INDEX: {
@@ -318,7 +356,7 @@ static void gen_compound(node_t *node) {
 	if(node->method) {
 		/* operator method, e.g. String.operator+ */
 		gen_expr(node->right);
-		emit_op(OP_CALL, method_index(node->method));
+		emit_call(target->ty, node->method, false);
 		gen_convert(node->method->type, ty);
 	} else {
 		ty_t *common = node->right->ty;
@@ -445,10 +483,25 @@ static void gen_expr(node_t *node) {
 		break;
 		case ND_CAST: {
 			gen_expr(node->body);
-			gen_convert(node->body->ty, node->ty);
+			if(node->body->ty->kind == TY_CLASS && node->ty->kind == TY_CLASS && node->body->ty != node->ty &&
+			   type_is_subclass(node->ty, node->body->ty)) {
+				/* down the class hierarchy */
+				emit_op(OP_CHECKCAST, node->ty->id);
+			} else {
+				gen_convert(node->body->ty, node->ty);
+			}
+		}
+		break;
+		case ND_INSTANCEOF: {
+			gen_expr(node->left);
+			emit_op(OP_INSTANCEOF, node->data_type->ty->id);
 		}
 		break;
 		case ND_MEMBER: {
+			if(node->is_static) {
+				emit_op(OP_GETSTATIC, node->offset);
+				break;
+			}
 			gen_expr(node->body);
 			if(node->body->ty->kind == TY_ARRAY) {
 				emit(OP_ALEN);
@@ -464,20 +517,34 @@ static void gen_expr(node_t *node) {
 		}
 		break;
 		case ND_CALL: {
+			ty_t *class;
+			bool  direct = false;
 			if(!node->body) {
 				emit_op(OP_LOAD, 0);        /* foo() is this.foo() */
+				class = current_class;
+			} else if(node->body->type == ND_SUPER) {
+				if(!node->method) {
+					emit_op(OP_PUSH, 0);    /* super() when no parent has a constructor */
+					break;
+				}
+				emit_op(OP_LOAD, 0);        /* super.foo() and super(): this, without virtual dispatch */
+				class  = current_class;
+				direct = true;
 			} else if(node->body->is_class) {
 				emit_op(OP_PUSH, 0);        /* Console.write(): no object, this is null */
+				class  = node->body->ty;
+				direct = true;
 			} else {
 				gen_expr(node->body);
+				class = node->body->ty;
 			}
 			gen_args(node->args);
-			emit_op(OP_CALL, method_index(node->method));
+			emit_call(class, node->method, direct);
 		}
 		break;
 		case ND_NEW: {
-			/* List<String> objects have the layout of List */
-			emit_op(OP_NEW, type_base(node->ty)->nfields);
+			/* List<String> objects are List objects */
+			emit_op(OP_NEW, type_base(node->ty)->id);
 			if(node->method) {
 				emit(OP_DUP);
 				gen_args(node->args);
@@ -765,9 +832,17 @@ static uint32_t assemble(void) {
 static void gen_method(ty_method_t *method, bool optimize, chip_method_t *out) {
 	node_t *decl = method->decl;
 
-	code.count   = 0;
-	code.nlabels = 0;
-	nloops       = 0;
+	code.count    = 0;
+	code.nlabels  = 0;
+	nloops        = 0;
+	current_class = method->owner;
+
+	/* a constructor that does not start with super(...) runs the parent's constructor without parameters */
+	if(method->super_call) {
+		emit_op(OP_LOAD, 0);
+		emit_op(OP_CALL, method_index(method->super_call));
+		emit(OP_POP);
+	}
 
 	gen_stmt(decl->body);
 
@@ -784,12 +859,43 @@ static void gen_method(ty_method_t *method, bool optimize, chip_method_t *out) {
 	out->code_size   = assemble();
 	out->nparams     = (uint32_t)method->nparams + 1;
 	out->nlocals     = (uint32_t)method->nlocals;
+	out->vslot       = method->vslot >= 0 ? (uint32_t)method->vslot : CHIP_NONE;
+}
+
+/* the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated */
+static uint32_t vtable_entry(ty_t *class, int slot) {
+	for(; class; class = class->parent) {
+		for(list_node_t *m = list_begin(&class->methods); m != list_end(&class->methods); m = list_next(m)) {
+			ty_method_t *method = (ty_method_t *)m;
+			if(method->vslot == slot) {
+				return method->index >= 0 ? (uint32_t)method->index : CHIP_NONE;
+			}
+		}
+	}
+	return CHIP_NONE;
+}
+
+static chip_class_t *gen_classes(void) {
+	chip_class_t *table = xcalloc(nclasses + 1, sizeof(chip_class_t));
+	for(int c = 0; c < nclasses; c++) {
+		ty_t *class = classes[c];
+		table[c].name    = xstrdup(class->name);
+		table[c].parent  = class->parent ? (uint32_t)class->parent->id : CHIP_NONE;
+		table[c].nfields = (uint32_t)class->nfields;
+		table[c].nvtable = (uint32_t)class->vsize;
+		table[c].vtable  = xmalloc(sizeof(uint32_t) * (class->vsize + 1));
+		for(int slot = 0; slot < class->vsize; slot++) {
+			table[c].vtable[slot] = vtable_entry(class, slot);
+		}
+	}
+	return table;
 }
 
 void codegen(ty_method_t *entry, bool optimize, chip_program_t *out) {
 	chip_method_t *program_methods = NULL;
 	int            generated       = 0;
 
+	classes = semantic_classes(&nclasses);
 	method_index(entry);
 
 	/* generating a method can add the methods it calls to the list */
@@ -805,6 +911,9 @@ void codegen(ty_method_t *entry, bool optimize, chip_program_t *out) {
 	out->methods    = program_methods;
 	out->nconstants = nconstants;
 	out->constants  = constants;
+	out->nclasses   = (uint32_t)nclasses;
+	out->classes    = gen_classes();
+	out->nstatics   = (uint32_t)semantic_nstatics();
 	out->code_size  = bytes_size;
 	out->code       = bytes;
 }

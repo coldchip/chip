@@ -52,7 +52,7 @@ class Main {
 		Method entry = checker.check(program);
 
 		CodeGen generator = new CodeGen();
-		Program compiled = generator.generate(entry, optimize);
+		Program compiled = generator.generate(entry, checker.classes, checker.nstatics, optimize);
 
 		if(!compiled.write(output)) {
 			Errors.fatal(new String("cannot write ") + output);

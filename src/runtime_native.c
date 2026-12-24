@@ -103,7 +103,9 @@ void chip_rt_init_native(int argc, char **argv) {
 
 /*
 	Failure paths of generated code: "call chip_rt_bounds_trap" with the
-	array in %rax and the index in %rcx. The stack may be unaligned there,
+	array in %rax and the index in %rcx, "call chip_rt_cast_trap" with the
+	object in %rax, the class it is not in %esi and the class names in
+	%rdx. The stack may be unaligned there,
 	so the trampolines align it before entering C. The call can be the last
 	instruction of a method, so the byte before the return address is the
 	one inside it.
@@ -123,6 +125,13 @@ __asm__(
 	"	movq (%rsp), %rdi\n"
 	"	andq $-16, %rsp\n"
 	"	call chip_rt_null_fail\n"
+	"	.section .text.chip_rt_cast_trap,\"ax\",@progbits\n"
+	"	.globl chip_rt_cast_trap\n"
+	"chip_rt_cast_trap:\n"
+	"	movq (%rsp), %rcx\n"
+	"	movq %rax, %rdi\n"
+	"	andq $-16, %rsp\n"
+	"	call chip_rt_cast_fail\n"
 	"	.text\n"
 );
 
@@ -132,6 +141,11 @@ _Noreturn void chip_rt_bounds_fail(int64_t index, object_t *array, uintptr_t ret
 
 _Noreturn void chip_rt_null_fail(uintptr_t ret) {
 	chip_rt_panic(RT_ERR_NULL, method_at(ret - 1), -1, 0, 0);
+}
+
+_Noreturn void chip_rt_cast_fail(object_t *object, uint32_t class, const char *const *names, uintptr_t ret) {
+	const char *from = object->kind == RT_KIND_OBJECT ? names[object->class] : "an array";
+	chip_rt_fail(method_at(ret - 1), -1, "cannot cast %s to %s", from, names[class]);
 }
 
 /* string constants in native code are a 32-bit length followed by the bytes */

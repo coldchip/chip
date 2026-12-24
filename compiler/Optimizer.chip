@@ -144,7 +144,7 @@ class Optimizer {
 			int pair;
 
 			switch(store.op) {
-				case Opcode.STORE:
+				case Opcode.STORE, Opcode.PUTSTATIC:
 					pair = Opcode.DUP;
 				case Opcode.PUTFIELD:
 					pair = Opcode.DUP_X1;

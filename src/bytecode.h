@@ -4,7 +4,8 @@
 	Instructions are one opcode byte, optionally followed by a single operand
 	encoded as a signed LEB128 integer (1 to 10 bytes, small values are
 	short). Jump operands are byte offsets from the start of the method,
-	call operands are method indices.
+	call operands are method indices, new, instanceof and checkcast take a
+	class index and getstatic/putstatic a static field index.
 
 	The machine is a stack machine. Every value is a 16-byte slot that holds
 	an int, a float or an object reference; references are tagged so the
@@ -18,13 +19,24 @@
 	size frames and the native compiler uses it to give every stack entry a
 	fixed address.
 
+	Classes are listed parents first, in depth-first order, so the classes
+	that extend a class come right after it: an object is an instance of
+	class C when its class index is in [C, C.last]. A class's vtable maps
+	virtual slots to methods; callvirt calls the method in the object's
+	vtable at the slot of the method it names. Static fields are slots of
+	their own, numbered across the whole program.
+
 	A program file contains (all integers little-endian u32):
 
 		magic "\x7f" "CHIP" 0 0 0, version, entry method, method count,
-		constant count, code size
+		constant count, class count, static field count, code size
 		methods:   name length, name, code offset, code size,
-		           parameter count (including 'this'), local count
+		           parameter count (including 'this'), local count,
+		           virtual slot (CHIP_NONE if not virtual)
 		constants: length, bytes
+		classes:   name length, name, parent (CHIP_NONE for none), field
+		           count (including inherited ones), vtable size, vtable
+		           (method indices, CHIP_NONE for methods never called)
 		code:      code size bytes
 */
 
@@ -37,23 +49,29 @@
 
 #define CHIP_MAGIC        "\x7f" "CHIP\0\0\0"
 #define CHIP_MAGIC_SIZE   8
-#define CHIP_VERSION      2
+#define CHIP_VERSION      3
 
 #define CHIP_MAX_LOCALS   65535
 #define CHIP_MAX_STACK    65535
 #define CHIP_MAX_FIELDS   65535
+#define CHIP_MAX_CLASSES  65535
+#define CHIP_MAX_STATICS  65535
+
+#define CHIP_NONE         0xffffffffu   /* no parent class, virtual slot or method */
 
 /*
 	DEFINE_OP(name, mnemonic, has operand, pops, pushes)
 
-	A pop count of -1 means the count depends on the operand: 'call' pops the
-	callee's parameters and 'syscall' pops the syscall's arguments.
+	A pop count of -1 means the count depends on the operand: 'call' and
+	'callvirt' pop the callee's parameters and 'syscall' pops the syscall's
+	arguments.
 
 	Stack effects, top of stack on the right:
 		dup_x1   a b     -> b a b
 		dup_x2   a b c   -> c a b c
 		dup2     a b     -> a b a b
 		putfield obj v   -> (obj.field = v)
+		checkcast obj    -> obj (stops unless obj is null or an instance)
 		astore   arr i v -> (arr[i] = v)
 		jz/jnz   v       -> (jump if v is zero / not zero)
 */
@@ -133,18 +151,23 @@
 	DEFINE_OP(OP_JZ,       "jz",       true,   1, 0) \
 	DEFINE_OP(OP_JNZ,      "jnz",      true,   1, 0) \
 	DEFINE_OP(OP_CALL,     "call",     true,  -1, 1) \
+	DEFINE_OP(OP_CALLVIRT, "callvirt", true,  -1, 1) \
 	DEFINE_OP(OP_RET,      "ret",      false,  1, 0) \
 	DEFINE_OP(OP_SYSCALL,  "syscall",  true,  -1, 1) \
 	/* objects and arrays */ \
 	DEFINE_OP(OP_NEW,      "new",      true,   0, 1) \
 	DEFINE_OP(OP_GETFIELD, "getfield", true,   1, 1) \
 	DEFINE_OP(OP_PUTFIELD, "putfield", true,   2, 0) \
+	DEFINE_OP(OP_GETSTATIC, "getstatic", true, 0, 1) \
+	DEFINE_OP(OP_PUTSTATIC, "putstatic", true, 1, 0) \
 	DEFINE_OP(OP_NEWARRAY, "newarray", true,   1, 1) \
 	DEFINE_OP(OP_ALOAD,    "aload",    false,  2, 1) \
 	DEFINE_OP(OP_ASTORE,   "astore",   false,  3, 0) \
 	DEFINE_OP(OP_BALOAD,   "baload",   false,  2, 1) \
 	DEFINE_OP(OP_BASTORE,  "bastore",  false,  3, 0) \
-	DEFINE_OP(OP_ALEN,     "alen",     false,  1, 1)
+	DEFINE_OP(OP_ALEN,     "alen",     false,  1, 1) \
+	DEFINE_OP(OP_INSTANCEOF, "instanceof", true, 1, 1) \
+	DEFINE_OP(OP_CHECKCAST, "checkcast", true, 1, 1)
 
 #define DEFINE_OP(name, mnemonic, operand, pops, pushes) name,
 typedef enum {
@@ -214,6 +237,7 @@ typedef struct chip_method_t {
 	uint32_t  code_size;
 	uint32_t  nparams;      /* including 'this' */
 	uint32_t  nlocals;      /* local slots, >= nparams */
+	uint32_t  vslot;        /* virtual slot, CHIP_NONE if it is never called through a vtable */
 	uint32_t  max_stack;    /* computed by chip_method_decode, not stored */
 } chip_method_t;
 
@@ -222,12 +246,24 @@ typedef struct chip_constant_t {
 	char     *data;
 } chip_constant_t;
 
+typedef struct chip_class_t {
+	char     *name;
+	uint32_t  parent;       /* index of the class it extends, CHIP_NONE for none */
+	uint32_t  nfields;      /* including the inherited fields, which come first */
+	uint32_t  nvtable;
+	uint32_t *vtable;       /* virtual slot -> method index, CHIP_NONE if never called */
+	uint32_t  last;         /* computed on load: its last descendant, itself if none */
+} chip_class_t;
+
 typedef struct chip_program_t {
 	uint32_t          entry;
 	uint32_t          nmethods;
 	chip_method_t    *methods;
 	uint32_t          nconstants;
 	chip_constant_t  *constants;
+	uint32_t          nclasses;
+	chip_class_t     *classes;
+	uint32_t          nstatics;
 	uint32_t          code_size;
 	uint8_t          *code;
 } chip_program_t;
@@ -250,6 +286,11 @@ bool                 leb128_decode(const uint8_t *in, uint32_t size, uint32_t *p
 
 bool                 chip_decode(const uint8_t *code, uint32_t size, uint32_t addr, chip_insn_t *insn);
 bool                 chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **insns, uint32_t *count);
+
+/* whether an object of class 'class' is an instance of class 'of' */
+static inline bool   chip_is_instance(const chip_program_t *program, uint32_t class, uint32_t of) {
+	return class - of <= program->classes[of].last - of;
+}
 
 bool                 chip_program_write(const chip_program_t *program, const char *path);
 bool                 chip_program_read(chip_program_t *program, const char *path);

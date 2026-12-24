@@ -18,7 +18,7 @@
 	bitxor     = bitand ("^" bitand)*
 	bitand     = equality ("&" equality)*
 	equality   = relational (("==" | "!=") relational)*
-	relational = shift (("<" | "<=" | ">" | ">=") shift)*
+	relational = shift (("<" | "<=" | ">" | ">=") shift | "instanceof" type)*
 	shift      = add (("<<" | ">>") add)*
 	add        = mul (("+" | "-") mul)*
 	mul        = unary (("*" | "/" | "%") unary)*
@@ -26,6 +26,7 @@
 	postfix    = primary ("[" expr "]" | "." name | "." name "(" args ")" | "++" | "--")*
 	primary    = "new" type "(" args ")" | "syscall" "(" number ("," expr)* ")" ":" type
 	           | "(" expr ")" | name "(" args ")" | name | number | char | string | "null"
+	           | "true" | "false" | "super" "(" args ")" | "super"
 
 	The binary levels from 'or' to 'mul' are all left-associative, so they
 	share one function driven by the table below.
@@ -128,6 +129,14 @@ static node_t *parse_binary(token_t **current, int level) {
 	for(;;) {
 		token_t           *token = *current;
 		const binary_op_t *op    = binary_levels[level];
+
+		if(op == level_relational && consume_string(current, "instanceof")) {
+			node_t *test = new_node(ND_INSTANCEOF, token);
+			test->left      = node;
+			test->data_type = parse_type(current);
+			node = test;
+			continue;
+		}
 
 		while(op->op && !consume_string(current, op->op)) {
 			op++;
@@ -308,6 +317,26 @@ static node_t *parse_primary(token_t **current) {
 
 	if(consume_string(current, "null")) {
 		return new_node(ND_NULL, token);
+	}
+
+	/* true and false are the integers 1 and 0 */
+	if(consume_string(current, "true") || consume_string(current, "false")) {
+		node_t *node = new_node(ND_NUMBER, token);
+		node->value = token->data[0] == 't';
+		return node;
+	}
+
+	/* super.name(args) calls the parent's method, super(args) its constructor */
+	if(consume_string(current, "super")) {
+		node_t *node = new_node(ND_SUPER, token);
+		if(consume_string(current, "(")) {
+			node_t *call = new_node(ND_CALL, token);
+			call->body = node;
+			call->args = parse_args(current);
+			expect_string(current, ")");
+			return call;
+		}
+		return node;
 	}
 
 	if(equals_type(current, TK_IDENTIFIER) && !is_keyword(token->data)) {

@@ -1,0 +1,12 @@
+// expect: :7: error: field x is already defined in class A
+class A {
+	int x;
+}
+
+class B extends A {
+	int x;
+}
+class Main {
+	method main() : void {
+	}
+}

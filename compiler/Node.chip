@@ -64,11 +64,13 @@ class Node {
 	const int CHAR = 54;
 	const int STRING = 55;
 	const int NULL = 56;
+	const int INSTANCEOF = 57;
+	const int SUPER = 58;
 
 	int kind;
 	Token token;
 
-	Node dataType;       // TYPE of declarations, casts, new, syscall and method returns
+	Node dataType;       // TYPE of declarations, casts, new, syscall, instanceof, method returns and the class a class extends
 	Node left;
 	Node right;
 	Node args;           // PARAM of methods and class type parameters, ARG of calls and case values
@@ -84,6 +86,7 @@ class Node {
 	int arrayDepth;      // TYPE: number of []
 	int op;              // COMPOUND: the operator of +=, -=, ..., ++ and --
 	int postfix;         // COMPOUND: x++ and x-- produce the old value
+	int isStatic;        // FIELD: a static field; MEMBER: an access to one
 
 	int value;           // NUMBER and CHAR
 	float fvalue;        // FLOAT

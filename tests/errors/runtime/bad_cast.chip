@@ -1,0 +1,16 @@
+// expect: runtime error: cannot cast Circle to Square
+class Shape {
+}
+
+class Square extends Shape {
+}
+
+class Circle extends Shape {
+}
+
+class Main {
+	method main() : void {
+		Shape shape = new Circle();
+		Square square = <Square>shape;
+	}
+}

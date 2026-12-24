@@ -12,11 +12,12 @@ import Errors;
 	expr       = assign
 	assign     = ternary (("=" | "+=" | "-=" | ... | ">>=") assign)?
 	ternary    = or ("?" expr ":" ternary)?
-	or ... mul = the binary levels, left-associative
+	or ... mul = the binary levels, left-associative; relational also has "instanceof" type
 	unary      = ("-" | "!" | "~" | "++" | "--") unary | "<" type ">" unary | postfix
 	postfix    = primary ("[" expr "]" | "." name | "." name "(" args ")" | "++" | "--")*
 	primary    = "new" type "(" args ")" | "syscall" "(" number ("," expr)* ")" ":" type
 	           | "(" expr ")" | name "(" args ")" | name | number | char | string | "null"
+	           | "true" | "false" | "super" "(" args ")" | "super"
 */
 class Parser {
 	const int LEVELS = 10;
@@ -170,10 +171,13 @@ class Parser {
 		return node;
 	}
 
+	// [static] <type> <name>;
 	method parseField() : Node {
+		int isStatic = accept("static");
 		Node type = parseType();
 		Node node = new Node(Node.FIELD, expectName());
 		node.dataType = type;
+		node.isStatic = isStatic;
 		expect(";");
 		return node;
 	}
@@ -244,7 +248,7 @@ class Parser {
 		return node;
 	}
 
-	// class <name><type parameters> { <constants, fields and methods> }
+	// class <name><type parameters> [extends <class>] { <constants, fields and methods> }
 	method parseClass() : Node {
 		expect("class");
 
@@ -258,6 +262,10 @@ class Parser {
 			expect(">");
 		}
 
+		if(accept("extends")) {
+			node.dataType = parseType();
+		}
+
 		expect("{");
 
 		while(!is("}")) {
@@ -265,7 +273,7 @@ class Parser {
 				node.add(parseMethod());
 			} else if(is("const")) {
 				node.add(parseConst());
-			} else if(isDeclaration()) {
+			} else if(isDeclaration() || is("static")) {
 				node.add(parseField());
 			} else {
 				Errors.at(this.current, new String("expected a field, constant or method but found '") + found() + "'");
@@ -537,6 +545,13 @@ class Parser {
 		Node node = parseBinary(level + 1);
 		for(;;) {
 			Token token = this.current;
+			if(level == 6 && accept("instanceof")) {
+				Node test = new Node(Node.INSTANCEOF, token);
+				test.left = node;
+				test.dataType = parseType();
+				node = test;
+				continue;
+			}
 			int kind = binaryKind(level);
 			if(kind < 0) {
 				return node;
@@ -727,6 +742,26 @@ class Parser {
 
 		if(accept("null")) {
 			return new Node(Node.NULL, token);
+		}
+
+		// true and false are the integers 1 and 0
+		if(accept("true") || accept("false")) {
+			Node node = new Node(Node.NUMBER, token);
+			node.value = token.text.buffer[0] == 't';
+			return node;
+		}
+
+		// super.name(args) calls the parent's method, super(args) its constructor
+		if(accept("super")) {
+			Node node = new Node(Node.SUPER, token);
+			if(accept("(")) {
+				Node call = new Node(Node.CALL, token);
+				call.body = node;
+				call.args = parseArgs();
+				expect(")");
+				return call;
+			}
+			return node;
 		}
 
 		if(token.isName()) {

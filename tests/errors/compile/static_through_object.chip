@@ -1,0 +1,12 @@
+// expect: :10: error: count is a static field, it is accessed with A.count
+class A {
+	static int count;
+}
+
+class Main {
+	method main() : void {
+		A a = new A();
+
+		a.count = 1;
+	}
+}

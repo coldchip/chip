@@ -10,25 +10,41 @@ class ProgramMethod {
 	int codeSize;
 	int nparams;      // including this
 	int nlocals;
+	int vslot;        // virtual slot, NONE if not virtual
+}
+
+class ProgramClass {
+	String name;
+	int parent;       // index of the class it extends, NONE for none
+	int nfields;      // including the inherited fields
+	IntVector vtable; // virtual slot -> method index, NONE if never called
 }
 
 /*
 	A bytecode program as described in src/bytecode.h: a method table,
-	string constants and the code. Integers in the file are little-endian
-	u32s, instruction operands signed LEB128.
+	string constants, the class table and the code. Integers in the file
+	are little-endian u32s, instruction operands signed LEB128.
 */
 class Program {
-	const int VERSION = 2;
+	const int VERSION = 3;
+	const int NONE = 0xffffffff;
 
 	int entry;
 	Vector<ProgramMethod> methods;
 	Vector<String> constants;
+	Vector<ProgramClass> classes;
+	int nstatics;
 	String code;
 
 	method constructor() : void {
 		this.methods = new Vector<ProgramMethod>();
 		this.constants = new Vector<String>();
+		this.classes = new Vector<ProgramClass>();
 		this.code = new String();
+	}
+
+	method addClass(ProgramClass added) : void {
+		this.classes.add(added);
 	}
 
 	method constantIndex(String data) : int {
@@ -47,7 +63,7 @@ class Program {
 		minimum and only grow, so the loop ends with every jump encoded in
 		exactly the bytes it needs.
 	*/
-	method addMethod(String name, Vector<Instruction> code, IntVector labels, int nparams, int nlocals) : void {
+	method addMethod(String name, Vector<Instruction> code, IntVector labels, int nparams, int nlocals, int vslot) : void {
 		int count = code.size();
 		int[] addr = new int[](count + 1);
 		int[] size = new int[](count + 1);
@@ -98,6 +114,7 @@ class Program {
 		added.codeSize = this.code.count - added.codeOffset;
 		added.nparams = nparams;
 		added.nlocals = nlocals;
+		added.vslot = vslot >= 0 ? vslot : NONE;
 		this.methods.add(added);
 	}
 
@@ -152,6 +169,8 @@ class Program {
 		u32(out, this.entry);
 		u32(out, this.methods.size());
 		u32(out, this.constants.size());
+		u32(out, this.classes.size());
+		u32(out, this.nstatics);
 		u32(out, this.code.count);
 
 		for(int i = 0; i < this.methods.size(); i++) {
@@ -161,10 +180,22 @@ class Program {
 			u32(out, m.codeSize);
 			u32(out, m.nparams);
 			u32(out, m.nlocals);
+			u32(out, m.vslot);
 		}
 
 		for(int i = 0; i < this.constants.size(); i++) {
 			bytes(out, this.constants.get(i));
+		}
+
+		for(int i = 0; i < this.classes.size(); i++) {
+			ProgramClass c = this.classes.get(i);
+			bytes(out, c.name);
+			u32(out, c.parent);
+			u32(out, c.nfields);
+			u32(out, c.vtable.size());
+			for(int s = 0; s < c.vtable.size(); s++) {
+				u32(out, c.vtable.get(s));
+			}
 		}
 
 		out.append(this.code);

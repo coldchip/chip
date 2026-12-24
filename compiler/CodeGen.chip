@@ -23,20 +23,24 @@ class Loop {
 /*
 	Walks the checked syntax tree and emits bytecode, one method at a time.
 	A method is generated the first time a call to it is generated,
-	starting from Main.main(), so unused library methods are left out.
+	starting from Main.main(), so unused library methods are left out. A
+	virtual call also generates the methods overriding the one it names.
 */
 class CodeGen {
 	Vector<Instruction> code;    // the method being generated
 	IntVector labels;            // label -> index of the instruction it marks
 	Vector<Loop> loops;
 	Vector<Method> methods;      // the method table, by index
+	Vector<Type> classes;        // the class table, from the checker
+	Type currentClass;           // class of the method being generated
 	Program program;
 
-	method generate(Method entry, int optimize) : Program {
+	method generate(Method entry, Vector<Type> classes, int nstatics, int optimize) : Program {
 		this.code = new Vector<Instruction>();
 		this.labels = new IntVector();
 		this.loops = new Vector<Loop>();
 		this.methods = new Vector<Method>();
+		this.classes = classes;
 		this.program = new Program();
 
 		methodIndex(entry);
@@ -47,6 +51,10 @@ class CodeGen {
 		}
 
 		this.program.entry = entry.index;
+		this.program.nstatics = nstatics;
+		for(int c = 0; c < classes.size(); c++) {
+			this.program.addClass(classTableEntry(classes.get(c)));
+		}
 		return this.program;
 	}
 
@@ -54,6 +62,14 @@ class CodeGen {
 		this.code.clear();
 		this.labels.clear();
 		this.loops.clear();
+		this.currentClass = generated.owner;
+
+		// a constructor that does not start with super(...) runs the parent's constructor without parameters
+		if(generated.superCall != null) {
+			emit(Opcode.LOAD, 0);
+			emit(Opcode.CALL, methodIndex(generated.superCall));
+			emit(Opcode.POP);
+		}
 
 		statement(generated.decl.body);
 
@@ -66,7 +82,32 @@ class CodeGen {
 			optimizer.optimize(this.code, this.labels);
 		}
 
-		this.program.addMethod(generated.signature, this.code, this.labels, generated.nparams() + 1, generated.nlocals);
+		this.program.addMethod(generated.signature, this.code, this.labels, generated.nparams() + 1, generated.nlocals, generated.vslot);
+	}
+
+	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
+	method vtableEntry(Type owner, int slot) : int {
+		for(; owner != null; owner = owner.parent) {
+			for(int m = 0; m < owner.methods.size(); m++) {
+				Method declared = owner.methods.get(m);
+				if(declared.vslot == slot) {
+					return declared.index >= 0 ? declared.index : Program.NONE;
+				}
+			}
+		}
+		return Program.NONE;
+	}
+
+	method classTableEntry(Type owner) : ProgramClass {
+		ProgramClass entry = new ProgramClass();
+		entry.name = owner.name;
+		entry.parent = owner.parent != null ? owner.parent.id : Program.NONE;
+		entry.nfields = owner.nfields;
+		entry.vtable = new IntVector();
+		for(int slot = 0; slot < owner.vsize; slot++) {
+			entry.vtable.add(vtableEntry(owner, slot));
+		}
+		return entry;
 	}
 
 	/*
@@ -105,6 +146,32 @@ class CodeGen {
 			this.methods.add(called);
 		}
 		return called.index;
+	}
+
+	/*
+		A call on an object whose class is owner needs the vtable when a class
+		below it overrides the method; it then generates the overriding
+		methods too.
+	*/
+	method call(Type owner, Method called, int direct) : void {
+		owner = owner.base();
+
+		int overridden = 0;
+		for(int d = owner.id + 1; !direct && called.vslot >= 0 && d <= owner.last; d++) {
+			overridden = overridden || Types.findExact(this.classes.get(d), called.name, called.params) != null;
+		}
+		if(!overridden) {
+			emit(Opcode.CALL, methodIndex(called));
+			return;
+		}
+
+		emit(Opcode.CALLVIRT, methodIndex(called));
+		for(int d = owner.id + 1; d <= owner.last; d++) {
+			Method override = Types.findExact(this.classes.get(d), called.name, called.params);
+			if(override != null) {
+				methodIndex(override);
+			}
+		}
 	}
 
 	/*
@@ -226,7 +293,9 @@ class CodeGen {
 	method pushTarget(Node target) : void {
 		switch(target.kind) {
 			case Node.MEMBER:
-				expression(target.body);
+				if(!target.isStatic) {
+					expression(target.body);
+				}
 			case Node.INDEX:
 				expression(target.body);
 				expression(target.index);
@@ -237,7 +306,7 @@ class CodeGen {
 	method dupUnderTarget(Node target) : void {
 		switch(target.kind) {
 			case Node.MEMBER:
-				emit(Opcode.DUP_X1);
+				emit(target.isStatic ? Opcode.DUP : Opcode.DUP_X1);
 			case Node.INDEX:
 				emit(Opcode.DUP_X2);
 			default:
@@ -251,7 +320,7 @@ class CodeGen {
 			case Node.VARIABLE:
 				emit(Opcode.STORE, target.offset);
 			case Node.MEMBER:
-				emit(Opcode.PUTFIELD, target.offset);
+				emit(target.isStatic ? Opcode.PUTSTATIC : Opcode.PUTFIELD, target.offset);
 			case Node.INDEX:
 				emit(isByteArray(target.body.ty) ? Opcode.BASTORE : Opcode.ASTORE);
 			default:
@@ -281,8 +350,12 @@ class CodeGen {
 			case Node.VARIABLE:
 				emit(Opcode.LOAD, target.offset);
 			case Node.MEMBER:
-				emit(Opcode.DUP);
-				emit(Opcode.GETFIELD, target.offset);
+				if(target.isStatic) {
+					emit(Opcode.GETSTATIC, target.offset);
+				} else {
+					emit(Opcode.DUP);
+					emit(Opcode.GETFIELD, target.offset);
+				}
 			case Node.INDEX:
 				emit(Opcode.DUP2);
 				emit(isByteArray(target.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
@@ -295,7 +368,7 @@ class CodeGen {
 		if(node.function != null) {
 			// an operator method, e.g. String.operator+
 			expression(node.right);
-			emit(Opcode.CALL, methodIndex(node.function));
+			call(target.ty, node.function, 0);
 			convert(node.function.type, ty);
 		} else {
 			Type common = node.right.ty;
@@ -376,8 +449,20 @@ class CodeGen {
 				emit(Opcode.NOT);
 			case Node.CAST:
 				expression(node.body);
-				convert(node.body.ty, node.ty);
+				if(node.body.ty.kind == Type.CLASS && node.ty.kind == Type.CLASS && node.body.ty != node.ty && node.ty.isSubclass(node.body.ty)) {
+					// down the class hierarchy
+					emit(Opcode.CHECKCAST, node.ty.id);
+				} else {
+					convert(node.body.ty, node.ty);
+				}
+			case Node.INSTANCEOF:
+				expression(node.left);
+				emit(Opcode.INSTANCEOF, node.dataType.ty.id);
 			case Node.MEMBER:
+				if(node.isStatic) {
+					emit(Opcode.GETSTATIC, node.offset);
+					return;
+				}
 				expression(node.body);
 				if(node.body.ty.kind == Type.ARRAY) {
 					emit(Opcode.ALEN);
@@ -389,18 +474,10 @@ class CodeGen {
 				expression(node.index);
 				emit(isByteArray(node.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
 			case Node.CALL:
-				if(node.body == null) {
-					emit(Opcode.LOAD, 0);       // foo() is this.foo()
-				} else if(node.body.isClass) {
-					emit(Opcode.PUSH, 0);       // Console.write(): no object, this is null
-				} else {
-					expression(node.body);
-				}
-				arguments(node.args);
-				emit(Opcode.CALL, methodIndex(node.function));
+				callExpression(node);
 			case Node.NEW:
-				// Vector<String> objects have the layout of Vector
-				emit(Opcode.NEW, node.ty.base().nfields);
+				// Vector<String> objects are Vector objects
+				emit(Opcode.NEW, node.ty.base().id);
 				if(node.function != null) {
 					emit(Opcode.DUP);
 					arguments(node.args);
@@ -416,6 +493,32 @@ class CodeGen {
 			default:
 				Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in codegen");
 		}
+	}
+
+	method callExpression(Node node) : void {
+		Type owner;
+		int direct = 0;
+		if(node.body == null) {
+			emit(Opcode.LOAD, 0);       // foo() is this.foo()
+			owner = this.currentClass;
+		} else if(node.body.kind == Node.SUPER) {
+			if(node.function == null) {
+				emit(Opcode.PUSH, 0);   // super() when no parent has a constructor
+				return;
+			}
+			emit(Opcode.LOAD, 0);       // super.foo() and super(): this, without virtual dispatch
+			owner = this.currentClass;
+			direct = 1;
+		} else if(node.body.isClass) {
+			emit(Opcode.PUSH, 0);       // Console.write(): no object, this is null
+			owner = node.body.ty;
+			direct = 1;
+		} else {
+			expression(node.body);
+			owner = node.body.ty;
+		}
+		arguments(node.args);
+		call(owner, node.function, direct);
 	}
 
 	/*

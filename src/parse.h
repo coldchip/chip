@@ -66,7 +66,9 @@ typedef enum {
 	ND_FLOAT,
 	ND_CHAR,
 	ND_STRING,
-	ND_NULL
+	ND_NULL,
+	ND_INSTANCEOF,
+	ND_SUPER
 } node_type_t;
 
 typedef struct node_t {
@@ -75,7 +77,7 @@ typedef struct node_t {
 	node_type_t      type;
 	token_t         *token;
 
-	struct node_t   *data_type;  /* ND_TYPE of declarations, casts, new, syscall and method returns */
+	struct node_t   *data_type;  /* ND_TYPE of declarations, casts, new, syscall, instanceof, method returns and the class a class extends */
 	struct node_t   *left;
 	struct node_t   *right;
 	struct node_t   *args;       /* ND_PARAM of methods and class type parameters, ND_ARG of calls and case values */
@@ -91,6 +93,7 @@ typedef struct node_t {
 	int              array_depth; /* ND_TYPE: number of [] */
 	node_type_t      op;          /* ND_COMPOUND: the operator of +=, -=, ..., ++ and -- */
 	bool             postfix;     /* ND_COMPOUND: x++ and x-- produce the old value */
+	bool             is_static;   /* ND_FIELD: a static field; ND_MEMBER: an access to one */
 
 	int64_t          value;       /* ND_NUMBER and ND_CHAR */
 	double           fvalue;      /* ND_FLOAT */

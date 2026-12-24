@@ -14,6 +14,9 @@ class Link {
 	early shows up as a wrong sum or a crash.
 */
 class Main {
+	// only this static field keeps its list alive
+	static Link kept;
+
 	method build(int n) : Link {
 		Link head = null;
 		for(int i = 0; i < n; i++) {
@@ -31,6 +34,7 @@ class Main {
 
 	method main() : void {
 		String[] names = new String[](100);
+		Main.kept = build(5000);
 		Link head = build(100000);
 
 		for(int i = 0; i < 100000; i++) {
@@ -63,6 +67,11 @@ class Main {
 			a.payload = new char[](100);
 		}
 		GC.collect();
+		int kept = 0;
+		for(Link link = Main.kept; link != null; link = link.next) {
+			kept += link.payload[199];
+		}
+		Console.writeln(kept);
 		Console.writeln("done");
 	}
 }

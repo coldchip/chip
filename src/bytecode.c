@@ -108,7 +108,8 @@ static bool verify_error(const chip_program_t *program, uint32_t index, uint32_t
 /* number of stack slots an instruction pops */
 static int insn_pops(const chip_program_t *program, const chip_insn_t *insn) {
 	switch(insn->op) {
-		case OP_CALL:    return (int)program->methods[insn->operand].nparams;
+		case OP_CALL:
+		case OP_CALLVIRT: return (int)program->methods[insn->operand].nparams;
 		case OP_SYSCALL: return chip_syscall_argc(insn->operand);
 		default:         return chip_opcodes[insn->op].pops;
 	}
@@ -170,6 +171,13 @@ bool chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **i
 				}
 			}
 			break;
+			case OP_CALLVIRT: {
+				if(arg < 0 || arg >= program->nmethods || program->methods[arg].vslot == CHIP_NONE) {
+					verify_error(program, index, insn->addr, "virtual call to an invalid method");
+					goto done;
+				}
+			}
+			break;
 			case OP_LOAD:
 			case OP_STORE: {
 				if(arg < 0 || arg >= method->nlocals) {
@@ -208,9 +216,19 @@ bool chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **i
 				}
 			}
 			break;
-			case OP_NEW: {
-				if(arg < 0 || arg > CHIP_MAX_FIELDS) {
-					verify_error(program, index, insn->addr, "invalid field count");
+			case OP_NEW:
+			case OP_INSTANCEOF:
+			case OP_CHECKCAST: {
+				if(arg < 0 || arg >= program->nclasses) {
+					verify_error(program, index, insn->addr, "invalid class");
+					goto done;
+				}
+			}
+			break;
+			case OP_GETSTATIC:
+			case OP_PUTSTATIC: {
+				if(arg < 0 || arg >= program->nstatics) {
+					verify_error(program, index, insn->addr, "invalid static field");
 					goto done;
 				}
 			}
@@ -341,6 +359,48 @@ static bool read_bytes(FILE *fp, char **data, uint32_t *length) {
 	return true;
 }
 
+/*
+	The class table must be in depth-first order, so that every class's
+	descendants directly follow it, and a class extends its parent's
+	layout: at least as many fields, its vtable starts like the parent's
+	with methods that take the same parameters. Computes each class's last
+	descendant.
+*/
+static bool is_ancestor(const chip_program_t *program, uint32_t ancestor, uint32_t class) {
+	while(class != CHIP_NONE && class != ancestor) {
+		class = program->classes[class].parent;
+	}
+	return class == ancestor;
+}
+
+static bool check_classes(chip_program_t *program) {
+	for(uint32_t i = 0; i < program->nclasses; i++) {
+		chip_class_t *c = &program->classes[i];
+		c->last = i;
+		if(c->parent == CHIP_NONE) {
+			continue;
+		}
+		chip_class_t *parent = &program->classes[c->parent];
+		if(c->parent >= i || !is_ancestor(program, c->parent, i - 1) ||
+		   c->nfields < parent->nfields || c->nvtable < parent->nvtable) {
+			return false;
+		}
+		for(uint32_t s = 0; s < parent->nvtable; s++) {
+			uint32_t a = parent->vtable[s], b = c->vtable[s];
+			if(a != CHIP_NONE && b != CHIP_NONE && program->methods[a].nparams != program->methods[b].nparams) {
+				return false;
+			}
+		}
+	}
+	for(uint32_t i = program->nclasses; i-- > 0; ) {
+		uint32_t parent = program->classes[i].parent;
+		if(parent != CHIP_NONE && program->classes[parent].last < program->classes[i].last) {
+			program->classes[parent].last = program->classes[i].last;
+		}
+	}
+	return true;
+}
+
 bool chip_program_write(const chip_program_t *program, const char *path) {
 	FILE *fp = fopen(path, "wb");
 	if(!fp) {
@@ -352,6 +412,8 @@ bool chip_program_write(const chip_program_t *program, const char *path) {
 	          write_u32(fp, program->entry) &&
 	          write_u32(fp, program->nmethods) &&
 	          write_u32(fp, program->nconstants) &&
+	          write_u32(fp, program->nclasses) &&
+	          write_u32(fp, program->nstatics) &&
 	          write_u32(fp, program->code_size);
 
 	for(uint32_t i = 0; ok && i < program->nmethods; i++) {
@@ -360,11 +422,23 @@ bool chip_program_write(const chip_program_t *program, const char *path) {
 		     write_u32(fp, m->code_offset) &&
 		     write_u32(fp, m->code_size) &&
 		     write_u32(fp, m->nparams) &&
-		     write_u32(fp, m->nlocals);
+		     write_u32(fp, m->nlocals) &&
+		     write_u32(fp, m->vslot);
 	}
 
 	for(uint32_t i = 0; ok && i < program->nconstants; i++) {
 		ok = write_bytes(fp, program->constants[i].data, program->constants[i].length);
+	}
+
+	for(uint32_t i = 0; ok && i < program->nclasses; i++) {
+		const chip_class_t *c = &program->classes[i];
+		ok = write_bytes(fp, c->name, (uint32_t)strlen(c->name)) &&
+		     write_u32(fp, c->parent) &&
+		     write_u32(fp, c->nfields) &&
+		     write_u32(fp, c->nvtable);
+		for(uint32_t s = 0; ok && s < c->nvtable; s++) {
+			ok = write_u32(fp, c->vtable[s]);
+		}
 	}
 
 	ok = ok && fwrite(program->code, 1, program->code_size, fp) == program->code_size;
@@ -401,14 +475,19 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 	ok = read_u32(fp, &program->entry) &&
 	     read_u32(fp, &program->nmethods) &&
 	     read_u32(fp, &program->nconstants) &&
+	     read_u32(fp, &program->nclasses) &&
+	     read_u32(fp, &program->nstatics) &&
 	     read_u32(fp, &program->code_size) &&
 	     program->nmethods > 0 && program->nmethods <= (1u << 24) &&
 	     program->nconstants <= (1u << 24) &&
+	     program->nclasses <= CHIP_MAX_CLASSES &&
+	     program->nstatics <= CHIP_MAX_STATICS &&
 	     program->code_size <= (1u << 30);
 
 	if(ok) {
 		program->methods   = calloc(program->nmethods, sizeof(chip_method_t));
 		program->constants = calloc(program->nconstants + 1, sizeof(chip_constant_t));
+		program->classes   = calloc(program->nclasses + 1, sizeof(chip_class_t));
 	}
 
 	for(uint32_t i = 0; ok && i < program->nmethods; i++) {
@@ -419,6 +498,7 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 		     read_u32(fp, &m->code_size) &&
 		     read_u32(fp, &m->nparams) &&
 		     read_u32(fp, &m->nlocals) &&
+		     read_u32(fp, &m->vslot) &&
 		     m->nparams >= 1 && m->nparams <= m->nlocals && m->nlocals <= CHIP_MAX_LOCALS &&
 		     m->code_offset <= program->code_size &&
 		     m->code_size <= program->code_size - m->code_offset;
@@ -427,6 +507,25 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 	for(uint32_t i = 0; ok && i < program->nconstants; i++) {
 		ok = read_bytes(fp, &program->constants[i].data, &program->constants[i].length);
 	}
+
+	for(uint32_t i = 0; ok && i < program->nclasses; i++) {
+		chip_class_t *c = &program->classes[i];
+		uint32_t      length;
+		ok = read_bytes(fp, &c->name, &length) &&
+		     read_u32(fp, &c->parent) &&
+		     read_u32(fp, &c->nfields) &&
+		     read_u32(fp, &c->nvtable) &&
+		     c->nfields <= CHIP_MAX_FIELDS &&
+		     c->nvtable <= CHIP_MAX_FIELDS;
+		if(ok) {
+			c->vtable = calloc(c->nvtable + 1, sizeof(uint32_t));
+		}
+		for(uint32_t s = 0; ok && s < c->nvtable; s++) {
+			ok = read_u32(fp, &c->vtable[s]) && (c->vtable[s] == CHIP_NONE || c->vtable[s] < program->nmethods);
+		}
+	}
+
+	ok = ok && check_classes(program);
 
 	if(ok) {
 		program->code = malloc(program->code_size + 1);
@@ -453,8 +552,13 @@ void chip_program_free(chip_program_t *program) {
 	for(uint32_t i = 0; program->constants && i < program->nconstants; i++) {
 		free(program->constants[i].data);
 	}
+	for(uint32_t i = 0; program->classes && i < program->nclasses; i++) {
+		free(program->classes[i].name);
+		free(program->classes[i].vtable);
+	}
 	free(program->methods);
 	free(program->constants);
+	free(program->classes);
 	free(program->code);
 	memset(program, 0, sizeof(*program));
 }
@@ -488,6 +592,23 @@ static void print_escaped(FILE *out, const char *data, uint32_t length) {
 bool chip_program_disasm(chip_program_t *program, FILE *out) {
 	bool ok = true;
 
+	for(uint32_t c = 0; c < program->nclasses; c++) {
+		chip_class_t *class = &program->classes[c];
+		fprintf(out, "class #%u %s", c, class->name);
+		if(class->parent != CHIP_NONE) {
+			fprintf(out, " extends #%u %s", class->parent, program->classes[class->parent].name);
+		}
+		fprintf(out, "  (fields %u)\n", class->nfields);
+		for(uint32_t s = 0; s < class->nvtable; s++) {
+			if(class->vtable[s] != CHIP_NONE) {
+				fprintf(out, "    slot %u: #%u %s\n", s, class->vtable[s], program->methods[class->vtable[s]].name);
+			}
+		}
+	}
+	if(program->nclasses > 0) {
+		fputc('\n', out);
+	}
+
 	for(uint32_t m = 0; m < program->nmethods; m++) {
 		chip_method_t *method = &program->methods[m];
 		chip_insn_t   *insns;
@@ -505,9 +626,13 @@ bool chip_program_disasm(chip_program_t *program, FILE *out) {
 			}
 		}
 
-		fprintf(out, "%smethod #%u %s  (params %u, locals %u, stack %u, %u bytes)\n",
+		fprintf(out, "%smethod #%u %s  (params %u, locals %u, stack %u, %u bytes",
 			m == program->entry ? "entry " : "", m, method->name,
 			method->nparams, method->nlocals, method->max_stack, method->code_size);
+		if(method->vslot != CHIP_NONE) {
+			fprintf(out, ", virtual slot %u", method->vslot);
+		}
+		fputs(")\n", out);
 
 		for(uint32_t i = 0; i < count; i++) {
 			chip_insn_t *insn = &insns[i];
@@ -525,7 +650,13 @@ bool chip_program_disasm(chip_program_t *program, FILE *out) {
 					fprintf(out, "L%04" PRIx64, insn->operand);
 				break;
 				case OP_CALL:
+				case OP_CALLVIRT:
 					fprintf(out, "#%" PRId64 "  ; %s", insn->operand, program->methods[insn->operand].name);
+				break;
+				case OP_NEW:
+				case OP_INSTANCEOF:
+				case OP_CHECKCAST:
+					fprintf(out, "#%" PRId64 "  ; %s", insn->operand, program->classes[insn->operand].name);
 				break;
 				case OP_SYSCALL:
 					fprintf(out, "%" PRId64 "  ; %s", insn->operand, chip_syscall_name(insn->operand));

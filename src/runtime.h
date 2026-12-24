@@ -42,8 +42,9 @@ typedef enum {
 struct object_t {
 	object_t *next;      /* list of every object, walked by the sweep */
 	int64_t   count;     /* number of fields or elements */
-	uint32_t  kind;
-	uint32_t  marked;
+	uint16_t  kind;
+	uint16_t  marked;
+	uint32_t  class;     /* RT_KIND_OBJECT: index in the class table, CHIP_NONE for arrays */
 	slot_t    slots[];   /* fields or elements; char[] stores bytes here */
 };
 
@@ -52,12 +53,14 @@ struct object_t {
 #define RT_SLOT_TAG         8
 #define RT_OBJ_COUNT        8
 #define RT_OBJ_KIND         16
+#define RT_OBJ_CLASS        20
 #define RT_OBJ_DATA         24
 
 _Static_assert(sizeof(slot_t) == RT_SLOT_SIZE, "slot layout");
 _Static_assert(offsetof(slot_t, is_ref) == RT_SLOT_TAG, "slot layout");
 _Static_assert(offsetof(object_t, count) == RT_OBJ_COUNT, "object layout");
 _Static_assert(offsetof(object_t, kind) == RT_OBJ_KIND, "object layout");
+_Static_assert(offsetof(object_t, class) == RT_OBJ_CLASS, "object layout");
 _Static_assert(offsetof(object_t, slots) == RT_OBJ_DATA, "object layout");
 
 typedef enum {
@@ -75,6 +78,7 @@ extern char         *chip_rt_guard_end;
 
 void                 chip_rt_init(void);
 void                 chip_rt_set_args(int argc, char **argv);   /* the program's arguments, for SYS_ARGC and SYS_ARG */
+void                 chip_rt_set_statics(slot_t *statics, int64_t count);   /* static fields, roots for the garbage collector */
 
 /*
 	Native executables (runtime_native.c): chip_rt_init plus signal
@@ -83,13 +87,14 @@ void                 chip_rt_set_args(int argc, char **argv);   /* the program's
 void                 chip_rt_init_native(int argc, char **argv);
 _Noreturn void       chip_rt_bounds_fail(int64_t index, object_t *array, uintptr_t return_address);
 _Noreturn void       chip_rt_null_fail(uintptr_t return_address);
+_Noreturn void       chip_rt_cast_fail(object_t *object, uint32_t class, const char *const *class_names, uintptr_t return_address);
 void                 chip_rt_ldc(const uint32_t *constant, slot_t *dest);
 
 /*
 	Allocation writes the new reference to a slot; the slots below it are
 	the garbage collector's roots.
 */
-void                 chip_rt_new(int64_t nfields, slot_t *dest);
+void                 chip_rt_new(int64_t nfields, int64_t class, slot_t *dest);
 void                 chip_rt_newarray(slot_t *slot, int64_t kind);   /* *slot holds the length */
 void                 chip_rt_string(const char *data, int64_t length, slot_t *dest);
 void                 chip_rt_gc(slot_t *top);
@@ -99,6 +104,7 @@ int64_t              chip_rt_f2i(double value);
 
 /* prints "runtime error: ..." and exits; addr < 0 leaves out the bytecode offset */
 _Noreturn void       chip_rt_panic(int error, const char *method, int64_t addr, int64_t a, int64_t b);
+_Noreturn void       chip_rt_fail(const char *method, int64_t addr, const char *format, ...) __attribute__((format(printf, 3, 4)));
 
 /*
 	Syscalls (CHIP_SYSCALLS in bytecode.h): the arguments are args[0..argc),

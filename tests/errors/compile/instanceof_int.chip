@@ -1,0 +1,7 @@
+// expect: :5: error: instanceof needs an object, not int
+class Main {
+	method main() : void {
+		int x = 5;
+		int y = x instanceof Main;
+	}
+}

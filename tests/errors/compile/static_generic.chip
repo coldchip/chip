@@ -1,0 +1,8 @@
+// expect: :3: error: generic class Box cannot have static fields
+class Box<T> {
+	static int count;
+}
+class Main {
+	method main() : void {
+	}
+}

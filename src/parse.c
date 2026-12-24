@@ -122,13 +122,15 @@ static node_t *parse_block(token_t **current) {
 }
 
 /*
-	<type> <name>;
+	[static] <type> <name>;
 */
 
 static node_t *parse_field(token_t **current) {
-	node_t *type = parse_type(current);
-	node_t *node = new_node(ND_FIELD, expect_identifier(current));
+	bool    is_static = consume_string(current, "static");
+	node_t *type      = parse_type(current);
+	node_t *node      = new_node(ND_FIELD, expect_identifier(current));
 	node->data_type = type;
+	node->is_static = is_static;
 	expect_string(current, ";");
 	return node;
 }
@@ -215,7 +217,7 @@ static node_t *parse_method(token_t **current) {
 }
 
 /*
-	class <name><type parameters> {
+	class <name><type parameters> [extends <class>] {
 		<constants, fields and methods>
 	}
 */
@@ -233,6 +235,10 @@ static node_t *parse_class(token_t **current) {
 		expect_string(current, ">");
 	}
 
+	if(consume_string(current, "extends")) {
+		node->data_type = parse_type(current);
+	}
+
 	expect_string(current, "{");
 
 	while(!equals_string(current, "}")) {
@@ -240,7 +246,7 @@ static node_t *parse_class(token_t **current) {
 			list_insert(list_end(&node->bodylist), parse_method(current));
 		} else if(equals_string(current, "const")) {
 			list_insert(list_end(&node->bodylist), parse_const(current));
-		} else if(is_declaration(current)) {
+		} else if(is_declaration(current) || equals_string(current, "static")) {
 			list_insert(list_end(&node->bodylist), parse_field(current));
 		} else {
 			error_at(*current, "expected a field, constant or method but found '%s'", (*current)->type == TK_EOF ? "end of file" : (*current)->data);

@@ -13,4 +13,10 @@
 */
 ty_method_t        *semantic(node_t *program);
 
+/* every class in class table order: depth first, a class is followed by the classes that extend it */
+ty_t              **semantic_classes(int *count);
+
+/* number of static fields in the program */
+int                 semantic_nstatics(void);
+
 #endif

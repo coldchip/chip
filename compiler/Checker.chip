@@ -16,6 +16,7 @@ import Errors;
 class Checker {
 	const int MAX_LOCALS = 65535;
 	const int MAX_FIELDS = 65535;
+	const int MAX_STATICS = 65535;
 
 	Types types;
 	Scope scope;
@@ -23,14 +24,20 @@ class Checker {
 	Method currentMethod;
 	int loopDepth;      // loops around the statement, for continue
 	int breakDepth;     // loops and switches around the statement, for break
+	Node allowedSuper;  // the super(...) call that starts the constructor being checked
+
+	Vector<Type> classes;   // every class, depth first: each class is followed by the ones that extend it
+	int nstatics;
 
 	// checks the program and returns its entry point, Main.main()
 	method check(Node program) : Method {
 		this.types = new Types();
 		this.scope = new Scope();
+		this.classes = new Vector<Type>();
 
 		declareClasses(program);
-		declareMembers(program);
+		declareMembers();
+		assignVirtualSlots();
 
 		for(int c = 0; c < program.size(); c++) {
 			Node declaration = program.get(c);
@@ -191,12 +198,10 @@ class Checker {
 			String message = new String("no method ") + receiver.name + "." + wanted;
 			if(receiver.hasMethod(name)) {
 				message.append(", candidates are:");
-				Vector<Method> methods = receiver.base().methods;
+				Vector<Method> methods = this.types.candidates(receiver, name);
 				for(int i = 0; i < methods.size(); i++) {
-					if(methods.get(i).name.equals(name)) {
-						message.append("\n    ");
-						message.append(methods.get(i).signature);
-					}
+					message.append("\n    ");
+					message.append(methods.get(i).signature);
 				}
 			}
 			Errors.at(token, message);
@@ -207,6 +212,36 @@ class Checker {
 			args.list.set(i, coerce(args.get(i), this.types.subst(receiver, callee.params.get(i)), "argument"));
 		}
 		return callee;
+	}
+
+	/*
+		The constructor without parameters that runs when an object of class
+		is made without arguments: its own, or for a class without
+		constructors its parent's, and so on. null if no class on the way has
+		constructors.
+	*/
+	method defaultConstructor(Type owner, Token token) : Method {
+		for(; owner != null; owner = owner.parent) {
+			if(owner.hasOwnMethod(new String("constructor"))) {
+				Method found = this.types.findExact(owner, new String("constructor"), new Vector<Type>());
+				if(found == null) {
+					Errors.at(token, new String("class ") + owner.name + " has no constructor without parameters");
+				}
+				return found;
+			}
+		}
+		return null;
+	}
+
+	// the constructor that new C(args) and super(args) run, null for none
+	method findConstructor(Token token, Type owner, Node args) : Method {
+		if(owner.hasOwnMethod(new String("constructor"))) {
+			return resolveCall(token, owner, new String("constructor"), args, new String("constructor"));
+		}
+		if(args.size() > 0) {
+			Errors.at(token, new String("class ") + owner.name + " has no constructor");
+		}
+		return defaultConstructor(owner.base().parent, token);
 	}
 
 	// a + b on an object calls the method operator+ of a's class
@@ -359,10 +394,12 @@ class Checker {
 		Type from = walkValue(node.body);
 		Type to = resolveValueType(node.dataType, "cast type");
 
+		// classes cast up and down their hierarchy, casts down are checked when the program runs
 		int ok = from == to ||
 		         (from.isNumeric() && to.isNumeric()) ||
 		         (from.isReference() && to.kind == Type.INT) ||
-		         (from.kind == Type.NULL && to.isReference());
+		         (from.kind == Type.NULL && to.isReference()) ||
+		         (from.kind == Type.CLASS && to.kind == Type.CLASS && (from.isSubclass(to) || to.isSubclass(from)));
 		if(!ok) {
 			Errors.at(node.token, new String("cannot cast ") + from.name + " to " + to.name);
 		}
@@ -374,7 +411,23 @@ class Checker {
 	method walkCall(Node node) : Type {
 		Type receiver;
 
-		if(node.body == null) {
+		if(node.body != null && node.body.kind == Node.SUPER) {
+			Type parent = this.currentClass.parent;
+			if(parent == null) {
+				Errors.at(node.body.token, new String("class ") + this.currentClass.name + " does not extend a class, it has no super");
+			}
+			if(node.token == node.body.token) {
+				// super(args) runs the parent's constructor
+				if(node != this.allowedSuper) {
+					Errors.at(node.token, "super(...) can only be the first statement of a constructor");
+				}
+				node.function = findConstructor(node.token, parent, node.args);
+				node.ty = this.types.voidType;
+				return node.ty;
+			}
+			// super.name(args) calls the parent's method, without virtual dispatch
+			receiver = parent;
+		} else if(node.body == null) {
 			// foo() means this.foo()
 			receiver = this.currentClass;
 		} else {
@@ -437,6 +490,10 @@ class Checker {
 		if(this.currentClass != null && this.currentClass.field(node.token.text) != null) {
 			Errors.at(node.token, new String("undefined variable ") + node.token.text + " (fields are accessed with this." + node.token.text + ")");
 		}
+		Field field = this.currentClass != null ? this.currentClass.staticField(node.token.text) : null;
+		if(field != null) {
+			Errors.at(node.token, new String("undefined variable ") + node.token.text + " (static fields are accessed with " + field.owner.name + "." + node.token.text + ")");
+		}
 		Errors.at(node.token, new String("undefined variable ") + node.token.text);
 	}
 
@@ -445,10 +502,17 @@ class Checker {
 
 		if(node.body.isClass) {
 			Constant constant = ty.constant(node.token.text);
-			if(constant == null) {
-				Errors.at(node.token, new String("class ") + ty.name + " has no constant " + node.token.text + " (fields need an object)");
+			if(constant != null) {
+				useConstant(node, constant);
+				return;
 			}
-			useConstant(node, constant);
+			Field field = ty.staticField(node.token.text);
+			if(field == null) {
+				Errors.at(node.token, new String("class ") + ty.name + " has no constant or static field " + node.token.text + " (fields need an object)");
+			}
+			node.isStatic = 1;
+			node.offset = field.offset;
+			node.ty = field.type;
 			return;
 		}
 
@@ -466,6 +530,10 @@ class Checker {
 
 		Field field = ty.field(node.token.text);
 		if(field == null) {
+			Field other = ty.staticField(node.token.text);
+			if(other != null) {
+				Errors.at(node.token, node.token.text + " is a static field, it is accessed with " + other.owner.name + "." + node.token.text);
+			}
 			Errors.at(node.token, new String("class ") + ty.name + " has no field " + node.token.text);
 		}
 
@@ -556,11 +624,7 @@ class Checker {
 				if(ty.kind != Type.CLASS) {
 					Errors.at(node.token, new String("cannot create a ") + ty.name + " with new, only objects and arrays");
 				}
-				if(ty.hasMethod(new String("constructor"))) {
-					node.function = resolveCall(node.token, ty, new String("constructor"), node.args, new String("constructor"));
-				} else if(node.args.size() > 0) {
-					Errors.at(node.token, new String("class ") + ty.name + " has no constructor");
-				}
+				node.function = findConstructor(node.token, ty, node.args);
 				node.ty = ty;
 			case Node.NEWARRAY:
 				node.ty = resolveValueType(node.dataType, "array element");
@@ -581,6 +645,22 @@ class Checker {
 					walkValue(node.args.get(i));
 				}
 				node.ty = resolveType(node.dataType);
+			case Node.INSTANCEOF:
+				Type ty = walkValue(node.left);
+				Type tested = resolveType(node.dataType);
+				if(tested.kind != Type.CLASS || tested.generic != null) {
+					Errors.at(node.dataType.token, new String("instanceof needs a class without type arguments, not ") + tested.name);
+				}
+				if(ty.kind != Type.CLASS && ty.kind != Type.PARAM) {
+					Errors.at(node.token, new String("instanceof needs an object, not ") + ty.name);
+				}
+				if(ty.kind == Type.CLASS && !ty.isSubclass(tested) && !tested.isSubclass(ty)) {
+					Errors.at(node.token, new String("a ") + ty.name + " is never a " + tested.name + ", the classes are unrelated");
+				}
+				node.dataType.ty = tested;
+				node.ty = this.types.intType;
+			case Node.SUPER:
+				Errors.at(node.token, "super can only call methods, as in super.name(...) and super(...)");
 			default:
 				Errors.at(node.token, new String("internal error: unexpected node ") + node.kind + " in expression");
 		}
@@ -744,6 +824,19 @@ class Checker {
 		declarations
 	*/
 
+	// numbers a class and then the classes that extend it, depth first
+	method numberClass(Node program, Type owner) : void {
+		owner.id = this.classes.size();
+		this.classes.add(owner);
+		for(int c = 0; c < program.size(); c++) {
+			Type subclass = program.get(c).ty;
+			if(subclass.parent == owner) {
+				numberClass(program, subclass);
+			}
+		}
+		owner.last = this.classes.size() - 1;
+	}
+
 	method declareClasses(Node program) : void {
 		for(int c = 0; c < program.size(); c++) {
 			Node declaration = program.get(c);
@@ -757,6 +850,7 @@ class Checker {
 			}
 
 			declaration.ty = this.types.insertClass(declaration.token.text, declaration.token);
+			declaration.ty.decl = declaration;
 
 			for(int p = 0; p < declaration.args.size(); p++) {
 				Token param = declaration.args.get(p).token;
@@ -767,6 +861,41 @@ class Checker {
 					Errors.at(param, new String("type parameter ") + param.text + " has the name of a type");
 				}
 				this.types.insertParam(declaration.ty, param.text);
+			}
+		}
+
+		// class A extends B
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			if(declaration.dataType == null) {
+				continue;
+			}
+			if(declaration.ty.params.size() > 0) {
+				Errors.at(declaration.token, new String("generic class ") + declaration.ty.name + " cannot extend a class");
+			}
+			Type parent = resolveType(declaration.dataType);
+			if(parent.kind != Type.CLASS) {
+				Errors.at(declaration.dataType.token, new String("class ") + declaration.ty.name + " can only extend a class, not " + parent.name);
+			}
+			if(parent.generic != null || parent.params.size() > 0) {
+				Errors.at(declaration.dataType.token, new String("class ") + declaration.ty.name + " cannot extend the generic class " + parent.name);
+			}
+			declaration.ty.parent = parent;
+		}
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			int steps = 0;
+			for(Type ancestor = declaration.ty.parent; ancestor != null && steps < program.size(); ancestor = ancestor.parent) {
+				if(ancestor == declaration.ty) {
+					Errors.at(declaration.token, new String("class ") + declaration.ty.name + " extends itself");
+				}
+				steps++;
+			}
+		}
+
+		for(int c = 0; c < program.size(); c++) {
+			if(program.get(c).ty.parent == null) {
+				numberClass(program, program.get(c).ty);
 			}
 		}
 	}
@@ -790,19 +919,21 @@ class Checker {
 			value.fvalue = value.value;
 		}
 
-		if(owner.constant(member.token.text) != null || owner.field(member.token.text) != null) {
+		if(owner.constant(member.token.text) != null || owner.field(member.token.text) != null || owner.staticField(member.token.text) != null) {
 			Errors.at(member.token, member.token.text + " is already defined in class " + owner.name);
 		}
 
 		this.types.insertConstant(owner, member.token.text, ty, value.value, value.fvalue, member.token);
 	}
 
-	method declareMembers(Node program) : void {
-		for(int c = 0; c < program.size(); c++) {
-			Node declaration = program.get(c);
-			Type owner = declaration.ty;
+	// parents before the classes that extend them, which add their fields after the inherited ones
+	method declareMembers() : void {
+		for(int c = 0; c < this.classes.size(); c++) {
+			Type owner = this.classes.get(c);
+			Node declaration = owner.decl;
 
 			this.currentClass = owner;
+			owner.nfields = owner.parent != null ? owner.parent.nfields : 0;
 
 			for(int m = 0; m < declaration.size(); m++) {
 				Node member = declaration.get(m);
@@ -811,19 +942,37 @@ class Checker {
 					case Node.CONST:
 						declareConstant(owner, member);
 					case Node.FIELD:
-						Type ty = resolveValueType(member.dataType, "field type");
-						if(owner.field(member.token.text) != null || owner.constant(member.token.text) != null) {
-							Errors.at(member.token, new String("field ") + member.token.text + " is already defined in class " + owner.name);
-						}
-						if(owner.nfields >= MAX_FIELDS) {
-							Errors.at(member.token, new String("class ") + owner.name + " has too many fields");
-						}
-						this.types.insertField(owner, member.token.text, ty);
+						declareField(owner, member);
 					default:
 						declareMethod(owner, member);
 				}
 			}
 		}
+	}
+
+	method declareField(Type owner, Node member) : void {
+		Type ty = resolveValueType(member.dataType, "field type");
+		Field existing = owner.field(member.token.text);
+		if(existing == null) {
+			existing = owner.staticField(member.token.text);
+		}
+		if(existing != null || owner.constant(member.token.text) != null) {
+			Errors.at(member.token, new String("field ") + member.token.text + " is already defined in class " + (existing != null ? existing.owner.name : owner.name));
+		}
+		if(member.isStatic) {
+			if(owner.params.size() > 0) {
+				Errors.at(member.token, new String("generic class ") + owner.name + " cannot have static fields");
+			}
+			if(this.nstatics >= MAX_STATICS) {
+				Errors.at(member.token, "the program has too many static fields");
+			}
+			this.types.insertStatic(owner, member.token.text, ty, this.nstatics++);
+			return;
+		}
+		if(owner.nfields >= MAX_FIELDS) {
+			Errors.at(member.token, new String("class ") + owner.name + " has too many fields");
+		}
+		this.types.insertField(owner, member.token.text, ty);
 	}
 
 	method declareMethod(Type owner, Node member) : void {
@@ -847,6 +996,47 @@ class Checker {
 		member.function.decl = member;
 	}
 
+	/*
+		Virtual slots: a method that a subclass overrides gets the next slot of
+		its class's vtable and the methods overriding it share the slot. Other
+		methods are called directly.
+	*/
+	method overriddenBelow(Type owner, Method declared) : int {
+		for(int d = owner.id + 1; d <= owner.last; d++) {
+			if(this.types.findExact(this.classes.get(d), declared.name, declared.params) != null) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	method assignVirtualSlots() : void {
+		for(int c = 0; c < this.classes.size(); c++) {
+			Type owner = this.classes.get(c);
+			owner.vsize = owner.parent != null ? owner.parent.vsize : 0;
+
+			for(int m = 0; m < owner.methods.size(); m++) {
+				Method declared = owner.methods.get(m);
+				Method base = null;
+
+				if(declared.name.equals("constructor")) {
+					continue;
+				}
+				for(Type ancestor = owner.parent; ancestor != null && base == null; ancestor = ancestor.parent) {
+					base = this.types.findExact(ancestor, declared.name, declared.params);
+				}
+				if(base != null) {
+					if(base.type != declared.type) {
+						Errors.at(declared.token, declared.signature + " overrides " + base.signature + ", it must return " + base.type.name);
+					}
+					declared.vslot = base.vslot;
+				} else if(overriddenBelow(owner, declared)) {
+					declared.vslot = owner.vsize++;
+				}
+			}
+		}
+	}
+
 	method checkMethod(Type owner, Node node) : void {
 		Method checked = node.function;
 
@@ -858,6 +1048,18 @@ class Checker {
 		this.scope.reset();
 		this.scope.push();
 		this.scope.add(new String("this"), owner);
+
+		// a constructor first runs the parent's: the super(...) it starts with, or the one without parameters
+		this.allowedSuper = null;
+		if(checked.name.equals("constructor") && owner.parent != null) {
+			Node first = node.body.size() > 0 ? node.body.get(0) : null;
+			if(first != null && first.kind == Node.EXPR && first.body.kind == Node.CALL && first.body.body != null &&
+			   first.body.body.kind == Node.SUPER && first.body.token == first.body.body.token) {
+				this.allowedSuper = first.body;
+			} else {
+				checked.superCall = defaultConstructor(owner.parent, node.token);
+			}
+		}
 
 		for(int p = 0; p < node.args.size(); p++) {
 			Node param = node.args.get(p);

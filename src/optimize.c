@@ -117,6 +117,7 @@ static bool fuse_assignments(method_code_t *code) {
 		switch(store->op) {
 			case OP_STORE:    pair = OP_DUP;    break;
 			case OP_PUTFIELD: pair = OP_DUP_X1; break;
+			case OP_PUTSTATIC: pair = OP_DUP;   break;
 			case OP_ASTORE:
 			case OP_BASTORE:  pair = OP_DUP_X2; break;
 			default:          continue;

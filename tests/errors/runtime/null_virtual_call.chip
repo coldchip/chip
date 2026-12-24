@@ -1,0 +1,19 @@
+// expect: runtime error: null reference
+class Animal {
+	method sound() : int {
+		return 0;
+	}
+}
+
+class Dog extends Animal {
+	method sound() : int {
+		return 1;
+	}
+}
+
+class Main {
+	method main() : void {
+		Animal animal = null;
+		animal.sound();
+	}
+}

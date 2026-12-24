@@ -1,0 +1,19 @@
+// expect: :13: error: super(...) can only be the first statement of a constructor
+class A {
+	method constructor() : void {
+	}
+
+	method constructor(int x) : void {
+	}
+}
+
+class B extends A {
+	method constructor() : void {
+		int y = 1;
+		super(y);
+	}
+}
+class Main {
+	method main() : void {
+	}
+}
