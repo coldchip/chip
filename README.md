@@ -117,7 +117,7 @@ B["Parser (parse.c, parse_expr.c)"]
 C["Semantic Analyzer (semantic.c)"]
 D["Code Generation (codegen.c)"]
 E["Code Optimizer (optimize.c)"]
-F["Interpreter (intepreter.c)"]
+F["Interpreter (interpreter.c)"]
 
 OUTPUT["Output Bytecode file"]
 INPUT["Input Bytecode file"]

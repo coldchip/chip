@@ -1,5 +1,5 @@
-#ifndef INTEPRETER_H
-#define INTEPRETER_H
+#ifndef INTERPRETER_H
+#define INTERPRETER_H
 
 #include "codegen.h"
 
@@ -67,6 +67,6 @@ void              gc(slot_t *stack, int size);
 void              mark(slot_t *stack, int size);
 void              sweep();
 int64_t           eval(int pc);
-void              intepreter(const char *input);
+void              interpreter(const char *input);
 
 #endif

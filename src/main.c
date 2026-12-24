@@ -5,7 +5,7 @@
 #include "parse.h"
 #include "codegen.h"
 #include "semantic.h"
-#include "intepreter.h"
+#include "interpreter.h"
 
 int main(int argc, char const *argv[]) {
 	/* code */
@@ -24,7 +24,7 @@ int main(int argc, char const *argv[]) {
 
 			gen(nodes, "a.out");
 		} else if(strcmp(argv[1], "run") == 0) {
-			intepreter(argv[2]);
+			interpreter(argv[2]);
 		} else {
 			printf("usage: %s compile|run <file>\n", argv[0]);
 		}

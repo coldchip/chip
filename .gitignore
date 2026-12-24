@@ -1,1 +1,5 @@
 chip
+chip-native
+libchiprt.a
+a.out
+*.o

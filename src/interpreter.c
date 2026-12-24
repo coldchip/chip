@@ -19,7 +19,7 @@
 #include "chip.h"
 #include "list.h"
 #include "optimize.h"
-#include "intepreter.h"
+#include "interpreter.h"
 
 list_t objects;
 
@@ -648,7 +648,7 @@ int64_t eval(int pc) {
 	return 0;
 }
 
-void intepreter(const char *input) {
+void interpreter(const char *input) {
 	/* code */
 	srand(time(NULL));
 	signal(SIGPIPE, SIG_IGN);
