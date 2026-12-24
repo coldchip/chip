@@ -1,0 +1,120 @@
+import Console;
+import Array;
+
+class Point {
+	int x;
+	int y;
+
+	method constructor(int x, int y) : void {
+		this.x = x;
+		this.y = y;
+	}
+}
+
+/*
+	Arrays of every element type, nested arrays and array copies.
+*/
+class Main {
+	method sum(int[] values) : int {
+		int total = 0;
+		for(int i = 0; i < values.count; i++) {
+			total += values[i];
+		}
+		return total;
+	}
+
+	method main() : void {
+		// count is the number of elements for every element type
+		int[] numbers = new int[](10);
+		char[] letters = new char[](26);
+		float[] halves = new float[](4);
+		Console.write("counts: ");
+		Console.write(numbers.count);
+		Console.write(' ');
+		Console.write(letters.count);
+		Console.write(' ');
+		Console.writeln(halves.count);
+
+		// elements start at zero
+		Console.write("fresh: ");
+		Console.write(numbers[9]);
+		Console.write(' ');
+		Console.writeln(<int>letters[25]);
+
+		for(int i = 0; i < numbers.count; i++) {
+			numbers[i] = i * i;
+		}
+		Console.write("sum of squares: ");
+		Console.writeln(sum(numbers));
+
+		for(int i = 0; i < letters.count; i++) {
+			letters[i] = <char>('a' + i);
+		}
+		Console.writeln(letters);
+
+		for(int i = 0; i < halves.count; i++) {
+			halves[i] = i / 2.0;
+		}
+		Console.writeln(halves[3]);
+
+		// compound assignment on elements evaluates the index once
+		int[] counter = new int[](3);
+		int k = 0;
+		counter[k++] += 5;
+		counter[k++]++;
+		Console.write("counter: ");
+		Console.write(counter[0]);
+		Console.write(' ');
+		Console.write(counter[1]);
+		Console.write(' ');
+		Console.write(counter[2]);
+		Console.write(" k=");
+		Console.writeln(k);
+
+		// arrays of objects; empty elements are null
+		Point[] points = new Point[](5);
+		for(int i = 0; i < 3; i++) {
+			points[i] = new Point(i, i * 10);
+		}
+		int nulls = 0;
+		for(int i = 0; i < points.count; i++) {
+			if(points[i] == null) {
+				nulls++;
+			} else {
+				points[i].y += 1;
+			}
+		}
+		Console.write("points[2].y: ");
+		Console.write(points[2].y);
+		Console.write(" nulls: ");
+		Console.writeln(nulls);
+
+		// two dimensional arrays are arrays of arrays
+		int[][] grid = new int[][](3);
+		for(int r = 0; r < grid.count; r++) {
+			grid[r] = new int[](r + 1);
+			for(int c = 0; c < grid[r].count; c++) {
+				grid[r][c] = r * 10 + c;
+			}
+		}
+		for(int r = 0; r < grid.count; r++) {
+			for(int c = 0; c < grid[r].count; c++) {
+				Console.write(grid[r][c]);
+				Console.write(' ');
+			}
+			Console.writeln();
+		}
+
+		// copying overlapping ranges
+		char[] text = "abcdef";
+		Array.copy(text, 2, text, 0, 4);
+		Console.writeln(text);
+
+		// string literals are new arrays every time they are evaluated
+		for(int i = 0; i < 2; i++) {
+			char[] literal = "hey";
+			literal[0] = 'H';
+			Console.writeln(literal);
+		}
+	}
+}

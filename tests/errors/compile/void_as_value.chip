@@ -1,0 +1,8 @@
+// expect: :6: error: expression has no value (it is void)
+import Console;
+
+class Main {
+	method main() : void {
+		int x = Console.writeln();
+	}
+}

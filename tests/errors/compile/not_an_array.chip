@@ -1,0 +1,9 @@
+// expect: :7: error: cannot index int, it is not an array
+import Console;
+
+class Main {
+	method main() : void {
+		int x;
+		x[0] = 1;
+	}
+}

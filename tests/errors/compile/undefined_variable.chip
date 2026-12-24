@@ -1,0 +1,8 @@
+// expect: :6: error: undefined variable x
+import Console;
+
+class Main {
+	method main() : void {
+		x = 5;
+	}
+}

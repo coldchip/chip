@@ -1,0 +1,9 @@
+// expect: :7: error: variable a is already defined
+import Console;
+
+class Main {
+	method main() : void {
+		int a;
+		int a;
+	}
+}

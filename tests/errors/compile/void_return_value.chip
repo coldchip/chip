@@ -1,0 +1,8 @@
+// expect: :6: error: method Main.main() returns void, it cannot return a value
+import Console;
+
+class Main {
+	method main() : void {
+		return 5;
+	}
+}

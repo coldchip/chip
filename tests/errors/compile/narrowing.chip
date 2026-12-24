@@ -1,0 +1,9 @@
+// expect: :7: error: assignment: cannot convert int to char
+import Console;
+
+class Main {
+	method main() : void {
+		char c;
+		c = 300;
+	}
+}

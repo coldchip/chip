@@ -36,7 +36,10 @@ libchiprt.a: $(patsubst src/%.c,build/rt/%.o,$(RUNTIME_SRC))
 	rm -f $@
 	$(AR) rcs $@ $^
 
+test: all
+	@sh tests/run.sh
+
 clean:
 	rm -rf chip chip-native libchiprt.a build a.out a.native
 
-.PHONY: all clean
+.PHONY: all test clean

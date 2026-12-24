@@ -1,0 +1,8 @@
+// expect: :6: error: condition must be an integer or a reference, not float
+import Console;
+
+class Main {
+	method main() : void {
+		if(1.5) { }
+	}
+}

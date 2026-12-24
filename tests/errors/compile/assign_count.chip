@@ -1,0 +1,9 @@
+// expect: :7: error: the length of an array cannot be assigned
+import Console;
+
+class Main {
+	method main() : void {
+		char[] a = "x";
+		a.count = 3;
+	}
+}

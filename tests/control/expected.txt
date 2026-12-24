@@ -1,0 +1,18 @@
+negative
+zero
+small
+large
+sum of odd numbers to 20: 100
+do-while: 101
+primes: 2 3 5 7 11 13 17 19 23 29 31 37
+total: 50
+m: 3
+first power of 3 over 1000: 2187
+pairs: 15
+find(47): 407
+find(470): -1
+implicit(): 0
+012
+s is null
+s is set
+done

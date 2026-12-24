@@ -1,0 +1,13 @@
+// expect: runtime error: division by zero
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		int z = 0;
+		Console.writeln(5 % z);
+	}
+}

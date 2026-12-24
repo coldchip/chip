@@ -1,0 +1,8 @@
+// expect: :6: error: no method Console.writeln(int,int), candidates are:
+import Console;
+
+class Main {
+	method main() : void {
+		Console.writeln(1, 2);
+	}
+}

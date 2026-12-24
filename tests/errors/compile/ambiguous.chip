@@ -1,0 +1,10 @@
+// expect: :8: error: call to Main.f(null) is ambiguous
+import Console;
+
+class Main {
+	method f(char[] a) : void { }
+	method f(int[] a) : void { }
+	method main() : void {
+		f(null);
+	}
+}

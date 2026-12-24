@@ -1,0 +1,9 @@
+// expect: :7: error: undefined variable size (fields are accessed with this.size)
+import Console;
+
+class Main {
+	int size;
+	method main() : void {
+		size = 5;
+	}
+}

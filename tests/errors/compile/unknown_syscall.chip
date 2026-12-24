@@ -1,0 +1,8 @@
+// expect: :6: error: unknown syscall 12345
+import Console;
+
+class Main {
+	method main() : void {
+		syscall(12345) : void;
+	}
+}

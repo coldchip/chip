@@ -1,0 +1,9 @@
+// expect: :7: error: cannot compare char[] with int
+import Console;
+
+class Main {
+	method main() : void {
+		char[] s = "a";
+		if(s < 3) { }
+	}
+}

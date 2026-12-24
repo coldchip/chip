@@ -1,0 +1,9 @@
+// expect: :7: error: expected ';' but found 'int'
+import Console;
+
+class Main {
+	method main() : void {
+		int x = 1
+		int y = 2;
+	}
+}

@@ -1,0 +1,8 @@
+// expect: :6: error: unknown type Foo
+import Console;
+
+class Main {
+	method main() : void {
+		Foo x;
+	}
+}

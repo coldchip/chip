@@ -1,0 +1,68 @@
+import Console;
+import String;
+import GC;
+
+class Link {
+	Link next;
+	int value;
+	char[] payload;
+}
+
+/*
+	Allocates far more than the collector's threshold while keeping some
+	objects reachable through locals, fields and arrays. Anything freed too
+	early shows up as a wrong sum or a crash.
+*/
+class Main {
+	method build(int n) : Link {
+		Link head = null;
+		for(int i = 0; i < n; i++) {
+			Link link = new Link();
+			link.value = i;
+			link.payload = new char[](200);
+			link.payload[199] = <char>i;
+			if(i % 1000 == 0) {
+				link.next = head;
+				head = link;
+			}
+		}
+		return head;
+	}
+
+	method main() : void {
+		String[] names = new String[](100);
+		Link head = build(100000);
+
+		for(int i = 0; i < 100000; i++) {
+			String temporary = new String("item ") + i;
+			if(i % 1000 == 0) {
+				names[i / 1000] = temporary;
+			}
+		}
+
+		GC.collect();
+
+		int count = 0;
+		int sum = 0;
+		for(Link link = head; link != null; link = link.next) {
+			count++;
+			sum += link.value + link.payload[199];
+		}
+
+		Console.writeln(count);
+		Console.writeln(sum);
+		Console.writeln(names[0]);
+		Console.writeln(names[99]);
+
+		// a cycle that becomes garbage
+		for(int i = 0; i < 100000; i++) {
+			Link a = new Link();
+			Link b = new Link();
+			a.next = b;
+			b.next = a;
+			a.payload = new char[](100);
+		}
+		GC.collect();
+		Console.writeln("done");
+	}
+}

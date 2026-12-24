@@ -1,0 +1,9 @@
+// expect: :6: error: method Main.f() must return a value of type int
+import Console;
+
+class Main {
+	method f() : int {
+		return;
+	}
+	method main() : void { }
+}

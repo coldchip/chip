@@ -1,0 +1,8 @@
+// expect: :6: error: unknown escape sequence '\q'
+import Console;
+
+class Main {
+	method main() : void {
+		Console.writeln("\q");
+	}
+}

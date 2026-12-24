@@ -1,0 +1,13 @@
+// expect: runtime error: index 3 out of bounds for length 3
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		int[] a = new int[](3);
+		a[3] = 1;
+	}
+}

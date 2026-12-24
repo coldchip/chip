@@ -1,0 +1,145 @@
+import Console;
+
+/*
+	Operators, precedence, literals and conversions.
+*/
+class Main {
+	method show(char[] label, int value) : void {
+		Console.write(label);
+		Console.write(" = ");
+		Console.writeln(value);
+	}
+
+	method showf(char[] label, float value) : void {
+		Console.write(label);
+		Console.write(" = ");
+		Console.writeln(value);
+	}
+
+	method main() : void {
+		// precedence: * before +, & before ^ before |, comparisons before &&
+		show("2 + 3 * 4", 2 + 3 * 4);
+		show("(2 + 3) * 4", (2 + 3) * 4);
+		show("6 & 3 | 8", 6 & 3 | 8);
+		show("1 | 6 ^ 3 & 5", 1 | 6 ^ 3 & 5);
+		show("1 << 2 + 1", 1 << 2 + 1);
+		show("10 - 3 - 2", 10 - 3 - 2);
+		show("100 / 10 / 5", 100 / 10 / 5);
+		show("1 < 2 == 1", 1 < 2 == 1);
+
+		// integer division truncates toward zero
+		show("-7 / 2", -7 / 2);
+		show("-7 % 2", -7 % 2);
+		show("7 % -2", 7 % -2);
+
+		// 64-bit wrap around
+		int big = 9223372036854775807;
+		show("max + 1", big + 1);
+		show("min / -1", (-9223372036854775807 - 1) / -1);
+		show("min % -1", (-9223372036854775807 - 1) % -1);
+
+		// shifts use the low 6 bits of the count
+		show("1 << 65", 1 << 65);
+		show("-16 >> 2", -16 >> 2);
+
+		// literals
+		show("0xff", 0xff);
+		show("0x7FFFFFFF", 0x7FFFFFFF);
+		show("0b1011", 0b1011);
+		show("0xFFFFFFFFFFFFFFFF", 0xFFFFFFFFFFFFFFFF);
+		show("'A'", 'A');
+		show("'\\n'", '\n');
+		show("'\\x7f'", '\x7f');
+
+		// comparisons
+		show("3 != 4", 3 != 4);
+		show("3 <= 3", 3 <= 3);
+		show("4 >= 5", 4 >= 5);
+		show("!0", !0);
+		show("!7", !7);
+		show("~5", ~5);
+		show("- -3", - -3);
+		show("!!9", !!9);
+
+		// && and || short-circuit and give 0 or 1
+		int calls = 0;
+		show("5 && 7", 5 && 7);
+		show("0 || 3", 0 || 3);
+		show("0 && (calls = 1)", 0 && (calls = 1));
+		show("1 || (calls = 1)", 1 || (calls = 1));
+		show("calls", calls);
+
+		// ternary, right associative
+		int n = 15;
+		show("fizzbuzz", n % 15 == 0 ? 15 : n % 5 == 0 ? 5 : n % 3 == 0 ? 3 : 0);
+
+		// assignment is an expression
+		int a;
+		int b;
+		a = b = 7;
+		show("a = b = 7", a + b);
+
+		// compound assignment
+		int x = 10;
+		x += 5;
+		x -= 3;
+		x *= 4;
+		x /= 6;
+		x %= 5;
+		show("x", x);
+		x = 0xF0;
+		x |= 0x0F;
+		x &= 0x3C;
+		x ^= 0xFF;
+		x <<= 4;
+		x >>= 2;
+		show("bits", x);
+
+		// increment and decrement
+		int i = 5;
+		show("i++", i++);
+		show("i", i);
+		show("++i", ++i);
+		show("i--", i--);
+		show("--i", --i);
+		int j = i++ + i++;
+		show("i++ + i++", j);
+		show("i", i);
+
+		// char arithmetic promotes to int, char variables wrap
+		char c = 'a';
+		show("c + 1", c + 1);
+		c += 1;
+		show("c += 1", c);
+		char w = 255;
+		w++;
+		show("255 + 1 as char", w);
+		show("<char>300", <char>300);
+		show("<char>-1", <char>-1);
+
+		// floats
+		float f = 7.5;
+		showf("f / 2", f / 2);
+		showf("f % 2", f % 2.0);
+		showf("-f", -f);
+		showf("1 / 3.0", 1 / 3.0);
+		f += 1;
+		showf("f += 1", f);
+		f++;
+		showf("f++", f);
+		show("<int>3.99", <int>3.99);
+		show("<int>-3.99", <int>-3.99);
+		show("<int>(0.1 + 0.2 == 0.3)", <int>(0.1 + 0.2 == 0.3));
+		show("-2.0 < -1.0", -2.0 < -1.0);
+		show("0.0 == -0.0", 0.0 == -0.0);
+		show("2.5 >= 2", 2.5 >= 2);
+		int k = 3;
+		k += 2.9;
+		show("int k += 2.9", k);
+		float nan = 0.0 / 0.0;
+		show("nan == nan", nan == nan);
+		show("nan != nan", nan != nan);
+		show("nan < 1", nan < 1.0);
+		show("nan >= 1", nan >= 1.0);
+	}
+}

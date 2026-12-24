@@ -1,0 +1,15 @@
+// expect: runtime error: stack overflow
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method forever(int n) : int {
+		return forever(n + 1) + 1;
+	}
+	method main() : void {
+		forever(0);
+	}
+}

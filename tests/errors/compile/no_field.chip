@@ -1,0 +1,8 @@
+// expect: :6: error: class Main has no field nope
+import Console;
+
+class Main {
+	method main() : void {
+		this.nope = 1;
+	}
+}

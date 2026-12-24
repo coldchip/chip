@@ -1,0 +1,8 @@
+// expect: :6: error: initializer: cannot convert char[] to int
+import Console;
+
+class Main {
+	method main() : void {
+		int x = "hello";
+	}
+}
