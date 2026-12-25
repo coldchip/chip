@@ -1,0 +1,77 @@
+import Console;
+import String;
+import System;
+import Loader;
+import Checker;
+import CodeGen;
+import Optimizer;
+import Program;
+import Node;
+import Type;
+import Errors;
+
+/*
+	chipc, the Chip compiler, written in Chip. It compiles itself, starting
+	from the seed in bootstrap/ (see the Makefile):
+
+	    chip run bootstrap/chipc.bin compiler/Main.chip -o stage1.bin
+	    chip run stage1.bin compiler/Main.chip -o chipc.bin
+*/
+class Main {
+	method usage() : void {
+		Console.error("usage: chipc <file.chip> [-o <program>] [-O0] [-s]\n");
+		System.exit(2);
+	}
+
+	method main() : void {
+		String input = null;
+		String output = new String("a.out");
+		int optimize = 1;
+		int strip = 0;
+
+		for(int i = 0; i < System.argc(); i++) {
+			String arg = System.arg(i);
+			if(arg.equals("-o") && i + 1 < System.argc()) {
+				output = System.arg(++i);
+			} else if(arg.equals("-O0")) {
+				optimize = 0;
+			} else if(arg.equals("-s")) {
+				strip = 1;
+			} else if(arg.count > 0 && arg.buffer[0] != '-' && input == null) {
+				input = arg;
+			} else {
+				usage();
+			}
+		}
+		if(input == null) {
+			usage();
+		}
+
+		// the source and its imports, parsed into one tree
+		Loader loader = new Loader();
+		Node tree = loader.load(input);
+
+		// names, types and overloads resolved
+		Checker checker = new Checker();
+		Method entry = checker.check(tree);
+
+		// code for the methods reachable from the entry, with symbolic labels
+		CodeGen generator = new CodeGen();
+		generator.generate(entry, checker.classes);
+
+		if(optimize) {
+			Optimizer optimizer = new Optimizer();
+			optimizer.optimize(generator.methods, generator.codes, checker.classes);
+		}
+
+		// assembled into bytecode
+		Program compiled = new Program(generator.methods, generator.codes, generator.constants, checker.classes, checker.nstatics);
+		if(strip) {
+			compiled.strip();
+		}
+
+		if(!compiled.write(output)) {
+			Errors.fatal(new String("cannot write ") + output);
+		}
+	}
+}

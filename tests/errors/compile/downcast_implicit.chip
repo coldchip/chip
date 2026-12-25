@@ -1,0 +1,12 @@
+// expect: :10: error: initializer: cannot convert A to B
+class A {
+}
+class B extends A {
+}
+
+class Main {
+	method main() : void {
+		A a = new B();
+		B b = a;
+	}
+}

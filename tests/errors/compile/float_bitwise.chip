@@ -1,0 +1,8 @@
+// expect: :6: error: operator & needs integers, not float and int
+import Console;
+
+class Main {
+	method main() : void {
+		int x = 1.5 & 1;
+	}
+}

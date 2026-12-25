@@ -1,0 +1,43 @@
+import String;
+
+// the program's arguments, environment, time and exit
+class System {
+	// number of arguments after the program's name
+	method argc() : int {
+		return syscall(71) : int;
+	}
+
+	method arg(int i) : String {
+		return new String(syscall(72, i) : char[]);
+	}
+
+	// null if the variable is not set
+	method getenv(char[] name) : String {
+		char[] value = syscall(73, name) : char[];
+		return value == null ? null : new String(value);
+	}
+
+	// nanoseconds of a clock that only goes forward, for measuring time
+	method nanoTime() : int {
+		return syscall(15) : int;
+	}
+
+	// pauses the program
+	method sleep(int milliseconds) : void {
+		syscall(16, milliseconds) : void;
+	}
+
+	// stops the program with status code
+	method exit(int code) : void {
+		syscall(6969, code) : void;
+	}
+
+	// stops the program with a runtime error
+	method panic(char[] message) : void {
+		syscall(76, message) : void;
+	}
+
+	method panic(String message) : void {
+		syscall(76, message.getBytes()) : void;
+	}
+}

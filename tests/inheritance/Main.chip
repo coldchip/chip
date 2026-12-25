@@ -1,0 +1,149 @@
+import Console;
+import Vector;
+
+// classes, subclasses, virtual methods, super calls, casts and static fields
+
+class Shape {
+	static int created;
+	static Shape largest;
+
+	char[] name;
+
+	method constructor(char[] name) : void {
+		this.name = name;
+		Shape.created++;
+	}
+
+	method area() : int {
+		return 0;
+	}
+
+	method describe() : void {
+		Console.write(this.name);
+		Console.write(" has area ");
+		Console.writeln(this.area());
+		if(Shape.largest == null || this.area() > Shape.largest.area()) {
+			Shape.largest = this;
+		}
+	}
+}
+
+class Rectangle extends Shape {
+	int width;
+	int height;
+
+	method constructor(int width, int height) : void {
+		super("rectangle");
+		this.width = width;
+		this.height = height;
+	}
+
+	method area() : int {
+		return this.width * this.height;
+	}
+}
+
+class Square extends Rectangle {
+	method constructor(int side) : void {
+		super(side, side);
+		this.name = "square";
+	}
+
+	method describe() : void {
+		Console.write("a ");
+		super.describe();
+	}
+}
+
+class Circle extends Shape {
+	int radius;
+
+	method constructor(int radius) : void {
+		super("circle");
+		this.radius = radius;
+	}
+
+	method area() : int {
+		return 3 * this.radius * this.radius;
+	}
+}
+
+// constructors without super(...) run the parent's constructor without parameters first
+class Counter {
+	int count;
+
+	method constructor() : void {
+		this.count = 1;
+	}
+}
+
+class TenTimes extends Counter {
+	method constructor() : void {
+		this.count = this.count * 10;
+	}
+}
+
+class NoConstructor extends TenTimes {
+	method twice() : int {
+		return this.count * 2;
+	}
+}
+
+class Main {
+	static int[] squares;
+
+	method which(Shape s) : char[] {
+		return "a shape";
+	}
+
+	method which(Rectangle r) : char[] {
+		return "a rectangle";
+	}
+
+	method main() : void {
+		Vector<Shape> shapes = new Vector<Shape>();
+		shapes.add(new Rectangle(2, 3));
+		shapes.add(new Square(4));
+		shapes.add(new Circle(1));
+		shapes.add(new Shape("point"));
+		for(int i = 0; i < shapes.size(); i++) {
+			shapes.get(i).describe();
+		}
+		Console.write("created: ");
+		Console.writeln(Shape.created);
+		Console.write("largest: ");
+		Console.writeln(Shape.largest.name);
+
+		Shape s = shapes.get(1);
+		Console.writeln(s instanceof Rectangle);
+		Console.writeln(s instanceof Square);
+		Console.writeln(s instanceof Circle);
+		Rectangle r = <Rectangle>s;
+		Console.writeln(r.width + r.height);
+		Shape nothing = null;
+		Console.writeln(nothing instanceof Shape);
+		Console.writeln(<Square>nothing == null);
+		Console.writeln(Main.which(r));
+		Console.writeln(Main.which(new Square(1)));
+		Console.writeln(Main.which(shapes.get(2)));
+		Shape either = s.area() > 10 ? r : new Circle(2);
+		Console.writeln(either.area());
+
+		NoConstructor n = new NoConstructor();
+		Console.writeln(n.twice());
+		Counter counter = n;
+		Console.writeln(counter.count);
+
+		Main.squares = new int[](5);
+		for(int i = 0; i < Main.squares.count; i++) {
+			Main.squares[i] = i * i;
+		}
+		Main.squares[4] += 100;
+		Console.writeln(Main.squares[3] + Main.squares[4]);
+		Shape.created += 10;
+		Console.writeln(Shape.created);
+
+		Console.writeln(true + true);
+		Console.writeln(false || !false);
+	}
+}

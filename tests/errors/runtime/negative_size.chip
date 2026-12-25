@@ -1,0 +1,13 @@
+// expect: runtime error: negative array size -5
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		int n = -5;
+		int[] a = new int[](n);
+	}
+}

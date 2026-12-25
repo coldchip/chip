@@ -1,0 +1,6 @@
+// expect: :4: error: asm: label here is defined twice
+class Main {
+	method main() : void {
+		asm("here: here: j here") : void;
+	}
+}

@@ -1,34 +1,39 @@
-class ListNode<L> {
-	String item;
-	ListNode next;
+import System;
+
+class ListNode<T> {
+	T item;
+	ListNode<T> next;
 }
 
-class List<L> {
-	ListNode head;
-	ListNode current;
+// a singly linked list; Vector is faster for indexed access
+class List<T> {
+	ListNode<T> head;
+	ListNode<T> current;
 	int size;
+
 	method constructor() : void {
-		this.head = new ListNode();
+		this.head = new ListNode<T>();
 		this.current = this.head;
 		this.size = 0;
 	}
 
-	method add(String o) : void {
-		ListNode<String> ln = new ListNode<String>();
-		ln.item = o;
-		this.current.next = ln;
-		this.current = ln;
-		this.size = this.size + 1;
+	method add(T item) : void {
+		ListNode<T> node = new ListNode<T>();
+		node.item = item;
+		this.current.next = node;
+		this.current = node;
+		this.size++;
 	}
 
-	method get(int i) : String {
-		ListNode start = this.head.next;
-		for(int current = 0; current < this.size(); current = current + 1) {
-			if(i == current) {
-				return start.item;
-			}
-			start = start.next;
+	method get(int i) : T {
+		ListNode<T> node = this.head.next;
+		for(int k = 0; k < i && node != null; k++) {
+			node = node.next;
 		}
+		if(node == null) {
+			System.panic("List.get: index out of bounds");
+		}
+		return node.item;
 	}
 
 	method size() : int {

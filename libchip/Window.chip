@@ -1,0 +1,103 @@
+/*
+	A window that shows a framebuffer and reports the keyboard and the
+	mouse, for games and other graphical programs. It is an X11 window; the
+	runtime loads libX11 when the window opens.
+
+	The window opens scale times as large as the framebuffer and can be
+	resized, or made full screen with fullscreen(1): the framebuffer is
+	scaled to the largest size that fits, keeping its shape, with black
+	bars around it if the window is wider or taller.
+
+	    int[] pixels = new int[](320 * 200);       // 0xRRGGBB, row by row
+	    if(!Window.open("demo", 320, 200, 2)) {    // shown twice as large
+	        System.exit(1);
+	    }
+	    for(;;) {
+	        for(int event = Window.event(); event != 0; event = Window.event()) {
+	            if(event == Key.CLOSE || event == Key.ESCAPE) {
+	                return;
+	            }
+	        }
+	        ... draw into pixels ...
+	        Window.draw(pixels);
+	    }
+*/
+class Window {
+	// 1 if the window opened; it prints why not otherwise
+	method open(char[] title, int width, int height, int scale) : int {
+		return syscall(80, title, width, height, scale) : int;
+	}
+
+	// shows width * height pixels; 0 if no window is open
+	method draw(int[] pixels) : int {
+		return syscall(81, pixels) : int;
+	}
+
+	// the next event, 0 if there is none: a Key code when a key or mouse button goes down,
+	// minus the code when it goes up, or Key.CLOSE, Key.FOCUS_IN, Key.FOCUS_OUT
+	method event() : int {
+		return syscall(82) : int;
+	}
+
+	// state[0] and state[1] become the mouse pointer's position in framebuffer pixels (outside
+	// 0 .. width - 1 and 0 .. height - 1 on the bars around it), state[2] and state[3] how far
+	// it moved in screen pixels since the last call, counting the events read so far; 0 if no
+	// window is open
+	method mouse(int[] state) : int {
+		return syscall(84, state) : int;
+	}
+
+	// 1 hides the mouse pointer and keeps it in the window, for turning with the mouse,
+	// 0 gives it back; returns 1 while the pointer is grabbed. Another window taking the
+	// focus ends the grab until the focus comes back.
+	method grab(int on) : int {
+		return syscall(85, on) : int;
+	}
+
+	// 1 shows the window on the whole screen, 0 as it was before; 1 if it could ask for it
+	method fullscreen(int on) : int {
+		return syscall(86, on) : int;
+	}
+
+	method close() : void {
+		syscall(83) : void;
+	}
+}
+
+// the codes of Window.event(): letters, digits and other characters are their character, 'a' to 'z' in lower case
+class Key {
+	const int BACKSPACE = 8;
+	const int TAB = 9;
+	const int ENTER = 10;
+	const int ESCAPE = 27;
+	const int SPACE = 32;
+
+	const int UP = 256;
+	const int DOWN = 257;
+	const int LEFT = 258;
+	const int RIGHT = 259;
+	const int SHIFT = 260;
+	const int CONTROL = 261;
+	const int ALT = 262;
+	const int INSERT = 263;
+	const int DELETE = 264;
+	const int HOME = 265;
+	const int END = 266;
+	const int PAGE_UP = 267;
+	const int PAGE_DOWN = 268;
+
+	const int F1 = 270;          // F1 to F12 are F1 + 0 to F1 + 11
+	const int KEYPAD_0 = 290;    // the number keypad's 0 to 9 are KEYPAD_0 + 0 to KEYPAD_0 + 9
+
+	// not keys: the window's close button was pressed, the window got or lost the keyboard
+	const int CLOSE = 512;
+	const int FOCUS_IN = 513;
+	const int FOCUS_OUT = 514;
+
+	// mouse buttons; the wheel only gives presses, one per step
+	const int MOUSE_LEFT = 520;
+	const int MOUSE_MIDDLE = 521;
+	const int MOUSE_RIGHT = 522;
+	const int WHEEL_UP = 523;
+	const int WHEEL_DOWN = 524;
+}

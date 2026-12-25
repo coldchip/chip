@@ -1,0 +1,376 @@
+import Math;
+import Window;
+import Block;
+import World;
+import Input;
+
+/*
+	The player: a box 0.6 wide and 1.8 tall standing at x, y, z (the middle
+	of its feet), looking yaw radians from +x toward +z and pitch radians
+	up. It walks, sprints, jumps, swims and flies, and bumps into solid
+	blocks one axis at a time, so it slides along walls.
+
+	It has 20 points of health and 20 of food, shown as 10 hearts and 10
+	drumsticks. Moving makes it hungry, sprinting more so; with nearly
+	full food it heals, with none it starves. Falls of more than 3 blocks
+	hurt, except into water. The game runs at 60 ticks a second.
+*/
+class Player {
+	const float HALF_WIDTH = 0.3;
+	const float HEIGHT = 1.8;
+	const float EYE = 1.62;
+	const float GRAVITY = 0.0095;
+	const float JUMP = 0.155;
+	const float WALK = 0.072;
+	const float SPRINT = 0.094;
+	const float FLY = 0.18;
+	const float SWIM = 0.042;
+	const float LOOK = 0.0035;       // radians per pixel of mouse motion
+	const int MAX_HEALTH = 20;
+	const int MAX_FOOD = 20;
+	const int DOUBLE_TAP = 18;       // ticks between two presses of space that toggle flying
+
+	float x;
+	float y;
+	float z;
+	float vx;
+	float vy;
+	float vz;
+	float yaw;
+	float pitch;
+	int onGround;
+	int blocked;        // a wall stopped the last move sideways
+	int flying;
+	int sprinting;
+	int inWater;
+	int eyeInWater;
+	float fallFrom;
+
+	int health;
+	int food;
+	float exhaustion;
+	int regenTimer;
+	int starveTimer;
+	int hurtTime;
+	int dead;
+	int deathTime;
+	int lastSpace;
+	int ticks;
+
+	method spawn(World world) : void {
+		this.x = world.spawnX + 0.5;
+		this.y = world.spawnY;
+		this.z = world.spawnZ + 0.5;
+		this.vx = 0.0;
+		this.vy = 0.0;
+		this.vz = 0.0;
+		// with the sun behind: it is in the direction +x +z
+		this.yaw = 3.75;
+		this.pitch = -0.1;
+		this.flying = false;
+		this.onGround = false;
+		this.fallFrom = this.y;
+		this.health = MAX_HEALTH;
+		this.food = MAX_FOOD;
+		this.exhaustion = 0.0;
+		this.regenTimer = 0;
+		this.starveTimer = 0;
+		this.hurtTime = 0;
+		this.dead = false;
+		this.deathTime = 0;
+		this.lastSpace = -100;
+	}
+
+	method eyeY() : float {
+		return this.y + EYE;
+	}
+
+	// turns by mouse motion: right and down are positive
+	method look(int dx, int dy) : void {
+		if(this.dead) {
+			return;
+		}
+		this.yaw += dx * LOOK;
+		float full = 2.0 * Math.PI;
+		while(this.yaw >= full) {
+			this.yaw -= full;
+		}
+		while(this.yaw < 0.0) {
+			this.yaw += full;
+		}
+		this.pitch -= dy * LOOK;
+		if(this.pitch > 1.55) {
+			this.pitch = 1.55;
+		}
+		if(this.pitch < -1.55) {
+			this.pitch = -1.55;
+		}
+	}
+
+	// the direction of the view, of length 1
+	method lookX() : float {
+		return Math.cos(this.yaw) * Math.cos(this.pitch);
+	}
+
+	method lookY() : float {
+		return Math.sin(this.pitch);
+	}
+
+	method lookZ() : float {
+		return Math.sin(this.yaw) * Math.cos(this.pitch);
+	}
+
+	method toggleFlying() : void {
+		this.flying = !this.flying;
+		this.vy = 0.0;
+		this.fallFrom = this.y;
+	}
+
+	method tick(World world, Input input) : void {
+		this.ticks++;
+		if(this.hurtTime > 0) {
+			this.hurtTime--;
+		}
+		if(this.dead) {
+			this.deathTime++;
+			return;
+		}
+		if(input.wasPressed(Key.SPACE)) {
+			if(this.ticks - this.lastSpace <= DOUBLE_TAP) {
+				this.toggleFlying();
+				this.lastSpace = -100;
+			} else {
+				this.lastSpace = this.ticks;
+			}
+		}
+
+		float forward = 0.0;
+		float strafe = 0.0;
+		if(input.held('w') || input.held(Key.UP)) {
+			forward += 1.0;
+		}
+		if(input.held('s') || input.held(Key.DOWN)) {
+			forward -= 1.0;
+		}
+		if(input.held('d') || input.held(Key.RIGHT)) {
+			strafe += 1.0;
+		}
+		if(input.held('a') || input.held(Key.LEFT)) {
+			strafe -= 1.0;
+		}
+		int jump = input.held(Key.SPACE);
+		int shift = input.held(Key.SHIFT);
+		this.sprinting = shift && forward > 0.0 && !this.flying && this.food > 6;
+
+		float speed = this.flying ? (input.held(Key.CONTROL) ? FLY * 2.0 : FLY) : this.inWater ? SWIM : this.sprinting ? SPRINT : WALK;
+		float cos = Math.cos(this.yaw);
+		float sin = Math.sin(this.yaw);
+		float wantX = cos * forward - sin * strafe;
+		float wantZ = sin * forward + cos * strafe;
+		float length = wantX * wantX + wantZ * wantZ;
+		if(length > 1.0) {
+			wantX *= 0.7071;
+			wantZ *= 0.7071;
+		}
+		wantX *= speed;
+		wantZ *= speed;
+
+		if(this.flying) {
+			this.vx += (wantX - this.vx) * 0.2;
+			this.vz += (wantZ - this.vz) * 0.2;
+			float rise = jump ? 0.15 : shift ? -0.15 : 0.0;
+			this.vy += (rise - this.vy) * 0.25;
+		} else if(this.inWater) {
+			this.vx += (wantX - this.vx) * 0.12;
+			this.vz += (wantZ - this.vz) * 0.12;
+			this.vy = (this.vy - GRAVITY * 0.3) * 0.92;
+			if(jump) {
+				this.vy += 0.011;
+			}
+			if(this.vy > 0.08) {
+				this.vy = 0.08;
+			}
+			// swimming up against the shore climbs out
+			if(jump && this.blocked) {
+				this.vy = 0.18;
+			}
+		} else {
+			float control = this.onGround ? 0.25 : 0.06;
+			this.vx += (wantX - this.vx) * control;
+			this.vz += (wantZ - this.vz) * control;
+			this.vy = (this.vy - GRAVITY) * 0.995;
+			if(this.vy < -1.2) {
+				this.vy = -1.2;
+			}
+			if(jump && this.onGround) {
+				this.vy = JUMP;
+				this.exhaustion += this.sprinting ? 0.25 : 0.06;
+			}
+		}
+
+		float startX = this.x;
+		float startZ = this.z;
+		int wasOnGround = this.onGround;
+		this.move(world);
+		float dx = this.x - startX;
+		float dz = this.z - startZ;
+		float moved = Math.abs(dx) + Math.abs(dz);
+		// coming down onto the ground ends flying
+		if(this.flying && this.onGround && shift) {
+			this.flying = false;
+		}
+
+		int feet = world.get(Player.floor(this.x), Player.floor(this.y + 0.4), Player.floor(this.z));
+		this.inWater = feet == Block.WATER;
+		this.eyeInWater = world.get(Player.floor(this.x), Player.floor(this.eyeY()), Player.floor(this.z)) == Block.WATER;
+
+		// falling: from the highest point since the ground, water and flying break it
+		if(this.flying || this.inWater) {
+			this.fallFrom = this.y;
+		} else if(this.onGround) {
+			if(!wasOnGround) {
+				int damage = <int>(this.fallFrom - this.y - 2.5);
+				if(damage > 0) {
+					this.hurt(damage);
+				}
+			}
+			this.fallFrom = this.y;
+		} else if(this.y > this.fallFrom) {
+			this.fallFrom = this.y;
+		}
+
+		// hunger
+		if(!this.flying) {
+			this.exhaustion += moved * (this.sprinting ? 0.12 : this.inWater ? 0.03 : 0.025);
+		}
+		while(this.exhaustion >= 4.0) {
+			this.exhaustion -= 4.0;
+			if(this.food > 0) {
+				this.food--;
+			}
+		}
+		if(this.food >= 18 && this.health < MAX_HEALTH) {
+			if(++this.regenTimer >= 240) {
+				this.regenTimer = 0;
+				this.health++;
+				this.exhaustion += 3.0;
+			}
+		} else {
+			this.regenTimer = 0;
+		}
+		if(this.food == 0) {
+			if(++this.starveTimer >= 240) {
+				this.starveTimer = 0;
+				this.hurt(1);
+			}
+		} else {
+			this.starveTimer = 0;
+		}
+	}
+
+	method hurt(int damage) : void {
+		if(this.dead) {
+			return;
+		}
+		this.health -= damage;
+		this.hurtTime = 12;
+		if(this.health <= 0) {
+			this.health = 0;
+			this.dead = true;
+			this.deathTime = 0;
+		}
+	}
+
+	// eats food worth points, if there is room for it
+	method eat(int points) : int {
+		if(this.dead || this.food >= MAX_FOOD) {
+			return false;
+		}
+		this.food = Math.min(MAX_FOOD, this.food + points);
+		return true;
+	}
+
+	// floor for coordinates that may be a little below 0
+	method floor(float v) : int {
+		int i = <int>v;
+		return v < i ? i - 1 : i;
+	}
+
+	// whether the box with its feet at x, y, z overlaps a solid block or the edge of the world
+	method collides(World world, float x, float y, float z) : int {
+		int x0 = Player.floor(x - HALF_WIDTH);
+		int x1 = Player.floor(x + HALF_WIDTH - 0.0001);
+		int y0 = Player.floor(y);
+		int y1 = Player.floor(y + HEIGHT - 0.0001);
+		int z0 = Player.floor(z - HALF_WIDTH);
+		int z1 = Player.floor(z + HALF_WIDTH - 0.0001);
+		for(int bx = x0; bx <= x1; bx++) {
+			for(int by = y0; by <= y1; by++) {
+				for(int bz = z0; bz <= z1; bz++) {
+					if(world.solid(bx, by, bz)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	// whether the box overlaps the block at bx, by, bz, for not building inside the player
+	method overlaps(int bx, int by, int bz) : int {
+		return bx + 1 > this.x - HALF_WIDTH && bx < this.x + HALF_WIDTH &&
+		       by + 1 > this.y && by < this.y + HEIGHT &&
+		       bz + 1 > this.z - HALF_WIDTH && bz < this.z + HALF_WIDTH;
+	}
+
+	// moves by the velocity in steps of at most 0.4 per axis, so it never passes through a block
+	method move(World world) : void {
+		float vx = this.vx;
+		float vy = this.vy;
+		float vz = this.vz;
+		int steps = 1 + <int>(Math.max(Math.abs(vy), Math.max(Math.abs(vx), Math.abs(vz))) / 0.4);
+		this.onGround = false;
+		this.blocked = false;
+		for(int s = 0; s < steps; s++) {
+			float dy = vy / steps;
+			if(this.collides(world, this.x, this.y + dy, this.z)) {
+				if(dy < 0.0) {
+					this.y = Player.floor(this.y + dy) + 1.0;
+					this.onGround = true;
+				} else {
+					this.y = Player.floor(this.y + HEIGHT + dy) - HEIGHT - 0.0001;
+				}
+				vy = 0.0;
+				this.vy = 0.0;
+			} else {
+				this.y += dy;
+			}
+			float dx = vx / steps;
+			if(this.collides(world, this.x + dx, this.y, this.z)) {
+				this.x = dx > 0.0 ? Player.floor(this.x + HALF_WIDTH + dx) - HALF_WIDTH - 0.0001 : Player.floor(this.x - HALF_WIDTH + dx) + 1.0 + HALF_WIDTH;
+				vx = 0.0;
+				this.vx = 0.0;
+				this.blocked = true;
+			} else {
+				this.x += dx;
+			}
+			float dz = vz / steps;
+			if(this.collides(world, this.x, this.y, this.z + dz)) {
+				this.z = dz > 0.0 ? Player.floor(this.z + HALF_WIDTH + dz) - HALF_WIDTH - 0.0001 : Player.floor(this.z - HALF_WIDTH + dz) + 1.0 + HALF_WIDTH;
+				vz = 0.0;
+				this.vz = 0.0;
+				this.blocked = true;
+			} else {
+				this.z += dz;
+			}
+		}
+		// standing: the ground right under the feet
+		if(!this.onGround && this.vy <= 0.0 && this.collides(world, this.x, this.y - 0.001, this.z)) {
+			this.onGround = true;
+		}
+		if(this.y > World.HEIGHT + 32.0) {
+			this.y = World.HEIGHT + 32.0;
+			this.vy = 0.0;
+		}
+	}
+}

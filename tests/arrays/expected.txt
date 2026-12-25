@@ -1,0 +1,13 @@
+counts: 10 26 4
+fresh: 0 0
+sum of squares: 285
+abcdefghijklmnopqrstuvwxyz
+1.500000
+counter: 5 1 0 k=2
+points[2].y: 21 nulls: 2
+0 
+10 11 
+20 21 22 
+ababcd
+Hey
+Hey

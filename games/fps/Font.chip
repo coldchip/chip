@@ -1,0 +1,109 @@
+/*
+	A 5 x 7 pixel font for ' ' to '_', drawn straight into a framebuffer of
+	0xRRGGBB ints; lower case prints as upper case. Each glyph is 7 rows of
+	5 bits, written as base 32 digits. Numbers are drawn digit by digit, so
+	drawing allocates nothing.
+*/
+class Font {
+	const int WIDTH = 6;     // advance per character, at scale 1
+	const int HEIGHT = 7;
+
+	static int[] rows;
+
+	method init() : void {
+		char[] data = "00000004444404aa00000avaavaa4fke5u4pp248jjcic9mid4400000248884284222480level0044v4400000668000v00000000cc122488gehjlphe4c4444eeh168gvu11e11u26aiv22vgu11heegguhhev124888ehhehheehhf11e0cc0cc00cc0cc8248g84200v0v008421248eh12404ehnlngeehhvhhhuhhuhhuehgggheuhhhhhuvgguggvvggugggehgnhhfhhhvhhhe44444e72222ichikokihggggggvhrllhhhhpljhhhehhhhheuhhugggehhhliduhhukihfgge11uv444444hhhhhhehhhhha4hhhllrhhha4ahhhha4444v1248gve88888egg84211e22222e4ah0000000000v";
+		int[] rows = new int[](data.count);
+		for(int i = 0; i < data.count; i++) {
+			char c = data[i];
+			rows[i] = c <= '9' ? c - '0' : c - 'a' + 10;
+		}
+		Font.rows = rows;
+	}
+
+	method width(char[] text, int scale) : int {
+		return text.count == 0 ? 0 : (text.count * WIDTH - 1) * scale;
+	}
+
+	// one character with its top left corner at x, y, clipped to the framebuffer
+	method glyph(int[] pixels, int width, int height, int x, int y, int c, int color, int scale) : void {
+		if(c >= 'a' && c <= 'z') {
+			c -= 32;
+		}
+		if(c < 32 || c > 95) {
+			c = '?';
+		}
+		int glyph = (c - 32) * HEIGHT;
+		for(int row = 0; row < HEIGHT; row++) {
+			int bits = Font.rows[glyph + row];
+			if(bits == 0) {
+				continue;
+			}
+			for(int column = 0; column < 5; column++) {
+				if((bits >> (4 - column)) & 1) {
+					int px = x + column * scale;
+					int py = y + row * scale;
+					for(int sy = 0; sy < scale; sy++) {
+						if(py + sy < 0 || py + sy >= height) {
+							continue;
+						}
+						int line = (py + sy) * width;
+						for(int sx = 0; sx < scale; sx++) {
+							if(px + sx >= 0 && px + sx < width) {
+								pixels[line + px + sx] = color;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// text with its top left corner at x, y; the x after it
+	method draw(int[] pixels, int width, int height, int x, int y, char[] text, int color, int scale) : int {
+		for(int i = 0; i < text.count; i++) {
+			Font.glyph(pixels, width, height, x, y, text[i], color, scale);
+			x += WIDTH * scale;
+		}
+		return x;
+	}
+
+	// with a dark shadow down and to the right, easier to read on any background
+	method shadow(int[] pixels, int width, int height, int x, int y, char[] text, int color, int scale) : int {
+		Font.draw(pixels, width, height, x + scale, y + scale, text, 0x000000, scale);
+		return Font.draw(pixels, width, height, x, y, text, color, scale);
+	}
+
+	// centered on x
+	method centered(int[] pixels, int width, int height, int x, int y, char[] text, int color, int scale) : void {
+		Font.shadow(pixels, width, height, x - Font.width(text, scale) / 2, y, text, color, scale);
+	}
+
+	// the number of characters of value in decimal
+	method digits(int value) : int {
+		int n = value < 0 ? 2 : 1;
+		for(int v = value < 0 ? -value : value; v >= 10; v /= 10) {
+			n++;
+		}
+		return n;
+	}
+
+	// value in decimal at x, y, shadowed; the x after it
+	method number(int[] pixels, int width, int height, int x, int y, int value, int color, int scale) : int {
+		int n = Font.digits(value);
+		int end = x + n * WIDTH * scale;
+		int at = end;
+		int v = value < 0 ? -value : value;
+		do {
+			at -= WIDTH * scale;
+			int digit = '0' + v % 10;
+			Font.glyph(pixels, width, height, at + scale, y + scale, digit, 0x000000, scale);
+			Font.glyph(pixels, width, height, at, y, digit, color, scale);
+			v /= 10;
+		} while(v > 0);
+		if(value < 0) {
+			Font.glyph(pixels, width, height, x + scale, y + scale, '-', 0x000000, scale);
+			Font.glyph(pixels, width, height, x, y, '-', color, scale);
+		}
+		return end;
+	}
+}

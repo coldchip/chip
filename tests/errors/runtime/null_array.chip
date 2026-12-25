@@ -1,0 +1,13 @@
+// expect: runtime error: null reference
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		char[] s = null;
+		Console.writeln(s.count);
+	}
+}

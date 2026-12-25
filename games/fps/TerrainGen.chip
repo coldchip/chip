@@ -1,0 +1,238 @@
+import Math;
+import Noise;
+import Block;
+import World;
+
+/*
+	Makes the world from a seed: an island in the sea. The height of every
+	column comes from layers of noise:
+
+	- the shape of the island, a circle with a ragged coast, sinking to the
+	  sea floor at the edges of the world, where the sea goes on forever;
+	- rolling hills over all the land, and valleys cut into it, deep enough
+	  in places to hold lakes at sea level;
+	- mountains in some regions, sharp ridges with stone faces and snow
+	  on the peaks.
+
+	Then each column is filled: bedrock at the bottom, stone, a few layers
+	of dirt or sand, and grass, sand, stone, snow or gravel on top, with water
+	up to sea level. Deserts are sand; forests have many trees, plains a few.
+*/
+class TerrainGen {
+	World world;
+	int seed;
+
+	method constructor(World world, int seed) : void {
+		this.world = world;
+		this.seed = seed;
+	}
+
+	// 0.0 below a, 1.0 above b, smooth in between
+	method smoothstep(float a, float b, float x) : float {
+		if(x <= a) {
+			return 0.0;
+		}
+		if(x >= b) {
+			return 1.0;
+		}
+		float t = (x - a) / (b - a);
+		return t * t * (3.0 - 2.0 * t);
+	}
+
+	method noise(int x, int z, float cell, int octaves, int salt) : float {
+		return Noise.fractal(x + 4096.0, z + 4096.0, cell, octaves, this.seed * 131 + salt);
+	}
+
+	// how much of column x, z is land, 0.0 for the open sea to 1.0 inland
+	method land(int x, int z) : float {
+		float dx = (x - World.SIZE / 2) / (World.SIZE / 2.0);
+		float dz = (z - World.SIZE / 2) / (World.SIZE / 2.0);
+		float d = (dx * dx + dz * dz) * (0.7 + 0.6 * this.noise(x, z, 40.0, 2, 1));
+		return 1.0 - this.smoothstep(0.3, 0.8, d);
+	}
+
+	method mountains(int x, int z) : float {
+		return this.smoothstep(0.56, 0.7, this.noise(x, z, 90.0, 2, 2));
+	}
+
+	method height(int x, int z) : int {
+		float land = this.land(x, z);
+		float h = World.SEA - 14.0 + 23.0 * land;
+		h += (this.noise(x, z, 48.0, 4, 3) - 0.5) * 30.0 * land;
+		h -= this.smoothstep(0.6, 0.76, this.noise(x, z, 36.0, 2, 4)) * 12.0 * land;
+		float mountain = this.mountains(x, z) * land;
+		if(mountain > 0.0) {
+			float ridge = 1.0 - Math.abs(2.0 * this.noise(x, z, 28.0, 3, 5) - 1.0);
+			h += mountain * (12.0 + ridge * ridge * 46.0);
+		}
+		h += (Noise.value(x, z, this.seed + 6) - 0.5) * 1.2;
+		int top = <int>h;
+		return top < 4 ? 4 : top > World.HEIGHT - 12 ? World.HEIGHT - 12 : top;
+	}
+
+	method generate() : void {
+		World world = this.world;
+		char[] blocks = world.blocks;
+		int[] heights = new int[](World.SIZE * World.SIZE);
+		for(int z = 0; z < World.SIZE; z++) {
+			for(int x = 0; x < World.SIZE; x++) {
+				heights[z * World.SIZE + x] = this.height(x, z);
+			}
+		}
+		for(int z = 0; z < World.SIZE; z++) {
+			for(int x = 0; x < World.SIZE; x++) {
+				int h = heights[z * World.SIZE + x];
+				int base = world.index(x, 0, z);
+				// the steepest drop to a neighbor: cliffs are bare stone
+				int steep = 0;
+				if(x > 0 && x < World.SIZE - 1 && z > 0 && z < World.SIZE - 1) {
+					steep = Math.max(Math.max(h - heights[z * World.SIZE + x - 1], h - heights[z * World.SIZE + x + 1]),
+					                 Math.max(h - heights[(z - 1) * World.SIZE + x], h - heights[(z + 1) * World.SIZE + x]));
+				}
+				int surface = this.surface(x, z, h, steep);
+				int under = surface == Block.SAND ? Block.SAND : surface == Block.GRAVEL ? Block.GRAVEL : Block.DIRT;
+				int depth = 3 + <int>(Noise.value(x, z, this.seed + 7) * 2.0);
+				if(surface == Block.STONE || surface == Block.SNOW) {
+					depth = 0;
+				}
+				blocks[base] = <char>Block.BEDROCK;
+				for(int y = 1; y < h; y++) {
+					int block = y >= h - depth ? under : Block.STONE;
+					if(y <= 2 && Noise.value(x, y, z, this.seed + 8) < 0.6 - y * 0.2) {
+						block = Block.BEDROCK;
+					}
+					blocks[base + y] = <char>block;
+				}
+				blocks[base + h] = <char>surface;
+				for(int y = h + 1; y <= World.SEA; y++) {
+					blocks[base + y] = <char>Block.WATER;
+				}
+			}
+		}
+		this.plantTrees(heights);
+		world.computeHeights();
+		this.findSpawn(heights);
+	}
+
+	// the block on top of a column of height h
+	method surface(int x, int z, int h, int steep) : int {
+		if(h < World.SEA) {
+			float n = Noise.value(x, z, this.seed + 9);
+			return h > World.SEA - 4 ? Block.SAND : n < 0.3 ? Block.GRAVEL : n < 0.55 ? Block.DIRT : Block.SAND;
+		}
+		if(h <= World.SEA + 1 && this.land(x, z) < 0.97) {
+			return Block.SAND;
+		}
+		if(h > World.SEA + 46 + <int>(Noise.value(x, z, this.seed + 10) * 4.0)) {
+			return Block.SNOW;
+		}
+		if(h > World.SEA + 22 && (steep > 2 || this.mountains(x, z) > 0.5 && h > World.SEA + 30)) {
+			return Block.STONE;
+		}
+		if(this.desert(x, z) && h < World.SEA + 20) {
+			return Block.SAND;
+		}
+		return Block.GRASS;
+	}
+
+	method desert(int x, int z) : int {
+		return this.noise(x, z, 70.0, 2, 11) > 0.64;
+	}
+
+	// oaks: a trunk of 4 to 6 logs under layers of leaves, many in forests, a few on the plains
+	method plantTrees(int[] heights) : void {
+		World world = this.world;
+		for(int z = 3; z < World.SIZE - 3; z++) {
+			for(int x = 3; x < World.SIZE - 3; x++) {
+				int h = heights[z * World.SIZE + x];
+				if(world.get(x, h, z) != Block.GRASS || h > World.HEIGHT - 20) {
+					continue;
+				}
+				float density = this.noise(x, z, 32.0, 2, 12) > 0.56 ? 0.06 : 0.006;
+				if(Noise.value(x, z, this.seed + 13) >= density) {
+					continue;
+				}
+				// not next to another tree
+				int crowded = false;
+				for(int dz = -2; dz <= 2 && !crowded; dz++) {
+					for(int dx = -2; dx <= 2 && !crowded; dx++) {
+						crowded = world.get(x + dx, h + 1, z + dz) == Block.LOG || world.get(x + dx, h + 2, z + dz) == Block.LEAVES;
+					}
+				}
+				if(!crowded) {
+					this.tree(x, h + 1, z, 4 + <int>(Noise.value(x, z, this.seed + 14) * 3.0));
+				}
+			}
+		}
+	}
+
+	method tree(int x, int y, int z, int trunk) : void {
+		World world = this.world;
+		int crown = y + trunk;
+		for(int ly = crown - 2; ly <= crown + 1; ly++) {
+			int radius = ly < crown ? 2 : 1;
+			for(int dz = -radius; dz <= radius; dz++) {
+				for(int dx = -radius; dx <= radius; dx++) {
+					int corner = Math.abs(dx) == radius && Math.abs(dz) == radius;
+					if(corner && (ly == crown + 1 || Noise.value(x + dx, ly, z + dz, this.seed + 15) < 0.5)) {
+						continue;
+					}
+					if(world.get(x + dx, ly, z + dz) == Block.AIR) {
+						world.put(x + dx, ly, z + dz, Block.LEAVES);
+					}
+				}
+			}
+		}
+		for(int ly = y; ly < crown; ly++) {
+			world.put(x, ly, z, Block.LOG);
+		}
+		world.put(x, y - 1, z, Block.DIRT);
+	}
+
+	// grass on flat low land, the nearest to the middle of the island; any grass if there is none
+	method findSpawn(int[] heights) : void {
+		World world = this.world;
+		int center = World.SIZE / 2;
+		for(int pass = 0; pass < 2; pass++) {
+			for(int r = 0; r < World.SIZE / 2 - 3; r++) {
+				for(int dz = -r; dz <= r; dz++) {
+					for(int dx = -r; dx <= r; dx++) {
+						if(Math.max(Math.abs(dx), Math.abs(dz)) != r) {
+							continue;
+						}
+						int x = center + dx;
+						int z = center + dz;
+						int h = heights[z * World.SIZE + x];
+						if(world.top[z * World.SIZE + x] != h || world.get(x, h, z) != Block.GRASS) {
+							continue;
+						}
+						if(pass == 0 && (h < World.SEA + 3 || h > World.SEA + 16 || !this.flat(heights, x, z, h))) {
+							continue;
+						}
+						world.spawnX = x;
+						world.spawnY = h + 1;
+						world.spawnZ = z;
+						return;
+					}
+				}
+			}
+		}
+		world.spawnX = center;
+		world.spawnY = world.ground(center, center);
+		world.spawnZ = center;
+	}
+
+	// whether the land around x, z is within a block of height h, without trees near
+	method flat(int[] heights, int x, int z, int h) : int {
+		for(int dz = -6; dz <= 6; dz++) {
+			for(int dx = -6; dx <= 6; dx++) {
+				int column = (z + dz) * World.SIZE + x + dx;
+				int near = Math.abs(dx) <= 3 && Math.abs(dz) <= 3;
+				if((near && Math.abs(heights[column] - h) > 1) || this.world.top[column] != heights[column]) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+}

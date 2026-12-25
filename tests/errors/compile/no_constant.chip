@@ -1,0 +1,9 @@
+// expect: :7: error: class Main has no constant or static field NOPE (fields need an object)
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		int x = Main.NOPE;
+	}
+}

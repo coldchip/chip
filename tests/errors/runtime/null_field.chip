@@ -1,0 +1,13 @@
+// expect: runtime error: null reference
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		Point p = null;
+		p.x = 1;
+	}
+}

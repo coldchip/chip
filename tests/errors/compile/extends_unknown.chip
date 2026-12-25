@@ -1,0 +1,7 @@
+// expect: :2: error: unknown type Nope
+class A extends Nope {
+}
+class Main {
+	method main() : void {
+	}
+}

@@ -1,0 +1,78 @@
+import String;
+
+class Token {
+	const int IDENTIFIER = 0;
+	const int NUMBER = 1;
+	const int CHAR = 2;
+	const int STRING = 3;
+	const int PUNCTUATION = 4;
+	const int EOF = 5;
+
+	int kind;
+	String text;       // the source text; for strings and chars the decoded value
+	String file;
+	int line;
+
+	method constructor(int kind, String text, String file, int line) : void {
+		this.kind = kind;
+		this.text = text;
+		this.file = file;
+		this.line = line;
+	}
+
+	// an identifier or punctuation spelled s
+	method is(char[] s) : int {
+		return (this.kind == IDENTIFIER || this.kind == PUNCTUATION) && this.text.equals(s);
+	}
+
+	method isName() : int {
+		return this.kind == IDENTIFIER && !Token.isKeyword(this.text);
+	}
+
+	method isKeyword(String s) : int {
+		switch(s.count > 0 ? s.buffer[0] : ' ') {
+			case 'a':
+				return s.equals("asm");
+			case 'b':
+				return s.equals("break");
+			case 'c':
+				return s.equals("case") || s.equals("class") || s.equals("const") || s.equals("continue");
+			case 'd':
+				return s.equals("default") || s.equals("do");
+			case 'e':
+				return s.equals("else") || s.equals("extends");
+			case 'f':
+				return s.equals("false") || s.equals("for");
+			case 'i':
+				return s.equals("if") || s.equals("import") || s.equals("instanceof");
+			case 'm':
+				return s.equals("method");
+			case 'n':
+				return s.equals("new") || s.equals("null");
+			case 'o':
+				return s.equals("operator");
+			case 'r':
+				return s.equals("return");
+			case 's':
+				return s.equals("static") || s.equals("super") || s.equals("switch") || s.equals("syscall");
+			case 't':
+				return s.equals("true");
+			case 'w':
+				return s.equals("while");
+		}
+		return 0;
+	}
+
+	// how errors show the token
+	method describe() : String {
+		switch(this.kind) {
+			case EOF:
+				return new String("end of file");
+			case STRING:
+				return new String("string literal");
+			case CHAR:
+				return new String("character literal");
+		}
+		return this.text;
+	}
+}

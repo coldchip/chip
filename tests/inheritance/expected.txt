@@ -1,0 +1,22 @@
+rectangle has area 6
+a square has area 16
+circle has area 3
+point has area 0
+created: 4
+largest: square
+1
+1
+0
+8
+0
+1
+a rectangle
+a rectangle
+a shape
+16
+20
+10
+125
+15
+2
+1

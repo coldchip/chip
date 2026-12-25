@@ -1,0 +1,272 @@
+import Block;
+
+/*
+	The world: 256 x 256 columns of 128 blocks, a byte each, in one char[].
+	y is up. A block's index is PAD + (z << 15 | x << 7 | y), so the blocks
+	of a column are next to each other; PAD is an empty margin before and
+	after them, so that looking at the neighbors of a block at the edge of
+	the world stays inside the array.
+
+	For the ray tracer the world keeps the height of every column, the
+	highest block in it that is not air, and the top of every tile of 8 x 8
+	columns: a ray above the top of a tile cannot hit anything in it and
+	crosses it in one step.
+*/
+class World {
+	const int SIZE = 256;
+	const int HEIGHT = 128;
+	const int SEA = 40;            // the sea and the lakes fill up to this height
+	const int TILE_SHIFT = 3;      // tiles of 8 x 8 columns
+	const int TILES = 32;          // SIZE >> TILE_SHIFT across
+	const int PAD = 65536;
+	const int VOLUME = 8388608;    // SIZE * SIZE * HEIGHT
+	const int STRIDE_X = 128;
+	const int STRIDE_Z = 32768;
+	const int FLOOD_LIMIT = 1024;
+
+	char[] blocks;
+	int[] top;         // per column z * SIZE + x: the highest y that is not air
+	int[] tileTop;     // per tile: 1 + the highest top in it
+	int maxTop;        // 1 + the highest top of all
+
+	int spawnX;
+	int spawnY;
+	int spawnZ;
+
+	// the block raycast() found and the side of it the ray came in by
+	int hitX;
+	int hitY;
+	int hitZ;
+	int hitFace;
+
+	int[] flooding;
+
+	method constructor() : void {
+		this.blocks = new char[](VOLUME + 2 * PAD);
+		this.top = new int[](SIZE * SIZE);
+		this.tileTop = new int[](TILES * TILES);
+		this.flooding = new int[](FLOOD_LIMIT * 3);
+	}
+
+	method index(int x, int y, int z) : int {
+		return PAD + (z << 15 | x << 7 | y);
+	}
+
+	method inside(int x, int y, int z) : int {
+		return x >= 0 && x < SIZE && z >= 0 && z < SIZE && y >= 0 && y < HEIGHT;
+	}
+
+	// the block at x, y, z: bedrock below the world, air above and around it
+	method get(int x, int y, int z) : int {
+		if(y < 0) {
+			return Block.BEDROCK;
+		}
+		if(y >= HEIGHT || x < 0 || x >= SIZE || z < 0 || z >= SIZE) {
+			return Block.AIR;
+		}
+		return this.blocks[PAD + (z << 15 | x << 7 | y)];
+	}
+
+	// whether the player bumps into x, y, z: solid blocks, and the edges of the world are walls
+	method solid(int x, int y, int z) : int {
+		if(x < 0 || x >= SIZE || z < 0 || z >= SIZE || y < 0) {
+			return true;
+		}
+		if(y >= HEIGHT) {
+			return false;
+		}
+		return Block.solid[this.blocks[PAD + (z << 15 | x << 7 | y)]];
+	}
+
+	// writes a block without keeping the heights up to date, for making the terrain
+	method put(int x, int y, int z, int block) : void {
+		if(this.inside(x, y, z)) {
+			this.blocks[PAD + (z << 15 | x << 7 | y)] = <char>block;
+		}
+	}
+
+	method set(int x, int y, int z, int block) : void {
+		if(!this.inside(x, y, z)) {
+			return;
+		}
+		this.blocks[PAD + (z << 15 | x << 7 | y)] = <char>block;
+		int column = z * SIZE + x;
+		int old = this.top[column];
+		if(block != Block.AIR && y > old) {
+			this.top[column] = y;
+		} else if(block == Block.AIR && y == old) {
+			this.columnTop(x, z);
+		}
+		if(this.top[column] != old) {
+			this.updateTile(x >> TILE_SHIFT, z >> TILE_SHIFT);
+		}
+	}
+
+	// the top of column x, z from its blocks
+	method columnTop(int x, int z) : void {
+		int base = PAD + (z << 15 | x << 7);
+		int y = HEIGHT - 1;
+		while(y > 0 && this.blocks[base + y] == Block.AIR) {
+			y--;
+		}
+		this.top[z * SIZE + x] = y;
+	}
+
+	method updateTile(int tx, int tz) : void {
+		int highest = 0;
+		for(int z = tz << TILE_SHIFT; z < (tz + 1) << TILE_SHIFT; z++) {
+			for(int x = tx << TILE_SHIFT; x < (tx + 1) << TILE_SHIFT; x++) {
+				if(this.top[z * SIZE + x] > highest) {
+					highest = this.top[z * SIZE + x];
+				}
+			}
+		}
+		int old = this.tileTop[tz * TILES + tx];
+		this.tileTop[tz * TILES + tx] = highest + 1;
+		if(highest + 1 > this.maxTop) {
+			this.maxTop = highest + 1;
+		} else if(old == this.maxTop && highest + 1 < old) {
+			int most = 0;
+			for(int i = 0; i < TILES * TILES; i++) {
+				if(this.tileTop[i] > most) {
+					most = this.tileTop[i];
+				}
+			}
+			this.maxTop = most;
+		}
+	}
+
+	// the heights of every column and tile, after the terrain is made
+	method computeHeights() : void {
+		for(int z = 0; z < SIZE; z++) {
+			for(int x = 0; x < SIZE; x++) {
+				this.columnTop(x, z);
+			}
+		}
+		for(int tz = 0; tz < TILES; tz++) {
+			for(int tx = 0; tx < TILES; tx++) {
+				this.updateTile(tx, tz);
+			}
+		}
+	}
+
+	/*
+		The first block along the ray from x, y, z in direction dx, dy, dz
+		(of length 1) within reach that is not air or water, by the voxel
+		walk of Amanatides and Woo; false if there is none. It sets hitX,
+		hitY, hitZ and hitFace, the side of the block the ray came in by.
+	*/
+	method raycast(float x, float y, float z, float dx, float dy, float dz, float reach) : int {
+		int cx = <int>x;
+		int cy = <int>y;
+		int cz = <int>z;
+		int stepX = dx > 0.0 ? 1 : -1;
+		int stepY = dy > 0.0 ? 1 : -1;
+		int stepZ = dz > 0.0 ? 1 : -1;
+		float far = 1000000.0;
+		float deltaX = dx != 0.0 ? stepX / dx : far;
+		float deltaY = dy != 0.0 ? stepY / dy : far;
+		float deltaZ = dz != 0.0 ? stepZ / dz : far;
+		float nextX = dx != 0.0 ? (dx > 0.0 ? cx + 1 - x : x - cx) * deltaX : far;
+		float nextY = dy != 0.0 ? (dy > 0.0 ? cy + 1 - y : y - cy) * deltaY : far;
+		float nextZ = dz != 0.0 ? (dz > 0.0 ? cz + 1 - z : z - cz) * deltaZ : far;
+		for(;;) {
+			int face;
+			if(nextX < nextY && nextX < nextZ) {
+				if(nextX > reach) {
+					return false;
+				}
+				cx += stepX;
+				nextX += deltaX;
+				face = stepX > 0 ? Block.WEST : Block.EAST;
+			} else if(nextY < nextZ) {
+				if(nextY > reach) {
+					return false;
+				}
+				cy += stepY;
+				nextY += deltaY;
+				face = stepY > 0 ? Block.BOTTOM : Block.TOP;
+			} else {
+				if(nextZ > reach) {
+					return false;
+				}
+				cz += stepZ;
+				nextZ += deltaZ;
+				face = stepZ > 0 ? Block.NORTH : Block.SOUTH;
+			}
+			if(!this.inside(cx, cy, cz)) {
+				return false;
+			}
+			int block = this.get(cx, cy, cz);
+			if(block != Block.AIR && block != Block.WATER) {
+				this.hitX = cx;
+				this.hitY = cy;
+				this.hitZ = cz;
+				this.hitFace = face;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// the step from a block to its neighbor on a side
+	method faceX(int face) : int {
+		return face == Block.WEST ? -1 : face == Block.EAST ? 1 : 0;
+	}
+
+	method faceY(int face) : int {
+		return face == Block.BOTTOM ? -1 : face == Block.TOP ? 1 : 0;
+	}
+
+	method faceZ(int face) : int {
+		return face == Block.NORTH ? -1 : face == Block.SOUTH ? 1 : 0;
+	}
+
+	method nextToWater(int x, int y, int z) : int {
+		return this.get(x - 1, y, z) == Block.WATER || this.get(x + 1, y, z) == Block.WATER ||
+		       this.get(x, y, z - 1) == Block.WATER || this.get(x, y, z + 1) == Block.WATER ||
+		       this.get(x, y + 1, z) == Block.WATER;
+	}
+
+	/*
+		After the block at x, y, z is taken away: if it is next to water
+		and no higher than the sea, water flows in, and on into the air
+		beside and below, up to FLOOD_LIMIT blocks at a time.
+	*/
+	method flood(int x, int y, int z) : void {
+		if(y > SEA || !this.nextToWater(x, y, z)) {
+			return;
+		}
+		int[] queue = this.flooding;
+		int head = 0;
+		int tail = 0;
+		this.set(x, y, z, Block.WATER);
+		queue[0] = x;
+		queue[1] = y;
+		queue[2] = z;
+		tail = 1;
+		while(head < tail) {
+			int qx = queue[head * 3];
+			int qy = queue[head * 3 + 1];
+			int qz = queue[head * 3 + 2];
+			head++;
+			for(int k = 0; k < 5; k++) {
+				int nx = qx + (k == 0 ? -1 : k == 1 ? 1 : 0);
+				int ny = qy - (k == 4 ? 1 : 0);
+				int nz = qz + (k == 2 ? -1 : k == 3 ? 1 : 0);
+				if(tail < FLOOD_LIMIT && this.inside(nx, ny, nz) && this.get(nx, ny, nz) == Block.AIR) {
+					this.set(nx, ny, nz, Block.WATER);
+					queue[tail * 3] = nx;
+					queue[tail * 3 + 1] = ny;
+					queue[tail * 3 + 2] = nz;
+					tail++;
+				}
+			}
+		}
+	}
+
+	// the first block above the ground at x, z: where a player can stand
+	method ground(int x, int z) : int {
+		return this.top[z * SIZE + x] + 1;
+	}
+}

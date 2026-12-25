@@ -1,35 +1,53 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include "chip.h"
 
-char *strdup(const char *s) {
-	size_t len = strlen(s) + 1;
-	void *new = malloc(len);
-	if (new == NULL) {
-		return NULL;
-	}
-	return (char *) memcpy(new, s, len);
+static _Noreturn void out_of_memory(void) {
+	fprintf(stderr, "error: out of memory\n");
+	exit(1);
 }
 
-char *read_file(char *file) {
-	FILE *infp = fopen(file, "rb");
-	if(!infp) {
-		printf("Cannot open %s\n", file);
-		exit(0);
+void *xmalloc(size_t size) {
+	void *pointer = malloc(size ? size : 1);
+	if(!pointer) {
+		out_of_memory();
 	}
+	return pointer;
+}
 
-	fseek(infp, 0, SEEK_END);
-	long fsize = ftell(infp);
-	char *p = malloc(fsize + 1);
-	fseek(infp, 0, SEEK_SET);
-
-	if(fread(p, 1, fsize, infp) != fsize) {
-		printf("unable to load file\n");
-		exit(1);
+void *xcalloc(size_t count, size_t size) {
+	void *pointer = calloc(count ? count : 1, size ? size : 1);
+	if(!pointer) {
+		out_of_memory();
 	}
-	fclose(infp);
-	*(p + fsize) = '\0';
+	return pointer;
+}
 
-	return p;
+void *xrealloc(void *pointer, size_t size) {
+	pointer = realloc(pointer, size ? size : 1);
+	if(!pointer) {
+		out_of_memory();
+	}
+	return pointer;
+}
+
+char *xstrdup(const char *s) {
+	size_t length = strlen(s) + 1;
+	return memcpy(xmalloc(length), s, length);
+}
+
+void chip_error(const char *format, ...) {
+	va_list args;
+
+	fflush(stdout);
+	fprintf(stderr, "error: ");
+
+	va_start(args, format);
+	vfprintf(stderr, format, args);
+	va_end(args);
+
+	fprintf(stderr, "\n");
+	exit(1);
 }

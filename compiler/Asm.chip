@@ -1,0 +1,294 @@
+import String;
+import Convert;
+import Vector;
+import Token;
+import Opcode;
+import Code;
+import Errors;
+
+/*
+	asm("instructions", operands...) : type puts bytecode in an expression,
+	like C's __asm__:
+
+	    asm("add $0, $1, $2", a, b) : int
+	    asm("mv $0, $1", x) : int                  the IEEE 754 bits of the float x
+	    asm("li $0, 0; again: addi $0, $0, 1; blt $0, $1, again", n) : int
+
+	The instructions are written the way chip disasm prints them and are
+	separated by ';' or newlines. $1, $2, ... are consecutive registers
+	holding the operands, and $0 is the register of the result, which the
+	instructions have to write, unless the type is void. A label is a name
+	and a ':' in front of an instruction, and is local to the asm.
+
+	The operands of an instruction can be registers, immediates, labels,
+	syscall numbers and the array kinds bytes and slots. Instructions that
+	name methods, classes, fields, static fields or strings are not
+	available: their numbers are the compiler's.
+
+	The instructions are parsed into ones whose register operands are
+	operand numbers and whose labels are numbers local to the asm; LABEL
+	marks the place of a label. The code generator maps both to its own.
+*/
+class Asm {
+	const int LABEL = -1;
+
+	Token token;            // the asm, for errors
+	char[] text;
+	int length;
+	int pos;
+	int noperands;          // $1 to $noperands
+	int result;             // whether there is a $0
+	Vector<String> labels;  // the names of the labels, by number
+	IntVector defined;      // whether each label has its place
+	Vector<Instruction> code;
+
+	method parse(Token token, String text, int noperands, int result) : Vector<Instruction> {
+		this.token = token;
+		this.text = text.buffer;
+		this.length = text.count;
+		this.noperands = noperands;
+		this.result = result;
+		this.labels = new Vector<String>();
+		this.defined = new IntVector();
+		this.code = new Vector<Instruction>();
+
+		while(this.pos < this.length) {
+			line();
+			if(this.pos < this.length) {
+				this.pos++;      // the ';' or newline
+			}
+		}
+		for(int l = 0; l < this.labels.size(); l++) {
+			if(!this.defined.get(l)) {
+				error(new String("label ") + this.labels.get(l) + " is not defined");
+			}
+		}
+		return this.code;
+	}
+
+	method error(String message) : void {
+		Errors.at(this.token, new String("asm: ") + message);
+	}
+
+	method error(char[] message) : void {
+		error(new String(message));
+	}
+
+	/*
+		characters
+	*/
+
+	method peek() : char {
+		return this.pos < this.length ? this.text[this.pos] : '\n';
+	}
+
+	method skipSpaces() : void {
+		while(this.pos < this.length && (peek() == ' ' || peek() == '\t' || peek() == '\r')) {
+			this.pos++;
+		}
+	}
+
+	method atEnd() : int {
+		skipSpaces();
+		return peek() == '\n' || peek() == ';';
+	}
+
+	method isNameChar(char c) : int {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+	}
+
+	// a name, a number or $n, as written
+	method word() : String {
+		skipSpaces();
+		int start = this.pos;
+		if(peek() == '$' || peek() == '-') {
+			this.pos++;
+		}
+		while(this.pos < this.length && isNameChar(peek())) {
+			this.pos++;
+		}
+		return new String(this.text, start, this.pos - start);
+	}
+
+	/*
+		instructions
+	*/
+
+	// labels, then an instruction, up to the next ';' or newline
+	method line() : void {
+		for(;;) {
+			if(atEnd()) {
+				return;
+			}
+			String name = word();
+			if(name.count == 0) {
+				error(new String("unexpected '") + peek() + "'");
+			}
+			skipSpaces();
+			if(peek() != ':') {
+				instruction(name);
+				return;
+			}
+			this.pos++;
+			int label = labelNumber(name);
+			if(this.defined.get(label)) {
+				error(new String("label ") + name + " is defined twice");
+			}
+			this.defined.set(label, 1);
+			this.code.add(new Instruction(LABEL, label, 0, 0));
+		}
+	}
+
+	method instruction(String mnemonic) : void {
+		int op = Opcode.find(mnemonic);
+		if(op < 0) {
+			error(new String("unknown instruction ") + mnemonic);
+		}
+		char[] format = Opcode.format(op);
+		Instruction added = new Instruction(op, 0, 0, 0);
+
+		for(int n = 0; n < format.count; n++) {
+			if(n > 0) {
+				skipSpaces();
+				if(peek() != ',') {
+					error(mnemonic + " takes " + format.count + " operands");
+				}
+				this.pos++;
+			}
+			if(atEnd()) {
+				error(mnemonic + " takes " + format.count + " operands");
+			}
+			String operand = word();
+			switch(format[n]) {
+				case 'd', 'r', 'b':
+					added.args[n] = register(mnemonic, operand);
+				case 'i':
+					added.args[n] = number(mnemonic, operand);
+				case 'y':
+					added.args[n] = syscallNumber(added, operand);
+				case 'a':
+					added.args[n] = arrayKind(operand);
+				case 'l':
+					added.label = labelNumber(operand);
+				default:
+					error(mnemonic + " is not available, it names " + named(format[n]) + " by the compiler's number");
+			}
+		}
+		if(!atEnd()) {
+			error(mnemonic + " takes " + format.count + " operands");
+		}
+		this.code.add(added);
+	}
+
+	// what an operand letter of the formats that asm leaves out names
+	method named(char letter) : char[] {
+		switch(letter) {
+			case 'm':
+				return "a method";
+			case 'c':
+				return "a class";
+			case 'k':
+				return "a string";
+			case 'f':
+				return "a field";
+			case 's':
+				return "a static field";
+		}
+		return "a jump table";
+	}
+
+	method register(String mnemonic, String operand) : int {
+		if(operand.count < 2 || operand.buffer[0] != '$' || !isDigits(operand, 1)) {
+			error(mnemonic + " needs a register $n, not '" + operand + "'");
+		}
+		int n = Convert.integer(operand.substring(1, operand.count));
+		if(n == 0 && !this.result) {
+			error("$0 is the result, and the type is void");
+		}
+		if(n > this.noperands) {
+			error(new String("$") + n + " is not an operand, there are " + this.noperands);
+		}
+		return n;
+	}
+
+	method isDigits(String s, int from) : int {
+		for(int i = from; i < s.count; i++) {
+			if(s.buffer[i] < '0' || s.buffer[i] > '9') {
+				return 0;
+			}
+		}
+		return s.count > from;
+	}
+
+	// decimal or 0x hexadecimal, maybe negative
+	method number(String mnemonic, String operand) : int {
+		int negative = operand.count > 0 && operand.buffer[0] == '-';
+		String digits = negative ? operand.substring(1, operand.count) : operand;
+		int value = 0;
+		if(digits.count > 2 && digits.buffer[0] == '0' && digits.buffer[1] == 'x') {
+			for(int i = 2; i < digits.count; i++) {
+				int digit = hexDigit(digits.buffer[i]);
+				if(digit < 0) {
+					error(mnemonic + " needs a number, not '" + operand + "'");
+				}
+				value = value * 16 + digit;
+			}
+		} else if(isDigits(digits, 0)) {
+			value = Convert.integer(digits);
+		} else {
+			error(mnemonic + " needs a number, not '" + operand + "'");
+		}
+		return negative ? -value : value;
+	}
+
+	method hexDigit(char c) : int {
+		if(c >= '0' && c <= '9') {
+			return c - '0';
+		}
+		if(c >= 'a' && c <= 'f') {
+			return c - 'a' + 10;
+		}
+		if(c >= 'A' && c <= 'F') {
+			return c - 'A' + 10;
+		}
+		return -1;
+	}
+
+	// syscall b, n: its arguments are operands from b on
+	method syscallNumber(Instruction call, String operand) : int {
+		int number = number(new String("syscall"), operand);
+		int argc = Opcode.syscallArgs(number);
+		if(argc < 0) {
+			error(new String("unknown syscall ") + number);
+		}
+		if(call.args[0] + argc - 1 > this.noperands) {
+			error(new String("syscall ") + number + " takes " + argc + " arguments, from $" + call.args[0] + " on");
+		}
+		return number;
+	}
+
+	method arrayKind(String operand) : int {
+		if(operand.equals("bytes")) {
+			return Opcode.ARRAY_BYTES;
+		}
+		if(operand.equals("slots")) {
+			return Opcode.ARRAY_SLOTS;
+		}
+		error(new String("newarray needs bytes or slots, not '") + operand + "'");
+		return 0;
+	}
+
+	method labelNumber(String name) : int {
+		if(name.count == 0 || !isNameChar(name.buffer[0]) || (name.buffer[0] >= '0' && name.buffer[0] <= '9')) {
+			error(new String("expected a label but found '") + name + "'");
+		}
+		for(int l = 0; l < this.labels.size(); l++) {
+			if(this.labels.get(l).equals(name)) {
+				return l;
+			}
+		}
+		this.labels.add(name);
+		this.defined.add(0);
+		return this.labels.size() - 1;
+	}
+}

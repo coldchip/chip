@@ -1,0 +1,12 @@
+// expect: :9: error: continue outside of a loop
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		switch(1) {
+			case 1:
+				continue;
+		}
+	}
+}

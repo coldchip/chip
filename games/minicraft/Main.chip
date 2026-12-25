@@ -1,0 +1,206 @@
+import Console;
+import Convert;
+import File;
+import String;
+import System;
+import Window;
+import Screen;
+import Game;
+import Player;
+import LevelGen;
+import Tile;
+import Level;
+import Item;
+import Resource;
+import Crafting;
+
+/*
+	Minicraft by Markus Persson (Notch), made for Ludum Dare 22 in
+	December 2011, ported from Java to Chip.
+
+	    minicraft                          plays in a window
+	    minicraft --test <script> [file]   plays without a window, see test()
+*/
+class Main {
+	method main() : void {
+		Tile.init();
+		ToolType.init();
+		LevelGen.init();
+		Crafting.init();
+
+		SpriteSheet sheet = SpriteSheet.load();
+		if(sheet == null) {
+			Console.error("minicraft: cannot find icons.png, it belongs next to the game\n");
+			System.exit(1);
+		}
+
+		Game game = new Game();
+		if(System.argc() >= 2 && System.arg(0).equals("--test")) {
+			Main.test(game, sheet, System.arg(1), System.argc() >= 3 ? System.arg(2) : null);
+			return;
+		}
+		if(System.argc() > 0) {
+			Console.error("usage: minicraft [--test <script> [<frame.ppm>]]\n");
+			System.exit(2);
+		}
+
+		if(!Window.open("Minicraft", Game.WIDTH, Game.HEIGHT, Game.SCALE)) {
+			System.exit(1);
+		}
+		game.init(sheet);
+		game.run();
+		Window.close();
+	}
+
+	/*
+		Plays a script of keys and prints the state every 60 ticks, with a
+		checksum of the frame; the last frame can be saved as a PPM image.
+		The script is a list of a number of ticks and a key held during
+		them: u d l r for the arrows, c to attack, x for the menu and . for
+		none, like "60. 1c 20r". Two commands help to test the rest of the
+		game: > and < put the player on the nearest stairs down or up, $
+		gives 30 of every resource. Together with CHIP_RANDOM_SEED a script
+		makes a game repeatable.
+	*/
+	method test(Game game, SpriteSheet sheet, String script, String frame) : void {
+		game.init(sheet);
+
+		int ticks = 0;
+		for(int i = 0; i < script.count; ) {
+			int count = 0;
+			while(i < script.count && script.buffer[i] >= '0' && script.buffer[i] <= '9') {
+				count = count * 10 + script.buffer[i++] - '0';
+			}
+			if(i == script.count) {
+				break;
+			}
+			char command = script.buffer[i++];
+			if(command == '>' || command == '<') {
+				Main.warp(game, command == '>' ? Tile.stairsDown : Tile.stairsUp);
+			}
+			if(command == '$') {
+				Main.giveResources(game.player);
+			}
+			int key = Main.key(command);
+			if(count == 0) {
+				count = 1;
+			}
+
+			if(key != 0) {
+				game.input.toggle(key, true);
+			}
+			for(int t = 0; t < count; t++) {
+				game.tick();
+				ticks++;
+				if(ticks % 60 == 0) {
+					Main.report(game, ticks);
+				}
+			}
+			if(key != 0) {
+				game.input.toggle(key, false);
+			}
+			while(i < script.count && script.buffer[i] == ' ') {
+				i++;
+			}
+		}
+		Main.report(game, ticks);
+
+		if(frame != null && !Main.writePpm(frame, game.pixels, Game.WIDTH, Game.HEIGHT)) {
+			Console.error(new String("minicraft: cannot write ") + frame + "\n");
+			System.exit(1);
+		}
+	}
+
+	method key(char c) : int {
+		switch(c) {
+			case 'u':
+				return Key.UP;
+			case 'd':
+				return Key.DOWN;
+			case 'l':
+				return Key.LEFT;
+			case 'r':
+				return Key.RIGHT;
+			case 'c':
+				return 'c';
+			case 'x':
+				return 'x';
+		}
+		return 0;
+	}
+
+	// moves the player onto the nearest tile of a kind, if there is one
+	method warp(Game game, Tile stairs) : void {
+		Level level = game.level;
+		Player player = game.player;
+		int best = -1;
+		int bestDistance = 0;
+		for(int y = 0; y < level.h; y++) {
+			for(int x = 0; x < level.w; x++) {
+				int xd = x - (player.x >> 4);
+				int yd = y - (player.y >> 4);
+				if(level.getTile(x, y) == stairs && (best < 0 || xd * xd + yd * yd < bestDistance)) {
+					best = x + y * level.w;
+					bestDistance = xd * xd + yd * yd;
+				}
+			}
+		}
+		if(best >= 0) {
+			level.remove(player);
+			player.x = best % level.w * 16 + 8;
+			player.y = best / level.w * 16 + 8;
+			level.add(player);
+		}
+	}
+
+	method giveResources(Player player) : void {
+		Resource[] all = new Resource[](21);
+		all[0] = Resource.wood;
+		all[1] = Resource.stone;
+		all[2] = Resource.flower;
+		all[3] = Resource.acorn;
+		all[4] = Resource.dirt;
+		all[5] = Resource.sand;
+		all[6] = Resource.cactusFlower;
+		all[7] = Resource.seeds;
+		all[8] = Resource.wheat;
+		all[9] = Resource.bread;
+		all[10] = Resource.apple;
+		all[11] = Resource.coal;
+		all[12] = Resource.ironOre;
+		all[13] = Resource.goldOre;
+		all[14] = Resource.ironIngot;
+		all[15] = Resource.goldIngot;
+		all[16] = Resource.slime;
+		all[17] = Resource.glass;
+		all[18] = Resource.cloth;
+		all[19] = Resource.cloud;
+		all[20] = Resource.gem;
+		for(int i = 0; i < all.count; i++) {
+			player.inventory.add(new ResourceItem(all[i], 30));
+		}
+	}
+
+	// renders the frame and prints the time, the player and a checksum of the frame
+	method report(Game game, int ticks) : void {
+		game.render();
+		int hash = 0;
+		for(int i = 0; i < game.pixels.count; i++) {
+			hash = (hash * 31 + game.pixels[i]) & 0xffffffff;
+		}
+		Player player = game.player;
+		Console.writeln(new String("tick ") + ticks + ": level " + game.currentLevel + ", player at " + player.x + "," + player.y +
+		                ", health " + player.health + ", stamina " + player.stamina + ", score " + player.score +
+		                ", " + game.level.entities.size() + " entities, frame " + Convert.string(hash, 16));
+	}
+
+	method writePpm(String path, int[] pixels, int width, int height) : int {
+		String out = new String("P6\n") + width + " " + height + "\n255\n";
+		for(int i = 0; i < width * height; i++) {
+			out.append(<char>(pixels[i] >> 16));
+			out.append(<char>(pixels[i] >> 8));
+			out.append(<char>pixels[i]);
+		}
+		return File.write(path, out.buffer, out.count);
+	}
+}

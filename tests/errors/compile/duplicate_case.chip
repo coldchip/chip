@@ -1,0 +1,13 @@
+// expect: :10: error: duplicate case value 2
+import Console;
+import Vector;
+
+class Main {
+	const int TWO = 2;
+	method main() : void {
+		switch(1) {
+			case 1, 2:
+			case TWO:
+		}
+	}
+}

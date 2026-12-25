@@ -1,0 +1,14 @@
+// expect: :8: error: super can only call methods, as in super.name(...) and super(...)
+class A {
+	int x;
+}
+
+class B extends A {
+	method get() : int {
+		return super.x;
+	}
+}
+class Main {
+	method main() : void {
+	}
+}

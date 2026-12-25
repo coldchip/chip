@@ -1,0 +1,11 @@
+// expect: :6: error: class A cannot extend the generic class Box<Main>
+class Box<T> {
+	T item;
+}
+
+class A extends Box<Main> {
+}
+class Main {
+	method main() : void {
+	}
+}

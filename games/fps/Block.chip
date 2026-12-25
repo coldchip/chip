@@ -1,0 +1,99 @@
+import Textures;
+
+/*
+	The kinds of blocks and items. A block is one byte of the world. An
+	item is what an inventory slot holds: every block but air, water and
+	bedrock is also an item, and an apple is an item that is not a block.
+*/
+class Block {
+	const int AIR = 0;
+	const int GRASS = 1;
+	const int DIRT = 2;
+	const int STONE = 3;
+	const int COBBLESTONE = 4;
+	const int SAND = 5;
+	const int GRAVEL = 6;
+	const int LOG = 7;
+	const int LEAVES = 8;
+	const int PLANKS = 9;
+	const int GLASS = 10;
+	const int BRICK = 11;
+	const int SNOW = 12;
+	const int BEDROCK = 13;
+	const int WATER = 14;
+	const int BLOCKS = 15;
+
+	// items that are not blocks
+	const int APPLE = 15;
+	const int ITEMS = 16;
+
+	// the sides of a block, as a ray enters it or a new block goes against it
+	const int WEST = 0;     // -x
+	const int EAST = 1;     // +x
+	const int BOTTOM = 2;   // -y
+	const int TOP = 3;      // +y
+	const int NORTH = 4;    // -z
+	const int SOUTH = 5;    // +z
+
+	static int[] faceTexture;   // [block * 6 + face]: the texture on that side
+	static int[] breakTicks;    // ticks of mining it takes; 0 if it cannot be mined
+	static int[] drop;          // the item mining it gives, AIR for none
+	static char[] solid;        // the player cannot walk through it
+	static char[] occluder;     // darkens the corners of the blocks next to it (ambient occlusion)
+	static int[] food;          // hunger points eating the item gives back
+	static char[][] names;
+
+	method init() : void {
+		Block.faceTexture = new int[](BLOCKS * 6);
+		Block.breakTicks = new int[](BLOCKS);
+		Block.drop = new int[](BLOCKS);
+		Block.solid = new char[](BLOCKS);
+		Block.occluder = new char[](BLOCKS);
+		Block.food = new int[](ITEMS);
+		Block.names = new char[][](ITEMS);
+
+		Block.define(GRASS, "Grass", Textures.GRASS_SIDE, Textures.GRASS_TOP, Textures.DIRT, 18, DIRT);
+		Block.define(DIRT, "Dirt", Textures.DIRT, Textures.DIRT, Textures.DIRT, 16, DIRT);
+		Block.define(STONE, "Stone", Textures.STONE, Textures.STONE, Textures.STONE, 45, COBBLESTONE);
+		Block.define(COBBLESTONE, "Cobblestone", Textures.COBBLESTONE, Textures.COBBLESTONE, Textures.COBBLESTONE, 50, COBBLESTONE);
+		Block.define(SAND, "Sand", Textures.SAND, Textures.SAND, Textures.SAND, 15, SAND);
+		Block.define(GRAVEL, "Gravel", Textures.GRAVEL, Textures.GRAVEL, Textures.GRAVEL, 18, GRAVEL);
+		Block.define(LOG, "Log", Textures.LOG_SIDE, Textures.LOG_TOP, Textures.LOG_TOP, 36, LOG);
+		Block.define(LEAVES, "Leaves", Textures.LEAVES, Textures.LEAVES, Textures.LEAVES, 6, AIR);
+		Block.define(PLANKS, "Planks", Textures.PLANKS, Textures.PLANKS, Textures.PLANKS, 30, PLANKS);
+		Block.define(GLASS, "Glass", Textures.GLASS, Textures.GLASS, Textures.GLASS, 9, GLASS);
+		Block.define(BRICK, "Bricks", Textures.BRICK, Textures.BRICK, Textures.BRICK, 50, BRICK);
+		Block.define(SNOW, "Snow", Textures.SNOW_SIDE, Textures.SNOW, Textures.STONE, 12, SNOW);
+		Block.define(BEDROCK, "Bedrock", Textures.BEDROCK, Textures.BEDROCK, Textures.BEDROCK, 0, AIR);
+		Block.define(WATER, "Water", Textures.WATER, Textures.WATER, Textures.WATER, 0, AIR);
+		Block.solid[WATER] = false;
+		Block.occluder[WATER] = false;
+		Block.occluder[GLASS] = false;
+
+		Block.names[AIR] = "";
+		Block.names[APPLE] = "Apple";
+		Block.food[APPLE] = 4;
+	}
+
+	method define(int block, char[] name, int side, int top, int bottom, int ticks, int drop) : void {
+		for(int face = 0; face < 6; face++) {
+			Block.faceTexture[block * 6 + face] = side;
+		}
+		Block.faceTexture[block * 6 + TOP] = top;
+		Block.faceTexture[block * 6 + BOTTOM] = bottom;
+		Block.names[block] = name;
+		Block.breakTicks[block] = ticks;
+		Block.drop[block] = drop;
+		Block.solid[block] = true;
+		Block.occluder[block] = true;
+	}
+
+	// whether the item can be put into the world
+	method placeable(int item) : int {
+		return item > AIR && item < BLOCKS && item != WATER && item != BEDROCK;
+	}
+
+	method edible(int item) : int {
+		return item >= 0 && item < ITEMS && Block.food[item] > 0;
+	}
+}

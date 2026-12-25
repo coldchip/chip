@@ -1,0 +1,537 @@
+import Convert;
+import String;
+import Vector;
+import Screen;
+import Game;
+import InputHandler;
+import Player;
+import Item;
+import Crafting;
+
+class Menu {
+	Game game;
+	InputHandler input;
+
+	method init(Game game, InputHandler input) : void {
+		this.input = input;
+		this.game = game;
+	}
+
+	method tick() : void {
+	}
+
+	method render(Screen screen) : void {
+	}
+
+	// a scrolling list in the frame from xo, yo to x1, y1; a negative selected is -1 - the selected one, without a cursor
+	method renderItemList(Screen screen, int xo, int yo, int x1, int y1, Vector<ListItem> listItems, int selected) : void {
+		int renderCursor = true;
+		if(selected < 0) {
+			selected = -selected - 1;
+			renderCursor = false;
+		}
+		int w = x1 - xo;
+		int h = y1 - yo - 1;
+		int i0 = 0;
+		int i1 = listItems.size();
+		if(i1 > h) {
+			i1 = h;
+		}
+		int io = selected - h / 2;
+		if(io > listItems.size() - h) {
+			io = listItems.size() - h;
+		}
+		if(io < 0) {
+			io = 0;
+		}
+
+		for(int i = i0; i < i1; i++) {
+			listItems.get(i + io).renderInventory(screen, (1 + xo) * 8, (i + 1 + yo) * 8);
+		}
+
+		if(renderCursor) {
+			int yy = selected + 1 - io + yo;
+			Font.draw(">", screen, (xo + 0) * 8, yy * 8, Color.get(5, 555, 555, 555));
+			Font.draw("<", screen, (xo + w) * 8, yy * 8, Color.get(5, 555, 555, 555));
+		}
+	}
+
+	// the lists renderItemList takes
+	method listItems(Vector<Item> items) : Vector<ListItem> {
+		Vector<ListItem> list = new Vector<ListItem>();
+		for(int i = 0; i < items.size(); i++) {
+			list.add(items.get(i));
+		}
+		return list;
+	}
+
+	method listItems(Vector<Recipe> recipes) : Vector<ListItem> {
+		Vector<ListItem> list = new Vector<ListItem>();
+		for(int i = 0; i < recipes.size(); i++) {
+			list.add(recipes.get(i));
+		}
+		return list;
+	}
+
+	// the time a game took, like 5m 07s
+	method timeString(int gameTime) : String {
+		int seconds = gameTime / 60;
+		int minutes = seconds / 60;
+		int hours = minutes / 60;
+		minutes %= 60;
+		seconds %= 60;
+
+		if(hours > 0) {
+			return Convert.string(hours) + "h" + (minutes < 10 ? "0" : "") + minutes + "m";
+		}
+		return Convert.string(minutes) + "m " + (seconds < 10 ? "0" : "") + seconds + "s";
+	}
+}
+
+class TitleMenu extends Menu {
+	int selected;
+
+	method option(int i) : char[] {
+		switch(i) {
+			case 0:
+				return "Start game";
+			case 1:
+				return "How to play";
+		}
+		return "About";
+	}
+
+	method tick() : void {
+		if(this.input.up.clicked) {
+			this.selected--;
+		}
+		if(this.input.down.clicked) {
+			this.selected++;
+		}
+
+		int len = 3;
+		if(this.selected < 0) {
+			this.selected += len;
+		}
+		if(this.selected >= len) {
+			this.selected -= len;
+		}
+
+		if(this.input.attack.clicked || this.input.menu.clicked) {
+			if(this.selected == 0) {
+				this.game.resetGame();
+				this.game.setMenu(null);
+			}
+			if(this.selected == 1) {
+				this.game.setMenu(new InstructionsMenu(this));
+			}
+			if(this.selected == 2) {
+				this.game.setMenu(new AboutMenu(this));
+			}
+		}
+	}
+
+	method render(Screen screen) : void {
+		screen.clear(0);
+
+		int h = 2;
+		int w = 13;
+		// the original wrote 010, which Java reads as the octal number 8
+		int titleColor = Color.get(0, 8, 131, 551);
+		int xo = (screen.w - w * 8) / 2;
+		int yo = 24;
+		for(int y = 0; y < h; y++) {
+			for(int x = 0; x < w; x++) {
+				screen.render(xo + x * 8, yo + y * 8, x + (y + 6) * 32, titleColor, 0);
+			}
+		}
+
+		for(int i = 0; i < 3; i++) {
+			String msg = new String(TitleMenu.option(i));
+			int col = Color.get(0, 222, 222, 222);
+			if(i == this.selected) {
+				msg = new String("> ") + msg + " <";
+				col = Color.get(0, 555, 555, 555);
+			}
+			Font.draw(msg, screen, (screen.w - msg.length() * 8) / 2, (8 + i) * 8, col);
+		}
+
+		Font.draw("(Arrow keys,X and C)", screen, 0, screen.h - 8, Color.get(0, 111, 111, 111));
+	}
+}
+
+class InstructionsMenu extends Menu {
+	Menu parent;
+
+	method constructor(Menu parent) : void {
+		this.parent = parent;
+	}
+
+	method tick() : void {
+		if(this.input.attack.clicked || this.input.menu.clicked) {
+			this.game.setMenu(this.parent);
+		}
+	}
+
+	method render(Screen screen) : void {
+		screen.clear(0);
+
+		Font.draw("HOW TO PLAY", screen, 4 * 8 + 4, 1 * 8, Color.get(0, 555, 555, 555));
+		Font.draw("Move your character", screen, 0 * 8 + 4, 3 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("with the arrow keys", screen, 0 * 8 + 4, 4 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("press C to attack", screen, 0 * 8 + 4, 5 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("and X to open the", screen, 0 * 8 + 4, 6 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("inventory and to", screen, 0 * 8 + 4, 7 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("use items.", screen, 0 * 8 + 4, 8 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("Select an item in", screen, 0 * 8 + 4, 9 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("the inventory to", screen, 0 * 8 + 4, 10 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("equip it.", screen, 0 * 8 + 4, 11 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("Kill the air wizard", screen, 0 * 8 + 4, 12 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("to win the game!", screen, 0 * 8 + 4, 13 * 8, Color.get(0, 333, 333, 333));
+	}
+}
+
+class AboutMenu extends Menu {
+	Menu parent;
+
+	method constructor(Menu parent) : void {
+		this.parent = parent;
+	}
+
+	method tick() : void {
+		if(this.input.attack.clicked || this.input.menu.clicked) {
+			this.game.setMenu(this.parent);
+		}
+	}
+
+	method render(Screen screen) : void {
+		screen.clear(0);
+
+		Font.draw("About Minicraft", screen, 2 * 8 + 4, 1 * 8, Color.get(0, 555, 555, 555));
+		Font.draw("Minicraft was made", screen, 0 * 8 + 4, 3 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("by Markus Persson", screen, 0 * 8 + 4, 4 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("For the 22'nd ludum", screen, 0 * 8 + 4, 5 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("dare competition in", screen, 0 * 8 + 4, 6 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("december 2011.", screen, 0 * 8 + 4, 7 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("it is dedicated to", screen, 0 * 8 + 4, 9 * 8, Color.get(0, 333, 333, 333));
+		Font.draw("my father. <3", screen, 0 * 8 + 4, 10 * 8, Color.get(0, 333, 333, 333));
+	}
+}
+
+class InventoryMenu extends Menu {
+	Player player;
+	int selected;
+
+	method constructor(Player player) : void {
+		this.player = player;
+
+		if(player.activeItem != null) {
+			player.inventory.items.insert(0, player.activeItem);
+			player.activeItem = null;
+		}
+	}
+
+	method tick() : void {
+		if(this.input.menu.clicked) {
+			this.game.setMenu(null);
+		}
+
+		if(this.input.up.clicked) {
+			this.selected--;
+		}
+		if(this.input.down.clicked) {
+			this.selected++;
+		}
+
+		int len = this.player.inventory.items.size();
+		if(len == 0) {
+			this.selected = 0;
+		}
+		if(this.selected < 0) {
+			this.selected += len;
+		}
+		if(this.selected >= len) {
+			this.selected -= len;
+		}
+
+		if(this.input.attack.clicked && len > 0) {
+			Item item = this.player.inventory.items.removeAt(this.selected);
+			this.player.activeItem = item;
+			this.game.setMenu(null);
+		}
+	}
+
+	method render(Screen screen) : void {
+		Font.renderFrame(screen, "inventory", 1, 1, 12, 11);
+		this.renderItemList(screen, 1, 1, 12, 11, Menu.listItems(this.player.inventory.items), this.selected);
+	}
+}
+
+class CraftingMenu extends Menu {
+	Player player;
+	int selected;
+	Vector<Recipe> recipes;
+
+	method constructor(Vector<Recipe> recipes, Player player) : void {
+		this.player = player;
+
+		for(int i = 0; i < recipes.size(); i++) {
+			recipes.get(i).checkCanCraft(player);
+		}
+
+		// the ones the player can craft first, otherwise in order
+		this.recipes = new Vector<Recipe>();
+		for(int i = 0; i < recipes.size(); i++) {
+			if(recipes.get(i).canCraft) {
+				this.recipes.add(recipes.get(i));
+			}
+		}
+		for(int i = 0; i < recipes.size(); i++) {
+			if(!recipes.get(i).canCraft) {
+				this.recipes.add(recipes.get(i));
+			}
+		}
+	}
+
+	method tick() : void {
+		if(this.input.menu.clicked) {
+			this.game.setMenu(null);
+		}
+
+		if(this.input.up.clicked) {
+			this.selected--;
+		}
+		if(this.input.down.clicked) {
+			this.selected++;
+		}
+
+		int len = this.recipes.size();
+		if(len == 0) {
+			this.selected = 0;
+		}
+		if(this.selected < 0) {
+			this.selected += len;
+		}
+		if(this.selected >= len) {
+			this.selected -= len;
+		}
+
+		if(this.input.attack.clicked && len > 0) {
+			Recipe r = this.recipes.get(this.selected);
+			r.checkCanCraft(this.player);
+			if(r.canCraft) {
+				r.deductCost(this.player);
+				r.craft(this.player);
+			}
+			for(int i = 0; i < this.recipes.size(); i++) {
+				this.recipes.get(i).checkCanCraft(this.player);
+			}
+		}
+	}
+
+	method render(Screen screen) : void {
+		Font.renderFrame(screen, "Have", 12, 1, 19, 3);
+		Font.renderFrame(screen, "Cost", 12, 4, 19, 11);
+		Font.renderFrame(screen, "Crafting", 0, 1, 11, 11);
+		this.renderItemList(screen, 0, 1, 11, 11, Menu.listItems(this.recipes), this.selected);
+
+		if(this.recipes.size() > 0) {
+			Recipe recipe = this.recipes.get(this.selected);
+			int hasResultItems = this.player.inventory.count(recipe.resultTemplate);
+			int xo = 13 * 8;
+			screen.render(xo, 2 * 8, recipe.resultTemplate.getSprite(), recipe.resultTemplate.getColor(), 0);
+			Font.draw(Convert.string(hasResultItems), screen, xo + 8, 2 * 8, Color.get(-1, 555, 555, 555));
+
+			Vector<Item> costs = recipe.costs;
+			for(int i = 0; i < costs.size(); i++) {
+				Item item = costs.get(i);
+				int yo = (5 + i) * 8;
+				screen.render(xo, yo, item.getSprite(), item.getColor(), 0);
+				int requiredAmt = 1;
+				if(item instanceof ResourceItem) {
+					requiredAmt = (<ResourceItem>item).count;
+				}
+				int has = this.player.inventory.count(item);
+				int color = Color.get(-1, 555, 555, 555);
+				if(has < requiredAmt) {
+					color = Color.get(-1, 222, 222, 222);
+				}
+				if(has > 99) {
+					has = 99;
+				}
+				Font.draw(Convert.string(requiredAmt) + "/" + has, screen, xo + 8, yo, color);
+			}
+		}
+	}
+}
+
+// moves items between a chest and the inventory; left and right switch between them
+class ContainerMenu extends Menu {
+	Player player;
+	Inventory container;
+	int selected;
+	String title;
+	int oSelected;
+	int window;
+
+	method constructor(Player player, char[] title, Inventory container) : void {
+		this.player = player;
+		this.title = new String(title);
+		this.container = container;
+	}
+
+	method tick() : void {
+		if(this.input.menu.clicked) {
+			this.game.setMenu(null);
+		}
+
+		if(this.input.left.clicked) {
+			this.window = 0;
+			int tmp = this.selected;
+			this.selected = this.oSelected;
+			this.oSelected = tmp;
+		}
+		if(this.input.right.clicked) {
+			this.window = 1;
+			int tmp = this.selected;
+			this.selected = this.oSelected;
+			this.oSelected = tmp;
+		}
+
+		Inventory i = this.window == 1 ? this.player.inventory : this.container;
+		Inventory i2 = this.window == 0 ? this.player.inventory : this.container;
+
+		int len = i.items.size();
+		if(this.selected < 0) {
+			this.selected = 0;
+		}
+		if(this.selected >= len) {
+			this.selected = len - 1;
+		}
+
+		if(this.input.up.clicked) {
+			this.selected--;
+		}
+		if(this.input.down.clicked) {
+			this.selected++;
+		}
+
+		if(len == 0) {
+			this.selected = 0;
+		}
+		if(this.selected < 0) {
+			this.selected += len;
+		}
+		if(this.selected >= len) {
+			this.selected -= len;
+		}
+
+		if(this.input.attack.clicked && len > 0) {
+			i2.add(this.oSelected, i.items.removeAt(this.selected));
+			if(this.selected >= i.items.size()) {
+				this.selected = i.items.size() - 1;
+			}
+		}
+	}
+
+	method render(Screen screen) : void {
+		if(this.window == 1) {
+			screen.setOffset(6 * 8, 0);
+		}
+		Font.renderFrame(screen, this.title, 1, 1, 12, 11);
+		this.renderItemList(screen, 1, 1, 12, 11, Menu.listItems(this.container.items), this.window == 0 ? this.selected : -this.oSelected - 1);
+
+		Font.renderFrame(screen, "inventory", 13, 1, 13 + 11, 11);
+		this.renderItemList(screen, 13, 1, 13 + 11, 11, Menu.listItems(this.player.inventory.items), this.window == 1 ? this.selected : -this.oSelected - 1);
+		screen.setOffset(0, 0);
+	}
+}
+
+class DeadMenu extends Menu {
+	int inputDelay;
+
+	method constructor() : void {
+		this.inputDelay = 60;
+	}
+
+	method tick() : void {
+		if(this.inputDelay > 0) {
+			this.inputDelay--;
+		} else if(this.input.attack.clicked || this.input.menu.clicked) {
+			this.game.setMenu(new TitleMenu());
+		}
+	}
+
+	method render(Screen screen) : void {
+		Font.renderFrame(screen, "", 1, 3, 18, 9);
+		Font.draw("You died! Aww!", screen, 2 * 8, 4 * 8, Color.get(-1, 555, 555, 555));
+
+		Font.draw("Time:", screen, 2 * 8, 5 * 8, Color.get(-1, 555, 555, 555));
+		Font.draw(Menu.timeString(this.game.gameTime), screen, (2 + 5) * 8, 5 * 8, Color.get(-1, 550, 550, 550));
+		Font.draw("Score:", screen, 2 * 8, 6 * 8, Color.get(-1, 555, 555, 555));
+		Font.draw(Convert.string(this.game.player.score), screen, (2 + 6) * 8, 6 * 8, Color.get(-1, 550, 550, 550));
+		Font.draw("Press C to lose", screen, 2 * 8, 8 * 8, Color.get(-1, 333, 333, 333));
+	}
+}
+
+class WonMenu extends Menu {
+	int inputDelay;
+
+	method constructor() : void {
+		this.inputDelay = 60;
+	}
+
+	method tick() : void {
+		if(this.inputDelay > 0) {
+			this.inputDelay--;
+		} else if(this.input.attack.clicked || this.input.menu.clicked) {
+			this.game.setMenu(new TitleMenu());
+		}
+	}
+
+	method render(Screen screen) : void {
+		Font.renderFrame(screen, "", 1, 3, 18, 9);
+		Font.draw("You won! Yay!", screen, 2 * 8, 4 * 8, Color.get(-1, 555, 555, 555));
+
+		Font.draw("Time:", screen, 2 * 8, 5 * 8, Color.get(-1, 555, 555, 555));
+		Font.draw(Menu.timeString(this.game.gameTime), screen, (2 + 5) * 8, 5 * 8, Color.get(-1, 550, 550, 550));
+		Font.draw("Score:", screen, 2 * 8, 6 * 8, Color.get(-1, 555, 555, 555));
+		Font.draw(Convert.string(this.game.player.score), screen, (2 + 6) * 8, 6 * 8, Color.get(-1, 550, 550, 550));
+		Font.draw("Press C to win", screen, 2 * 8, 8 * 8, Color.get(-1, 333, 333, 333));
+	}
+}
+
+// the screen fills and empties diagonally while the player takes the stairs
+class LevelTransitionMenu extends Menu {
+	int dir;
+	int time;
+
+	method constructor(int dir) : void {
+		this.dir = dir;
+	}
+
+	method tick() : void {
+		this.time += 2;
+		if(this.time == 30) {
+			this.game.changeLevel(this.dir);
+		}
+		if(this.time == 60) {
+			this.game.setMenu(null);
+		}
+	}
+
+	method render(Screen screen) : void {
+		for(int x = 0; x < 20; x++) {
+			for(int y = 0; y < 15; y++) {
+				int dd = (y + x % 2 * 2 + x / 3) - this.time;
+				if(dd < 0 && dd > -30) {
+					if(this.dir > 0) {
+						screen.render(x * 8, y * 8, 0, 0, 0);
+					} else {
+						screen.render(x * 8, screen.h - y * 8 - 8, 0, 0, 0);
+					}
+				}
+			}
+		}
+	}
+}

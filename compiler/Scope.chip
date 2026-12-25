@@ -1,0 +1,65 @@
+import String;
+import Vector;
+import Type;
+
+class Var {
+	String name;
+	Type type;
+	int offset;
+	int depth;
+}
+
+/*
+	Local variables of the method being checked. Scopes nest like blocks;
+	a variable's slot is its position among the visible variables, so
+	sibling blocks reuse slots.
+*/
+class Scope {
+	Vector<Var> vars;
+	int depth;
+	int max;
+
+	method constructor() : void {
+		this.vars = new Vector<Var>();
+	}
+
+	method reset() : void {
+		this.vars.clear();
+		this.depth = 0;
+		this.max = 0;
+	}
+
+	method push() : void {
+		this.depth++;
+	}
+
+	method pop() : void {
+		while(this.vars.size() > 0 && this.vars.last().depth == this.depth) {
+			this.vars.pop();
+		}
+		this.depth--;
+	}
+
+	method add(String name, Type type) : Var {
+		Var var = new Var();
+		var.name = name;
+		var.type = type;
+		var.offset = this.vars.size();
+		var.depth = this.depth;
+		this.vars.add(var);
+		if(this.vars.size() > this.max) {
+			this.max = this.vars.size();
+		}
+		return var;
+	}
+
+	// the innermost variable with that name, null if there is none
+	method get(String name) : Var {
+		for(int i = this.vars.size() - 1; i >= 0; i--) {
+			if(this.vars.get(i).name.equals(name)) {
+				return this.vars.get(i);
+			}
+		}
+		return null;
+	}
+}

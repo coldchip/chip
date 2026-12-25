@@ -1,0 +1,350 @@
+import Block;
+import Textures;
+import Font;
+import Player;
+import Inventory;
+
+/*
+	What is drawn over the view, straight into the framebuffer: the
+	crosshair, the hotbar with icons of the items and their counts, hearts
+	for health and drumsticks for food, the frame rate, messages, and the
+	inventory, pause and death screens. The icons are drawn when the game
+	starts: each block as a little cube of its own textures. Every text is
+	made once here, so drawing a frame allocates nothing.
+*/
+class Hud {
+	const int WIDTH = 320;
+	const int HEIGHT = 180;
+	const int ICON = 16;
+
+	// the hotbar at the bottom of the view
+	const int BAR_X = 70;
+	const int BAR_Y = 158;
+	const int BAR_SLOT = 20;
+
+	// the inventory screen
+	const int PANEL_X = 75;
+	const int PANEL_Y = 33;
+	const int PANEL_W = 170;
+	const int PANEL_H = 112;
+	const int GRID_X = 79;
+	const int GRID_Y = 49;
+	const int HOTBAR_Y = 109;
+	const int SLOT = 18;
+
+	int[][] icons;
+	char[] heart;
+	char[] drumstick;
+	int[] tinyDigits;
+
+	char[] fpsLabel;
+	char[] flyingLabel;
+	char[] inventoryLabel;
+	char[] pausedLabel;
+	char[] diedLabel;
+	char[] respawnLabel;
+	char[][] help;
+
+	method constructor() : void {
+		this.icons = new int[][](Block.ITEMS);
+		for(int item = 1; item < Block.ITEMS; item++) {
+			this.icons[item] = item == Block.APPLE ? this.sprite(Textures.APPLE) : this.cube(item);
+		}
+		this.heart = ".oo...oo.o##o.o##oo#######oo#######o.o#####o...o###o.....o#o.......o....";
+		this.drumstick = ".....ooo.....o###o...o####o...o###o...obooo...obbo....obbo......oo......";
+		// 3 x 5 digits for stack counts, a row of 3 bits per digit and row
+		this.tinyDigits = new int[](50);
+		char[] digits = "75557262277174771717557117471774757711117575775717";
+		for(int i = 0; i < 50; i++) {
+			this.tinyDigits[i] = digits[i] - '0';
+		}
+		this.fpsLabel = "FPS";
+		this.flyingLabel = "FLYING";
+		this.inventoryLabel = "INVENTORY";
+		this.pausedLabel = "PAUSED";
+		this.diedLabel = "YOU DIED!";
+		this.respawnLabel = "PRESS R OR CLICK TO RESPAWN";
+		this.help = new char[][](8);
+		this.help[0] = "W A S D: MOVE    SPACE: JUMP    SHIFT: SPRINT";
+		this.help[1] = "F OR SPACE TWICE: FLY, SPACE UP, SHIFT DOWN";
+		this.help[2] = "LEFT BUTTON: MINE    RIGHT BUTTON: PLACE, EAT";
+		this.help[3] = "WHEEL, 1 TO 9: CHOOSE    E, TAB: INVENTORY";
+		this.help[4] = "F11: FULL SCREEN";
+		this.help[5] = "ESC OR CLICK: BACK TO THE GAME";
+		this.help[6] = "Q: QUIT";
+		this.help[7] = "CHIPCRAFT";
+	}
+
+	// a 16 x 16 picture straight from a texture
+	method sprite(int texture) : int[] {
+		int[] icon = new int[](ICON * ICON);
+		for(int i = 0; i < ICON * ICON; i++) {
+			icon[i] = Textures.texels[texture * 256 + i];
+		}
+		return icon;
+	}
+
+	/*
+		A block as a cube seen from above at an angle: the top a diamond,
+		the two sides below it darker, each texel looked up through the
+		projection backwards.
+	*/
+	method cube(int block) : int[] {
+		int[] icon = new int[](ICON * ICON);
+		int top = Block.faceTexture[block * 6 + Block.TOP];
+		int side = Block.faceTexture[block * 6 + Block.SOUTH];
+		for(int py = 0; py < ICON; py++) {
+			for(int px = 0; px < ICON; px++) {
+				float cx = px + 0.5;
+				float cy = py + 0.5;
+				int color = Textures.CLEAR;
+				// the top: (s, t) at (8 + 7 (s - t), 4 + 4 (s + t - 1))
+				float a = (cx - 8.0) / 7.0;
+				float b = (cy - 4.0) / 4.0 + 1.0;
+				float s = (a + b) / 2.0;
+				float t = (b - a) / 2.0;
+				float l = (cx - 1.0) / 7.0;
+				float lh = (cy - 4.0 - l * 4.0) / 8.0;
+				float r = (cx - 8.0) / 7.0;
+				float rh = (cy - 8.0 + r * 4.0) / 8.0;
+				if(s >= 0.0 && s < 1.0 && t >= 0.0 && t < 1.0) {
+					color = this.texel(top, s, t, 1.0);
+				} else if(l >= 0.0 && l < 1.0 && lh >= 0.0 && lh < 1.0) {
+					color = this.texel(side, l, lh, 0.78);
+				} else if(r >= 0.0 && r < 1.0 && rh >= 0.0 && rh < 1.0) {
+					color = this.texel(side, r, rh, 0.58);
+				}
+				icon[py * ICON + px] = color;
+			}
+		}
+		return icon;
+	}
+
+	method texel(int texture, float u, float v, float light) : int {
+		int color = Textures.texels[texture * 256 + <int>(v * 16.0) * 16 + <int>(u * 16.0)];
+		return color == Textures.CLEAR ? color : Textures.scale(color, light);
+	}
+
+	method fill(int[] pixels, int x, int y, int w, int h, int color) : void {
+		for(int j = y < 0 ? 0 : y; j < y + h && j < HEIGHT; j++) {
+			for(int i = x < 0 ? 0 : x; i < x + w && i < WIDTH; i++) {
+				pixels[j * WIDTH + i] = color;
+			}
+		}
+	}
+
+	// half as bright, or a quarter, to put text over the view
+	method dim(int[] pixels, int shift) : void {
+		int mask = (0xff >> shift) * 0x010101;
+		for(int i = 0; i < WIDTH * HEIGHT; i++) {
+			pixels[i] = pixels[i] >> shift & mask;
+		}
+	}
+
+	// the whole view toward a color, amount out of 256
+	method tint(int[] pixels, int color, int amount) : void {
+		int r = (color >> 16 & 255) * amount;
+		int g = (color >> 8 & 255) * amount;
+		int b = (color & 255) * amount;
+		int keep = 256 - amount;
+		for(int i = 0; i < WIDTH * HEIGHT; i++) {
+			int c = pixels[i];
+			pixels[i] = ((c >> 16 & 255) * keep + r) >> 8 << 16 | ((c >> 8 & 255) * keep + g) >> 8 << 8 | ((c & 255) * keep + b) >> 8;
+		}
+	}
+
+	// an icon with its top left corner at x, y
+	method icon(int[] pixels, int item, int x, int y) : void {
+		if(item <= 0 || item >= Block.ITEMS) {
+			return;
+		}
+		int[] icon = this.icons[item];
+		for(int j = 0; j < ICON; j++) {
+			int py = y + j;
+			if(py < 0 || py >= HEIGHT) {
+				continue;
+			}
+			for(int i = 0; i < ICON; i++) {
+				int px = x + i;
+				int color = icon[j * ICON + i];
+				if(color != Textures.CLEAR && px >= 0 && px < WIDTH) {
+					pixels[py * WIDTH + px] = color;
+				}
+			}
+		}
+	}
+
+	// a count in 3 x 5 digits, its right edge at x, shadowed
+	method count(int[] pixels, int right, int y, int value) : void {
+		int x = right;
+		do {
+			x -= 4;
+			int digit = value % 10;
+			for(int row = 0; row < 5; row++) {
+				int bits = this.tinyDigits[digit * 5 + row];
+				for(int column = 0; column < 3; column++) {
+					if(bits >> (2 - column) & 1) {
+						this.fill(pixels, x + column + 1, y + row + 1, 1, 1, 0x202020);
+						this.fill(pixels, x + column, y + row, 1, 1, 0xffffff);
+					}
+				}
+			}
+			value /= 10;
+		} while(value > 0);
+	}
+
+	// one of the 9 x 8 pictures: o is the outline, # the color, b the light color, . clear
+	method symbol(int[] pixels, char[] picture, int x, int y, int color, int light, int dark, int half) : void {
+		for(int j = 0; j < 8; j++) {
+			for(int i = 0; i < 9; i++) {
+				int c = picture[j * 9 + i];
+				if(c == '.') {
+					continue;
+				}
+				int shown = c == 'o' ? 0x101010 : c == 'b' ? light : color;
+				if(c != 'o' && (half == 0 || (half == 1 && i >= 4))) {
+					shown = dark;
+				}
+				this.fill(pixels, x + i, y + j, 1, 1, shown);
+			}
+		}
+	}
+
+	method slotBox(int[] pixels, int x, int y, int size) : void {
+		this.fill(pixels, x, y, size, size, 0x8b8b8b);
+		this.fill(pixels, x, y, size, 1, 0x373737);
+		this.fill(pixels, x, y, 1, size, 0x373737);
+		this.fill(pixels, x, y + size - 1, size, 1, 0xffffff);
+		this.fill(pixels, x + size - 1, y, 1, size, 0xffffff);
+	}
+
+	// the view's overlay while playing: crosshair, hotbar, health, food, frame rate and messages
+	method play(int[] pixels, Player player, Inventory inventory, int fps, char[] message, int messageTime, char[] itemName, int nameTime) : void {
+		if(player.hurtTime > 0) {
+			this.tint(pixels, 0xc00000, player.hurtTime * 8);
+		}
+		if(player.eyeInWater) {
+			this.tint(pixels, 0x10305a, 40);
+		}
+		// the crosshair, white with a dark edge
+		int cx = WIDTH / 2;
+		int cy = HEIGHT / 2;
+		this.fill(pixels, cx - 5, cy - 1, 11, 3, 0x202020);
+		this.fill(pixels, cx - 1, cy - 5, 3, 11, 0x202020);
+		this.fill(pixels, cx - 4, cy, 9, 1, 0xf0f0f0);
+		this.fill(pixels, cx, cy - 4, 1, 9, 0xf0f0f0);
+
+		// the hotbar
+		for(int i = 0; i < Inventory.HOTBAR; i++) {
+			int x = BAR_X + i * BAR_SLOT;
+			this.fill(pixels, x, BAR_Y, BAR_SLOT, BAR_SLOT, 0x303030);
+			this.fill(pixels, x + 1, BAR_Y + 1, BAR_SLOT - 2, BAR_SLOT - 2, 0x5a5a5a);
+			if(inventory.counts[i] > 0) {
+				this.icon(pixels, inventory.items[i], x + 2, BAR_Y + 2);
+				if(inventory.counts[i] > 1) {
+					this.count(pixels, x + BAR_SLOT - 1, BAR_Y + BAR_SLOT - 7, inventory.counts[i]);
+				}
+			}
+		}
+		int sx = BAR_X + inventory.selected * BAR_SLOT;
+		this.fill(pixels, sx - 1, BAR_Y - 1, BAR_SLOT + 2, 2, 0xffffff);
+		this.fill(pixels, sx - 1, BAR_Y + BAR_SLOT - 1, BAR_SLOT + 2, 2, 0xffffff);
+		this.fill(pixels, sx - 1, BAR_Y - 1, 2, BAR_SLOT + 2, 0xffffff);
+		this.fill(pixels, sx + BAR_SLOT - 1, BAR_Y - 1, 2, BAR_SLOT + 2, 0xffffff);
+
+		// hearts from the left, drumsticks from the right, two points each
+		for(int i = 0; i < 10; i++) {
+			int h = player.health - i * 2;
+			this.symbol(pixels, this.heart, BAR_X + i * 8, BAR_Y - 11, 0xe01818, 0xff8080, 0x3a1010, h >= 2 ? 2 : h == 1 ? 1 : 0);
+			int f = player.food - i * 2;
+			this.symbol(pixels, this.drumstick, BAR_X + 9 * BAR_SLOT - 9 - i * 8, BAR_Y - 11, 0xa8642c, 0xe8e0d0, 0x302418, f >= 2 ? 2 : f == 1 ? 1 : 0);
+		}
+
+		if(nameTime > 0 && itemName != null && itemName.count > 0) {
+			Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, BAR_Y - 22, itemName, 0xffffff, 1);
+		}
+		int x = Font.shadow(pixels, WIDTH, HEIGHT, 3, 3, this.fpsLabel, 0xffff80, 1);
+		Font.number(pixels, WIDTH, HEIGHT, x + 4, 3, fps, 0xffff80, 1);
+		if(player.flying) {
+			Font.shadow(pixels, WIDTH, HEIGHT, 3, 13, this.flyingLabel, 0x80d0ff, 1);
+		}
+		if(messageTime > 0 && message != null) {
+			Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 30, message, 0xffffff, 1);
+		}
+	}
+
+	// the slot of the inventory screen at x, y, -1 for none
+	method slotAt(int x, int y) : int {
+		if(x < GRID_X || x >= GRID_X + 9 * SLOT) {
+			return -1;
+		}
+		int column = (x - GRID_X) / SLOT;
+		if(y >= GRID_Y && y < GRID_Y + 3 * SLOT) {
+			return Inventory.HOTBAR + (y - GRID_Y) / SLOT * 9 + column;
+		}
+		if(y >= HOTBAR_Y && y < HOTBAR_Y + SLOT) {
+			return column;
+		}
+		return -1;
+	}
+
+	method slotX(int slot) : int {
+		return GRID_X + slot % 9 * SLOT;
+	}
+
+	method slotY(int slot) : int {
+		return slot < Inventory.HOTBAR ? HOTBAR_Y : GRID_Y + (slot / 9 - 1) * SLOT;
+	}
+
+	// the inventory: the main slots, the hotbar under them, the stack on the cursor
+	method inventoryScreen(int[] pixels, Inventory inventory, int pointerX, int pointerY) : void {
+		this.dim(pixels, 1);
+		this.fill(pixels, PANEL_X, PANEL_Y, PANEL_W, PANEL_H, 0xc6c6c6);
+		this.fill(pixels, PANEL_X, PANEL_Y, PANEL_W, 1, 0xffffff);
+		this.fill(pixels, PANEL_X, PANEL_Y, 1, PANEL_H, 0xffffff);
+		this.fill(pixels, PANEL_X, PANEL_Y + PANEL_H - 1, PANEL_W, 1, 0x555555);
+		this.fill(pixels, PANEL_X + PANEL_W - 1, PANEL_Y, 1, PANEL_H, 0x555555);
+		Font.draw(pixels, WIDTH, HEIGHT, GRID_X + 1, PANEL_Y + 5, this.inventoryLabel, 0x404040, 1);
+		int hovered = this.slotAt(pointerX, pointerY);
+		for(int slot = 0; slot < Inventory.SLOTS; slot++) {
+			int x = this.slotX(slot);
+			int y = this.slotY(slot);
+			this.slotBox(pixels, x, y, SLOT);
+			if(slot == hovered) {
+				this.fill(pixels, x + 1, y + 1, SLOT - 2, SLOT - 2, 0xc5c5c5);
+			}
+			if(inventory.counts[slot] > 0) {
+				this.icon(pixels, inventory.items[slot], x + 1, y + 1);
+				if(inventory.counts[slot] > 1) {
+					this.count(pixels, x + SLOT - 1, y + SLOT - 7, inventory.counts[slot]);
+				}
+			}
+		}
+		if(hovered >= 0 && inventory.counts[hovered] > 0 && inventory.carriedCount == 0) {
+			Font.draw(pixels, WIDTH, HEIGHT, GRID_X + 1, PANEL_Y + PANEL_H - 10, Block.names[inventory.items[hovered]], 0x404040, 1);
+		}
+		if(inventory.carriedCount > 0) {
+			this.icon(pixels, inventory.carried, pointerX - 8, pointerY - 8);
+			if(inventory.carriedCount > 1) {
+				this.count(pixels, pointerX + 8, pointerY + 2, inventory.carriedCount);
+			}
+		}
+	}
+
+	method paused(int[] pixels) : void {
+		this.dim(pixels, 1);
+		Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 22, this.help[7], 0x80d060, 3);
+		Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 52, this.pausedLabel, 0xffffff, 2);
+		for(int i = 0; i < 7; i++) {
+			Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 78 + i * 12 + (i >= 5 ? 6 : 0), this.help[i], i >= 5 ? 0xffff80 : 0xd0d0d0, 1);
+		}
+	}
+
+	method died(int[] pixels, Player player) : void {
+		this.tint(pixels, 0x600000, 140);
+		Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 58, this.diedLabel, 0xffffff, 3);
+		if(player.deathTime > 60) {
+			Font.centered(pixels, WIDTH, HEIGHT, WIDTH / 2, 96, this.respawnLabel, 0xffd0d0, 1);
+		}
+	}
+}

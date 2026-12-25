@@ -1,0 +1,213 @@
+import Vector;
+import Math;
+import Opcode;
+import Code;
+import Type;
+
+/*
+	Facts about the registers of a method's code, kept in flat arrays as
+	the optimizer asks for them for every instruction of every method.
+
+	Instruction i reads the registers reads[readFrom[i]] up to
+	reads[readFrom[i + 1]] and writes those of writes[] the same way. A
+	call reads its arguments b, b + 1, ..., writes its result to b and
+	overwrites the registers from clobbers[i] = b + 1 on, where the
+	callee's frame is; clobbers[i] is -1 for other instructions.
+
+	A set of registers is 'words' ints of an array, a bit per register.
+*/
+class Flow {
+	Vector<Method> methods;   // for the parameters of calls
+	Vector<Type> classes;     // for the fields of objects in frames
+	MethodCode code;
+	int count;                // instructions
+	int nregs;                // the registers the code uses, its frame size
+	int words;
+
+	int[] readFrom;
+	IntVector reads;
+	int[] writeFrom;
+	IntVector writes;
+	int[] clobbers;
+	int[] nextFrom;           // the successors of instruction i: next[nextFrom[i]] up to next[nextFrom[i + 1]]
+	IntVector next;
+
+	int[] live;               // after liveness(): the registers live after instruction i, at words * i
+
+	method constructor(Vector<Method> methods, Vector<Type> classes, MethodCode code) : void {
+		this.methods = methods;
+		this.classes = classes;
+		this.code = code;
+		this.count = code.size();
+		this.readFrom = new int[](this.count + 1);
+		this.writeFrom = new int[](this.count + 1);
+		this.reads = new IntVector();
+		this.writes = new IntVector();
+		this.clobbers = new int[](this.count + 1);
+
+		this.nregs = code.nparams;
+		for(int i = 0; i < this.count; i++) {
+			this.readFrom[i] = this.reads.size();
+			this.writeFrom[i] = this.writes.size();
+			this.clobbers[i] = -1;
+			describe(i, code.get(i));
+		}
+		this.readFrom[this.count] = this.reads.size();
+		this.writeFrom[this.count] = this.writes.size();
+		this.words = this.nregs / 64 + 1;
+
+		this.nextFrom = new int[](this.count + 1);
+		this.next = new IntVector();
+		for(int i = 0; i < this.count; i++) {
+			this.nextFrom[i] = this.next.size();
+			addSuccessors(i);
+		}
+		this.nextFrom[this.count] = this.next.size();
+	}
+
+	method read(int r) : void {
+		this.reads.add(r);
+		this.nregs = Math.max(this.nregs, r + 1);
+	}
+
+	method write(int r) : void {
+		this.writes.add(r);
+		this.nregs = Math.max(this.nregs, r + 1);
+	}
+
+	method describe(int i, Instruction instruction) : void {
+		char[] format = Opcode.format(instruction.op);
+		for(int n = 0; n < format.count; n++) {
+			int r = instruction.args[n];
+			switch(format[n]) {
+				case 'r':
+					read(r);
+				case 'd':
+					write(r);
+				case 'b':
+					int nargs = instruction.op == Opcode.SYSCALL ? Opcode.syscallArgs(instruction.args[1]) : this.methods.get(instruction.args[1]).nparams() + 1;
+					for(int a = 0; a < nargs; a++) {
+						read(r + a);
+					}
+					write(r);
+					if(instruction.op != Opcode.SYSCALL) {
+						this.clobbers[i] = r + 1;
+					}
+			}
+		}
+	}
+
+	// whether instruction i writes register r
+	method writesTo(int i, int r) : int {
+		for(int w = this.writeFrom[i]; w < this.writeFrom[i + 1]; w++) {
+			if(this.writes.get(w) == r) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// the instructions execution can go on to after instruction i
+	method addSuccessors(int i) : void {
+		Instruction instruction = this.code.get(i);
+		if(Opcode.fallsThrough(instruction.op) && i + 1 < this.count) {
+			this.next.add(i + 1);
+		}
+		if(instruction.label >= 0) {
+			this.next.add(this.code.target(instruction.label));
+		}
+		for(int t = 0; instruction.table != null && t < instruction.table.size(); t++) {
+			this.next.add(this.code.target(instruction.table.get(t)));
+		}
+	}
+
+	/*
+		sets of registers
+	*/
+
+	method has(int[] set, int at, int r) : int {
+		return (set[at + (r >> 6)] >> (r & 63)) & 1;
+	}
+
+	method add(int[] set, int at, int r) : void {
+		set[at + (r >> 6)] |= 1 << (r & 63);
+	}
+
+	method remove(int[] set, int at, int r) : void {
+		set[at + (r >> 6)] &= ~(1 << (r & 63));
+	}
+
+	// removes r and the registers after it
+	method removeFrom(int[] set, int at, int r) : void {
+		int w = r >> 6;
+		if(w < this.words) {
+			set[at + w] &= (1 << (r & 63)) - 1;
+		}
+		for(w++; w < this.words; w++) {
+			set[at + w] = 0;
+		}
+	}
+
+	// to |= from; whether that changed to
+	method merge(int[] to, int at, int[] from, int fromAt) : int {
+		int changed = 0;
+		for(int w = 0; w < this.words; w++) {
+			int merged = to[at + w] | from[fromAt + w];
+			changed |= merged != to[at + w];
+			to[at + w] = merged;
+		}
+		return changed;
+	}
+
+	method copy(int[] to, int at, int[] from, int fromAt) : void {
+		for(int w = 0; w < this.words; w++) {
+			to[at + w] = from[fromAt + w];
+		}
+	}
+
+	/*
+		liveness
+	*/
+
+	method isLiveAfter(int i, int r) : int {
+		return has(this.live, this.words * i, r);
+	}
+
+	/*
+		Finds the registers live after each instruction: those that some
+		path from there reads before writing them. Computed backwards until
+		nothing changes.
+	*/
+	method liveness() : void {
+		int words = this.words;
+		int[] before = new int[](words * (this.count + 1));
+		int[] set = new int[](words);
+		this.live = new int[](words * (this.count + 1));
+
+		int changed = 1;
+		while(changed) {
+			changed = 0;
+			for(int i = this.count - 1; i >= 0; i--) {
+				for(int s = this.nextFrom[i]; s < this.nextFrom[i + 1]; s++) {
+					merge(this.live, words * i, before, words * this.next.get(s));
+				}
+				copy(set, 0, this.live, words * i);
+				liveBefore(i, set, 0);
+				changed |= merge(before, words * i, set, 0);
+			}
+		}
+	}
+
+	// turns the set of registers live after instruction i into the set live before it
+	method liveBefore(int i, int[] set, int at) : void {
+		if(this.clobbers[i] >= 0) {
+			removeFrom(set, at, this.clobbers[i]);
+		}
+		for(int w = this.writeFrom[i]; w < this.writeFrom[i + 1]; w++) {
+			remove(set, at, this.writes.get(w));
+		}
+		for(int r = this.readFrom[i]; r < this.readFrom[i + 1]; r++) {
+			add(set, at, this.reads.get(r));
+		}
+	}
+}

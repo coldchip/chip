@@ -1,0 +1,153 @@
+import Console;
+import String;
+
+class Node {
+	int value;
+	Node left;
+	Node right;
+
+	method constructor(int value) : void {
+		this.value = value;
+	}
+}
+
+class Tree {
+	Node root;
+	int size;
+
+	method insert(int value) : void {
+		this.root = insert(this.root, value);
+		this.size++;
+	}
+
+	// recursive insert, calls without "this." go to the same object
+	method insert(Node node, int value) : Node {
+		if(node == null) {
+			return new Node(value);
+		}
+		if(value < node.value) {
+			node.left = insert(node.left, value);
+		} else {
+			node.right = insert(node.right, value);
+		}
+		return node;
+	}
+
+	method print(Node node) : void {
+		if(node == null) {
+			return;
+		}
+		print(node.left);
+		Console.write(node.value);
+		Console.write(' ');
+		print(node.right);
+	}
+
+	method height(Node node) : int {
+		if(node == null) {
+			return 0;
+		}
+		int l = height(node.left);
+		int r = height(node.right);
+		return 1 + (l > r ? l : r);
+	}
+}
+
+class Counter {
+	int count;
+
+	// overloads are chosen by the argument types
+	method add() : Counter {
+		this.count++;
+		return this;
+	}
+
+	method add(int n) : Counter {
+		this.count += n;
+		return this;
+	}
+
+	method add(float f) : Counter {
+		this.count += <int>(f * 10);
+		return this;
+	}
+
+	method add(char[] s) : Counter {
+		this.count += s.count;
+		return this;
+	}
+}
+
+class Vector {
+	float x;
+	float y;
+
+	method constructor(float x, float y) : void {
+		this.x = x;
+		this.y = y;
+	}
+
+	// operator overloading for user classes
+	method operator+(Vector other) : Vector {
+		return new Vector(this.x + other.x, this.y + other.y);
+	}
+
+	method operator*(float k) : Vector {
+		return new Vector(this.x * k, this.y * k);
+	}
+
+	method print() : void {
+		Console.write("(");
+		Console.write(this.x);
+		Console.write(", ");
+		Console.write(this.y);
+		Console.writeln(")");
+	}
+}
+
+class Main {
+	method depth(int n) : int {
+		if(n == 0) {
+			return 0;
+		}
+		return depth(n - 1) + 1;
+	}
+
+	method main() : void {
+		Tree tree = new Tree();
+		int[] values = new int[](9);
+		values[0] = 50; values[1] = 30; values[2] = 70; values[3] = 20; values[4] = 40;
+		values[5] = 60; values[6] = 80; values[7] = 35; values[8] = 65;
+		for(int i = 0; i < values.count; i++) {
+			tree.insert(values[i]);
+		}
+		tree.print(tree.root);
+		Console.writeln();
+		Console.write("size ");
+		Console.write(tree.size);
+		Console.write(" height ");
+		Console.writeln(tree.height(tree.root));
+
+		// chained calls; char widens to int, int to float
+		Counter counter = new Counter();
+		counter.add().add(2).add('a').add(1.5).add("four");
+		Console.write("counter: ");
+		Console.writeln(counter.count);
+
+		Vector v = new Vector(1.0, 2.0) + new Vector(0.5, 0.5) * 2;
+		v.print();
+		v += new Vector(10, 10);
+		v.print();
+
+		// fields of new objects start as 0 and null
+		Node empty = new Node(0);
+		Console.write("empty: ");
+		Console.write(empty.value);
+		Console.write(' ');
+		Console.writeln(empty.left == null);
+
+		// deep recursion
+		Console.write("depth: ");
+		Console.writeln(depth(50000));
+	}
+}

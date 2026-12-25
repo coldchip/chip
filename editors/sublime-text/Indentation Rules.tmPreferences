@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>scope</key>
+	<string>source.chip</string>
+	<key>settings</key>
+	<dict>
+		<key>increaseIndentPattern</key>
+		<string>^.*\{[^}"']*$</string>
+		<key>decreaseIndentPattern</key>
+		<string>^\s*\}</string>
+	</dict>
+</dict>
+</plist>

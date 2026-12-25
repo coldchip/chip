@@ -1,0 +1,256 @@
+import String;
+import Vector;
+import File;
+import Type;
+import Opcode;
+import Code;
+import Flow;
+
+class ProgramMethod {
+	String name;
+	int codeOffset;
+	int codeSize;
+	int nparams;      // including this
+	int nregs;        // registers of its frame
+	int vslot;        // virtual slot, NONE if not virtual
+}
+
+class ProgramClass {
+	String name;
+	int parent;       // index of the class it extends, NONE for none
+	int nfields;      // including the inherited fields
+	IntVector vtable; // virtual slot -> method index, NONE if never called
+}
+
+/*
+	A bytecode program as described in src/bytecode.h: a method table,
+	string constants, the class table and the code. Integers in the file
+	are little-endian u32s, instruction operands signed LEB128.
+*/
+class Program {
+	const int VERSION = 5;
+	const int NONE = 0xffffffff;
+
+	Vector<ProgramMethod> methods;    // the first is the entry, Main.main()
+	Vector<String> constants;
+	Vector<ProgramClass> classes;
+	int nstatics;
+	String code;
+
+	// the program of the generated methods, methods.get(0) the entry
+	method constructor(Vector<Method> methods, Vector<MethodCode> codes, Vector<String> constants, Vector<Type> classes, int nstatics) : void {
+		this.methods = new Vector<ProgramMethod>();
+		this.constants = constants;
+		this.classes = new Vector<ProgramClass>();
+		this.nstatics = nstatics;
+		this.code = new String();
+
+		for(int m = 0; m < methods.size(); m++) {
+			Method generated = methods.get(m);
+			MethodCode code = codes.get(m);
+			Flow flow = new Flow(methods, classes, code);
+			addMethod(generated.signature, code, generated.nparams() + 1, flow.nregs, generated.vslot);
+		}
+		for(int c = 0; c < classes.size(); c++) {
+			this.classes.add(classEntry(classes.get(c)));
+		}
+	}
+
+	method classEntry(Type owner) : ProgramClass {
+		ProgramClass entry = new ProgramClass();
+		entry.name = owner.name;
+		entry.parent = owner.parent != null ? owner.parent.id : NONE;
+		entry.nfields = owner.nfields;
+		entry.vtable = new IntVector();
+		for(int slot = 0; slot < owner.vsize; slot++) {
+			entry.vtable.add(vtableEntry(owner, slot));
+		}
+		return entry;
+	}
+
+	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
+	method vtableEntry(Type owner, int slot) : int {
+		for(; owner != null; owner = owner.parent) {
+			for(int m = 0; m < owner.methods.size(); m++) {
+				Method declared = owner.methods.get(m);
+				if(declared.vslot == slot) {
+					return declared.index >= 0 ? declared.index : NONE;
+				}
+			}
+		}
+		return NONE;
+	}
+
+	/*
+		Assembles a method and appends it to the code. Jump targets are byte
+		offsets in the method, and their size depends on the offsets. Sizes
+		start at the minimum and only grow, so the loop ends with every
+		instruction encoded in exactly the bytes it needs.
+	*/
+	method addMethod(String name, MethodCode code, int nparams, int nregs, int vslot) : void {
+		int count = code.size();
+		int[] addr = new int[](count + 1);
+		int[] size = new int[](count + 1);
+
+		int changed = 1;
+		while(changed) {
+			changed = 0;
+			for(int i = 0; i < count; i++) {
+				int needed = encode(code, code.get(i), addr, null);
+				if(needed > size[i]) {
+					size[i] = needed;
+					changed = 1;
+				}
+			}
+			for(int i = 0; i < count; i++) {
+				addr[i + 1] = addr[i] + size[i];
+			}
+		}
+
+		ProgramMethod added = new ProgramMethod();
+		added.name = name;
+		added.codeOffset = this.code.count;
+		for(int i = 0; i < count; i++) {
+			encode(code, code.get(i), addr, this.code);
+		}
+		added.codeSize = this.code.count - added.codeOffset;
+		added.nparams = nparams;
+		added.nregs = nregs;
+		added.vslot = vslot >= 0 ? vslot : NONE;
+		this.methods.add(added);
+	}
+
+	/*
+		Appends the instruction to out unless out is null, with its jumps to
+		the addresses addr gives the instructions; returns its size. An
+		instruction is its opcode byte, then its operands in the order of
+		its format, each a signed LEB128 number. A switch's table is its
+		size, then the default and the targets.
+	*/
+	method encode(MethodCode code, Instruction instruction, int[] addr, String out) : int {
+		char[] format = Opcode.format(instruction.op);
+		int size = 1;
+		if(out != null) {
+			out.append(<char>instruction.op);
+		}
+		for(int n = 0; n < format.count; n++) {
+			switch(format[n]) {
+				case 'l':
+					size += operand(addr[code.target(instruction.label)], out);
+				case 't':
+					size += operand(instruction.table.size() - 1, out);
+					for(int t = 0; t < instruction.table.size(); t++) {
+						size += operand(addr[code.target(instruction.table.get(t))], out);
+					}
+				default:
+					size += operand(instruction.args[n], out);
+			}
+		}
+		return size;
+	}
+
+	// appends an operand unless out is null; its size
+	method operand(int value, String out) : int {
+		if(out != null) {
+			leb128(out, value);
+		}
+		return leb128Size(value);
+	}
+
+	// signed LEB128: 7 bits per byte, low group first, the high bit says another byte follows
+	method leb128(String out, int value) : void {
+		for(;;) {
+			int group = value & 0x7f;
+			value = value >> 7;
+			int done = (value == 0 && (group & 0x40) == 0) || (value == -1 && (group & 0x40) != 0);
+			out.append(<char>(done ? group : group | 0x80));
+			if(done) {
+				return;
+			}
+		}
+	}
+
+	method leb128Size(int value) : int {
+		int size = 1;
+		for(;;) {
+			int group = value & 0x7f;
+			value = value >> 7;
+			if((value == 0 && (group & 0x40) == 0) || (value == -1 && (group & 0x40) != 0)) {
+				return size;
+			}
+			size++;
+		}
+	}
+
+	method u32(String out, int value) : void {
+		out.append(<char>value);
+		out.append(<char>(value >> 8));
+		out.append(<char>(value >> 16));
+		out.append(<char>(value >> 24));
+	}
+
+	method bytes(String out, String data) : void {
+		u32(out, data.count);
+		out.append(data);
+	}
+
+	// -s: empty the names of the methods and classes, like gcc -s drops the symbol table
+	method strip() : void {
+		for(int i = 0; i < this.methods.size(); i++) {
+			ProgramMethod m = this.methods.get(i);
+			m.name = new String();
+		}
+		for(int i = 0; i < this.classes.size(); i++) {
+			ProgramClass c = this.classes.get(i);
+			c.name = new String();
+		}
+	}
+
+	// 1 on success
+	method write(String path) : int {
+		String out = new String();
+
+		out.append('\x7f');
+		out.append("CHIP");
+		out.append('\0');
+		out.append('\0');
+		out.append('\0');
+
+		u32(out, VERSION);
+		u32(out, 0);                      // the entry method
+		u32(out, this.methods.size());
+		u32(out, this.constants.size());
+		u32(out, this.classes.size());
+		u32(out, this.nstatics);
+		u32(out, this.code.count);
+
+		for(int i = 0; i < this.methods.size(); i++) {
+			ProgramMethod m = this.methods.get(i);
+			bytes(out, m.name);
+			u32(out, m.codeOffset);
+			u32(out, m.codeSize);
+			u32(out, m.nparams);
+			u32(out, m.nregs);
+			u32(out, m.vslot);
+		}
+
+		for(int i = 0; i < this.constants.size(); i++) {
+			bytes(out, this.constants.get(i));
+		}
+
+		for(int i = 0; i < this.classes.size(); i++) {
+			ProgramClass c = this.classes.get(i);
+			bytes(out, c.name);
+			u32(out, c.parent);
+			u32(out, c.nfields);
+			u32(out, c.vtable.size());
+			for(int s = 0; s < c.vtable.size(); s++) {
+				u32(out, c.vtable.get(s));
+			}
+		}
+
+		out.append(this.code);
+
+		return File.write(path, out.buffer, out.count);
+	}
+}

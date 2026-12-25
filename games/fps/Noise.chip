@@ -1,0 +1,76 @@
+/*
+	Value noise for the terrain and the textures: random values at the
+	points of a lattice, hashed from their coordinates, blended smoothly in
+	between, and octaves of it added up. The same arguments always give the
+	same values. Coordinates are 0 or more.
+*/
+class Noise {
+	// a lattice point hashed to 0.0 .. 1.0
+	method value(int x, int y, int seed) : float {
+		int h = x * 73856093 ^ y * 19349663 ^ seed * 83492791;
+		h = (h ^ (h >> 13)) * 1274126177;
+		h = h ^ (h >> 16);
+		return (h & 0xffff) / 65535.0;
+	}
+
+	// a point of a 3D lattice hashed to 0.0 .. 1.0
+	method value(int x, int y, int z, int seed) : float {
+		return Noise.value(x * 31 + z * 1000003, y, seed);
+	}
+
+	// smooth noise from 0.0 to 1.0 with a lattice point every cell units
+	method smooth(float x, float y, float cell, int seed) : float {
+		float fx = x / cell;
+		float fy = y / cell;
+		int ix = <int>fx;
+		int iy = <int>fy;
+		float tx = fx - ix;
+		float ty = fy - iy;
+		tx = tx * tx * (3.0 - 2.0 * tx);
+		ty = ty * ty * (3.0 - 2.0 * ty);
+		float a = Noise.value(ix, iy, seed);
+		float b = Noise.value(ix + 1, iy, seed);
+		float c = Noise.value(ix, iy + 1, seed);
+		float d = Noise.value(ix + 1, iy + 1, seed);
+		float top = a + (b - a) * tx;
+		float bottom = c + (d - c) * tx;
+		return top + (bottom - top) * ty;
+	}
+
+	// octaves of smooth noise, the first with cells of size cell, each next half as big and weighing half as much: 0.0 .. 1.0
+	method fractal(float x, float y, float cell, int octaves, int seed) : float {
+		float sum = 0.0;
+		float weight = 0.0;
+		float amplitude = 1.0;
+		for(int i = 0; i < octaves; i++) {
+			sum += Noise.smooth(x, y, cell, seed + i * 7919) * amplitude;
+			weight += amplitude;
+			amplitude *= 0.5;
+			cell *= 0.5;
+		}
+		return sum / weight;
+	}
+
+	// smooth noise that repeats every period cells, for textures that tile
+	method tiled(float x, float y, int cell, int period, int seed) : float {
+		float fx = x / cell;
+		float fy = y / cell;
+		int ix = <int>fx;
+		int iy = <int>fy;
+		float tx = fx - ix;
+		float ty = fy - iy;
+		tx = tx * tx * (3.0 - 2.0 * tx);
+		ty = ty * ty * (3.0 - 2.0 * ty);
+		int x0 = ix % period;
+		int y0 = iy % period;
+		int x1 = (x0 + 1) % period;
+		int y1 = (y0 + 1) % period;
+		float a = Noise.value(x0, y0, seed);
+		float b = Noise.value(x1, y0, seed);
+		float c = Noise.value(x0, y1, seed);
+		float d = Noise.value(x1, y1, seed);
+		float top = a + (b - a) * tx;
+		float bottom = c + (d - c) * tx;
+		return top + (bottom - top) * ty;
+	}
+}

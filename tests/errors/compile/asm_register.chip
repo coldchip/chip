@@ -1,0 +1,6 @@
+// expect: :4: error: asm: add needs a register $n, not '5'
+class Main {
+	method main() : void {
+		int x = asm("add $0, $1, 5", 1) : int;
+	}
+}

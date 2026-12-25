@@ -1,0 +1,823 @@
+import String;
+import Convert;
+import Vector;
+import Token;
+import Node;
+import Errors;
+
+/*
+	A recursive descent parser for one file. Expressions, lowest
+	precedence first:
+
+	expr       = assign
+	assign     = ternary (("=" | "+=" | "-=" | ... | ">>=") assign)?
+	ternary    = or ("?" expr ":" ternary)?
+	or ... mul = the binary levels, left-associative; relational also has "instanceof" type
+	unary      = ("-" | "!" | "~" | "++" | "--") unary | "<" type ">" unary | postfix
+	postfix    = primary ("[" expr "]" | "." name | "." name "(" args ")" | "++" | "--")*
+	primary    = "new" type "(" args ")" | "syscall" "(" number ("," expr)* ")" ":" type
+	           | "asm" "(" string ("," expr)* ")" ":" type
+	           | "(" expr ")" | name "(" args ")" | name | number | char | string | "null"
+	           | "true" | "false" | "super" "(" args ")" | "super"
+*/
+class Parser {
+	const int LEVELS = 10;
+
+	Vector<Token> tokens;
+	int pos;
+	Token current;
+
+	method constructor(Vector<Token> tokens) : void {
+		this.tokens = tokens;
+		this.current = tokens.get(0);
+	}
+
+	/*
+		tokens
+	*/
+
+	// moves to the next token and returns the one before it
+	method advance() : Token {
+		Token token = this.current;
+		if(token.kind != Token.EOF) {
+			this.pos++;
+			this.current = this.tokens.get(this.pos);
+		}
+		return token;
+	}
+
+	method rewind(int pos) : void {
+		this.pos = pos;
+		this.current = this.tokens.get(pos);
+	}
+
+	method is(char[] s) : int {
+		return this.current.is(s);
+	}
+
+	method accept(char[] s) : int {
+		if(this.current.is(s)) {
+			advance();
+			return 1;
+		}
+		return 0;
+	}
+
+	method expect(char[] s) : void {
+		if(!accept(s)) {
+			Errors.at(this.current, new String("expected '") + s + "' but found '" + this.current.describe() + "'");
+		}
+	}
+
+	method expectName() : Token {
+		if(!this.current.isName()) {
+			Errors.at(this.current, new String("expected a name but found '") + this.current.describe() + "'");
+		}
+		return advance();
+	}
+
+	// for errors that show the raw token text
+	method found() : String {
+		return this.current.kind == Token.EOF ? new String("end of file") : this.current.text;
+	}
+
+	/*
+		types and declarations
+	*/
+
+	/*
+		<type> <name>: a name, optional type arguments, [] pairs, then a
+		name. Only looks ahead. In List<List<T>> x the lexer makes one >>
+		token, which closes two levels.
+	*/
+	method isDeclaration() : int {
+		int start = this.pos;
+		int result = 0;
+
+		if(this.current.isName()) {
+			advance();
+
+			if(accept("<")) {
+				int depth = 1;
+				while(depth > 0) {
+					if(this.current.isName()) {
+						advance();
+					} else if(accept(",") || (accept("[") && accept("]"))) {
+					} else if(accept("<")) {
+						depth++;
+					} else if(accept(">")) {
+						depth--;
+					} else if(accept(">>")) {
+						depth -= 2;
+					} else {
+						break;
+					}
+				}
+				if(depth != 0) {
+					rewind(start);
+					return 0;
+				}
+			}
+
+			while(accept("[")) {
+				if(!accept("]")) {
+					rewind(start);
+					return 0;
+				}
+			}
+			result = this.current.isName();
+		}
+
+		rewind(start);
+		return result;
+	}
+
+	// the > that closes type arguments; >> is split so its second half closes the outer list
+	method expectClosingAngle() : void {
+		if(is(">>")) {
+			this.current.text = new String(">");
+			return;
+		}
+		expect(">");
+	}
+
+	// name<type, ...>[]...[]
+	method parseType() : Node {
+		Node node = new Node(Node.TYPE, this.current);
+		expectName();
+		if(accept("<")) {
+			node.add(parseType());
+			while(accept(",")) {
+				node.add(parseType());
+			}
+			expectClosingAngle();
+		}
+		while(accept("[")) {
+			node.arrayDepth++;
+			expect("]");
+		}
+		return node;
+	}
+
+	method parseBlock() : Node {
+		Node node = new Node(Node.BLOCK, this.current);
+		expect("{");
+		while(!is("}")) {
+			if(this.current.kind == Token.EOF) {
+				Errors.at(node.token, "unterminated block");
+			}
+			node.add(parseStatement());
+		}
+		expect("}");
+		return node;
+	}
+
+	// [static] <type> <name>;
+	method parseField() : Node {
+		int isStatic = accept("static");
+		Node type = parseType();
+		Node node = new Node(Node.FIELD, expectName());
+		node.dataType = type;
+		node.isStatic = isStatic;
+		expect(";");
+		return node;
+	}
+
+	// const <type> <name> = <literal>;
+	method parseConst() : Node {
+		expect("const");
+		Node type = parseType();
+		Node node = new Node(Node.CONST, expectName());
+		node.dataType = type;
+		expect("=");
+		node.body = parseExpression();
+		expect(";");
+		return node;
+	}
+
+	method parseParams() : Node {
+		Node node = new Node(Node.PARAM, this.current);
+		if(is(")")) {
+			return node;
+		}
+		do {
+			Node type = parseType();
+			Node param = new Node(Node.VARIABLE, expectName());
+			param.dataType = type;
+			node.add(param);
+		} while(accept(","));
+		return node;
+	}
+
+	method parseArgs() : Node {
+		Node node = new Node(Node.ARG, this.current);
+		if(is(")")) {
+			return node;
+		}
+		do {
+			node.add(parseExpression());
+		} while(accept(","));
+		return node;
+	}
+
+	/*
+		method <name>(<params>) : <type> { ... }
+		method operator<op>(<param>) : <type> { ... }
+	*/
+	method parseMethod() : Node {
+		expect("method");
+
+		Node node = new Node(Node.METHOD, null);
+		if(accept("operator")) {
+			node.token = this.current;
+			if(this.current.kind != Token.PUNCTUATION) {
+				Errors.at(this.current, "expected an operator after 'operator'");
+			}
+			advance();
+		} else {
+			node.token = expectName();
+		}
+
+		expect("(");
+		node.args = parseParams();
+		expect(")");
+
+		expect(":");
+		node.dataType = parseType();
+
+		node.body = parseBlock();
+		return node;
+	}
+
+	// class <name><type parameters> [extends <class>] { <constants, fields and methods> }
+	method parseClass() : Node {
+		expect("class");
+
+		Node node = new Node(Node.CLASS, expectName());
+
+		node.args = new Node(Node.PARAM, this.current);
+		if(accept("<")) {
+			do {
+				node.args.add(new Node(Node.TYPE, expectName()));
+			} while(accept(","));
+			expect(">");
+		}
+
+		if(accept("extends")) {
+			node.dataType = parseType();
+		}
+
+		expect("{");
+
+		while(!is("}")) {
+			if(is("method")) {
+				node.add(parseMethod());
+			} else if(is("const")) {
+				node.add(parseConst());
+			} else if(isDeclaration() || is("static")) {
+				node.add(parseField());
+			} else {
+				Errors.at(this.current, new String("expected a field, constant or method but found '") + found() + "'");
+			}
+		}
+
+		expect("}");
+		return node;
+	}
+
+	/*
+		statements
+	*/
+
+	// <type> <name> [= <expr>]
+	method parseDeclaration() : Node {
+		Node type = parseType();
+		Node node = new Node(Node.DECL, expectName());
+		node.dataType = type;
+		if(accept("=")) {
+			node.body = parseExpression();
+		}
+		return node;
+	}
+
+	method parseExpressionStatement() : Node {
+		Node node = new Node(Node.EXPR, this.current);
+		node.body = parseExpression();
+		return node;
+	}
+
+	method parseStatement() : Node {
+		Token token = this.current;
+
+		if(accept("if")) {
+			Node node = new Node(Node.IF, token);
+			expect("(");
+			node.condition = parseExpression();
+			expect(")");
+			node.body = parseStatement();
+			if(accept("else")) {
+				node.alternate = parseStatement();
+			}
+			return node;
+		}
+
+		if(accept("while")) {
+			Node node = new Node(Node.WHILE, token);
+			expect("(");
+			node.condition = parseExpression();
+			expect(")");
+			node.body = parseStatement();
+			return node;
+		}
+
+		if(accept("do")) {
+			Node node = new Node(Node.DO, token);
+			node.body = parseStatement();
+			expect("while");
+			expect("(");
+			node.condition = parseExpression();
+			expect(")");
+			expect(";");
+			return node;
+		}
+
+		// for(<init>; <condition>; <increment>), every part is optional
+		if(accept("for")) {
+			Node node = new Node(Node.FOR, token);
+			expect("(");
+			if(!is(";")) {
+				node.init = isDeclaration() ? parseDeclaration() : parseExpressionStatement();
+			}
+			expect(";");
+			if(!is(";")) {
+				node.condition = parseExpression();
+			}
+			expect(";");
+			if(!is(")")) {
+				node.increment = parseExpression();
+			}
+			expect(")");
+			node.body = parseStatement();
+			return node;
+		}
+
+		// switch(<expr>) { case <constant>, ...: <statements> default: <statements> }
+		if(accept("switch")) {
+			Node node = new Node(Node.SWITCH, token);
+			expect("(");
+			node.condition = parseExpression();
+			expect(")");
+			expect("{");
+
+			while(!accept("}")) {
+				Node label = new Node(Node.CASE, this.current);
+				label.args = new Node(Node.ARG, this.current);
+
+				if(accept("case")) {
+					do {
+						label.args.add(parseExpression());
+					} while(accept(","));
+				} else if(!accept("default")) {
+					Errors.at(this.current, new String("expected 'case' or 'default' but found '") + found() + "'");
+				}
+				expect(":");
+
+				label.body = new Node(Node.BLOCK, this.current);
+				while(!is("case") && !is("default") && !is("}")) {
+					if(this.current.kind == Token.EOF) {
+						Errors.at(node.token, "unterminated switch");
+					}
+					label.body.add(parseStatement());
+				}
+
+				node.add(label);
+			}
+			return node;
+		}
+
+		if(accept("break")) {
+			expect(";");
+			return new Node(Node.BREAK, token);
+		}
+
+		if(accept("continue")) {
+			expect(";");
+			return new Node(Node.CONTINUE, token);
+		}
+
+		if(accept("return")) {
+			Node node = new Node(Node.RETURN, token);
+			if(!is(";")) {
+				node.body = parseExpression();
+			}
+			expect(";");
+			return node;
+		}
+
+		if(is("{")) {
+			return parseBlock();
+		}
+
+		if(accept(";")) {
+			return new Node(Node.BLOCK, token);
+		}
+
+		if(isDeclaration()) {
+			Node node = parseDeclaration();
+			expect(";");
+			return node;
+		}
+
+		Node node = parseExpressionStatement();
+		expect(";");
+		return node;
+	}
+
+	/*
+		expressions
+	*/
+
+	method parseExpression() : Node {
+		return parseAssign();
+	}
+
+	// the operator kind of +=, -=, ... at the current token, -1 if it is not one
+	method compoundKind() : int {
+		if(is("+=")) { return Node.ADD; }
+		if(is("-=")) { return Node.SUB; }
+		if(is("*=")) { return Node.MUL; }
+		if(is("/=")) { return Node.DIV; }
+		if(is("%=")) { return Node.MOD; }
+		if(is("&=")) { return Node.BITAND; }
+		if(is("|=")) { return Node.BITOR; }
+		if(is("^=")) { return Node.BITXOR; }
+		if(is("<<=")) { return Node.SHL; }
+		if(is(">>=")) { return Node.SHR; }
+		return -1;
+	}
+
+	method compound(Token token, int op, Node target, Node value, int postfix) : Node {
+		Node node = new Node(Node.COMPOUND, token, target, value);
+		node.op = op;
+		node.postfix = postfix;
+		return node;
+	}
+
+	// the 1 in ++x and x++
+	method one(Token token) : Node {
+		Node node = new Node(Node.NUMBER, token);
+		node.value = 1;
+		return node;
+	}
+
+	method parseAssign() : Node {
+		Node node = parseTernary();
+		Token token = this.current;
+
+		if(accept("=")) {
+			return new Node(Node.ASSIGN, token, node, parseAssign());
+		}
+
+		int op = compoundKind();
+		if(op >= 0) {
+			advance();
+			return compound(token, op, node, parseAssign(), 0);
+		}
+
+		return node;
+	}
+
+	method parseTernary() : Node {
+		Node node = parseBinary(0);
+		Token token = this.current;
+
+		if(accept("?")) {
+			Node ternary = new Node(Node.TERNARY, token);
+			ternary.condition = node;
+			ternary.left = parseExpression();
+			expect(":");
+			ternary.right = parseTernary();
+			return ternary;
+		}
+
+		return node;
+	}
+
+	// the node kind of a binary operator of the given level at the current token, -1 if none
+	method binaryKind(int level) : int {
+		switch(level) {
+			case 0:
+				if(is("||")) { return Node.OR; }
+			case 1:
+				if(is("&&")) { return Node.AND; }
+			case 2:
+				if(is("|")) { return Node.BITOR; }
+			case 3:
+				if(is("^")) { return Node.BITXOR; }
+			case 4:
+				if(is("&")) { return Node.BITAND; }
+			case 5:
+				if(is("==")) { return Node.EQ; }
+				if(is("!=")) { return Node.NE; }
+			case 6:
+				if(is("<")) { return Node.LT; }
+				if(is("<=")) { return Node.LE; }
+				if(is(">")) { return Node.GT; }
+				if(is(">=")) { return Node.GE; }
+			case 7:
+				if(is("<<")) { return Node.SHL; }
+				if(is(">>")) { return Node.SHR; }
+			case 8:
+				if(is("+")) { return Node.ADD; }
+				if(is("-")) { return Node.SUB; }
+			case 9:
+				if(is("*")) { return Node.MUL; }
+				if(is("/")) { return Node.DIV; }
+				if(is("%")) { return Node.MOD; }
+		}
+		return -1;
+	}
+
+	method parseBinary(int level) : Node {
+		if(level == LEVELS) {
+			return parseUnary();
+		}
+
+		Node node = parseBinary(level + 1);
+		for(;;) {
+			Token token = this.current;
+			if(level == 6 && accept("instanceof")) {
+				Node test = new Node(Node.INSTANCEOF, token);
+				test.left = node;
+				test.dataType = parseType();
+				node = test;
+				continue;
+			}
+			int kind = binaryKind(level);
+			if(kind < 0) {
+				return node;
+			}
+			advance();
+			node = new Node(kind, token, node, parseBinary(level + 1));
+		}
+	}
+
+	method parseUnary() : Node {
+		Token token = this.current;
+
+		if(accept("-")) {
+			Node body = parseUnary();
+			// fold negative literals so -1 is a single push
+			if(body.kind == Node.NUMBER) {
+				body.value = -body.value;
+				return body;
+			}
+			if(body.kind == Node.FLOAT) {
+				body.fvalue = -body.fvalue;
+				return body;
+			}
+			Node node = new Node(Node.NEG, token);
+			node.body = body;
+			return node;
+		}
+		if(accept("!")) {
+			Node node = new Node(Node.NOT, token);
+			node.body = parseUnary();
+			return node;
+		}
+		if(accept("~")) {
+			Node node = new Node(Node.BITNOT, token);
+			node.body = parseUnary();
+			return node;
+		}
+		if(accept("++")) {
+			return compound(token, Node.ADD, parseUnary(), one(token), 0);
+		}
+		if(accept("--")) {
+			return compound(token, Node.SUB, parseUnary(), one(token), 0);
+		}
+		if(accept("<")) {
+			Node node = new Node(Node.CAST, token);
+			node.dataType = parseType();
+			expect(">");
+			node.body = parseUnary();
+			return node;
+		}
+		return parsePostfix();
+	}
+
+	method parsePostfix() : Node {
+		Node node = parsePrimary();
+
+		for(;;) {
+			Token token = this.current;
+
+			if(accept("[")) {
+				Node index = new Node(Node.INDEX, token);
+				index.body = node;
+				index.index = parseExpression();
+				expect("]");
+				node = index;
+			} else if(accept(".")) {
+				Token name = expectName();
+				Node member;
+				if(accept("(")) {
+					member = new Node(Node.CALL, name);
+					member.args = parseArgs();
+					expect(")");
+				} else {
+					member = new Node(Node.MEMBER, name);
+				}
+				member.body = node;
+				node = member;
+			} else if(accept("++")) {
+				node = compound(token, Node.ADD, node, one(token), 1);
+			} else if(accept("--")) {
+				node = compound(token, Node.SUB, node, one(token), 1);
+			} else {
+				return node;
+			}
+		}
+	}
+
+	method parseNumber(Token token) : Node {
+		String text = token.text;
+
+		if(text.indexOf('.') >= 0) {
+			Node node = new Node(Node.FLOAT, token);
+			node.fvalue = Convert.float(text);
+			return node;
+		}
+
+		int base = 10;
+		int start = 0;
+		if(text.count > 1 && text.buffer[0] == '0' && (text.buffer[1] == 'x' || text.buffer[1] == 'X')) {
+			base = 16;
+			start = 2;
+		} else if(text.count > 1 && text.buffer[0] == '0' && (text.buffer[1] == 'b' || text.buffer[1] == 'B')) {
+			base = 2;
+			start = 2;
+		}
+
+		// the value wraps into 64 bits like C's strtoull; only more than 64 bits of digits is an error
+		while(start < text.count - 1 && text.buffer[start] == '0') {
+			start++;
+		}
+		int digits = text.count - start;
+		int tooBig = 0;
+		if(base == 16) {
+			tooBig = digits > 16;
+		} else if(base == 2) {
+			tooBig = digits > 64;
+		} else if(digits > 20) {
+			tooBig = 1;
+		} else if(digits == 20) {
+			tooBig = text.substring(start, text.count).compare("18446744073709551615") > 0;
+		}
+		if(tooBig) {
+			Errors.at(token, new String("number ") + text + " does not fit in 64 bits");
+		}
+
+		int value = 0;
+		for(int i = start; i < text.count; i++) {
+			char c = text.buffer[i];
+			int digit = c <= '9' ? c - '0' : (c | 32) - 'a' + 10;
+			value = value * base + digit;
+		}
+
+		Node node = new Node(Node.NUMBER, token);
+		node.value = value;
+		return node;
+	}
+
+	method parsePrimary() : Node {
+		Token token = this.current;
+
+		if(accept("new")) {
+			Node type = parseType();
+			Node node;
+
+			expect("(");
+			if(type.arrayDepth > 0) {
+				// new int[](length)
+				node = new Node(Node.NEWARRAY, token);
+				node.args = parseExpression();
+			} else {
+				// new Class(args)
+				node = new Node(Node.NEW, token);
+				node.args = parseArgs();
+			}
+			expect(")");
+
+			node.dataType = type;
+			return node;
+		}
+
+		if(accept("syscall")) {
+			Node node = new Node(Node.SYSCALL, token);
+
+			expect("(");
+			Token number = this.current;
+			if(number.kind != Token.NUMBER || number.text.indexOf('.') >= 0) {
+				Errors.at(number, "syscall needs a syscall number first");
+			}
+			advance();
+			node.value = parseNumber(number).value;
+
+			node.args = new Node(Node.ARG, token);
+			while(accept(",")) {
+				node.args.add(parseExpression());
+			}
+			expect(")");
+
+			expect(":");
+			node.dataType = parseType();
+			return node;
+		}
+
+		if(accept("asm")) {
+			Node node = new Node(Node.ASM, token);
+
+			expect("(");
+			if(this.current.kind != Token.STRING) {
+				Errors.at(this.current, "asm needs its instructions as a string first");
+			}
+			node.text = new Node(Node.STRING, advance());
+
+			node.args = new Node(Node.ARG, token);
+			while(accept(",")) {
+				node.args.add(parseExpression());
+			}
+			expect(")");
+
+			expect(":");
+			node.dataType = parseType();
+			return node;
+		}
+
+		if(accept("(")) {
+			Node node = parseExpression();
+			expect(")");
+			return node;
+		}
+
+		if(accept("null")) {
+			return new Node(Node.NULL, token);
+		}
+
+		// true and false are the integers 1 and 0
+		if(accept("true") || accept("false")) {
+			Node node = new Node(Node.NUMBER, token);
+			node.value = token.text.buffer[0] == 't';
+			return node;
+		}
+
+		// super.name(args) calls the parent's method, super(args) its constructor
+		if(accept("super")) {
+			Node node = new Node(Node.SUPER, token);
+			if(accept("(")) {
+				Node call = new Node(Node.CALL, token);
+				call.body = node;
+				call.args = parseArgs();
+				expect(")");
+				return call;
+			}
+			return node;
+		}
+
+		if(token.isName()) {
+			advance();
+			if(accept("(")) {
+				// foo(args) calls this.foo(args)
+				Node call = new Node(Node.CALL, token);
+				call.args = parseArgs();
+				expect(")");
+				return call;
+			}
+			return new Node(Node.VARIABLE, token);
+		}
+
+		if(token.kind == Token.NUMBER) {
+			advance();
+			return parseNumber(token);
+		}
+
+		if(token.kind == Token.CHAR) {
+			advance();
+			Node node = new Node(Node.CHAR, token);
+			node.value = token.text.buffer[0];
+			return node;
+		}
+
+		if(token.kind == Token.STRING) {
+			advance();
+			return new Node(Node.STRING, token);
+		}
+
+		if(token.kind == Token.EOF) {
+			Errors.at(token, "expected an expression but reached the end of the file");
+		}
+		Errors.at(token, new String("expected an expression but found '") + (token.kind == Token.STRING ? new String("string") : token.text) + "'");
+		return null;
+	}
+}

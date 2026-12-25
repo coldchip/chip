@@ -1,0 +1,1097 @@
+import String;
+import Convert;
+import Vector;
+import Token;
+import Node;
+import Type;
+import Scope;
+import Opcode;
+import Asm;
+import Errors;
+
+/*
+	Resolves names and types and checks the program. Afterwards every
+	expression node has its type, variables have their slot, fields their
+	index and calls their method; implicit conversions are CAST nodes.
+*/
+class Checker {
+	const int MAX_REGISTERS = 65535;
+	const int MAX_FIELDS = 65535;
+	const int MAX_STATICS = 65535;
+
+	Types types;
+	Scope scope;
+	Type currentClass;
+	Method currentMethod;
+	int loopDepth;      // loops around the statement, for continue
+	int breakDepth;     // loops and switches around the statement, for break
+	Node allowedSuper;  // the super(...) call that starts the constructor being checked
+
+	Vector<Type> classes;   // every class, depth first: each class is followed by the ones that extend it
+	int nstatics;
+
+	// checks the program and returns its entry point, Main.main()
+	method check(Node program) : Method {
+		this.types = new Types();
+		this.scope = new Scope();
+		this.classes = new Vector<Type>();
+
+		declareClasses(program);
+		declareMembers();
+		assignVirtualSlots();
+
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			for(int m = 0; m < declaration.size(); m++) {
+				if(declaration.get(m).kind == Node.METHOD) {
+					checkMethod(declaration.ty, declaration.get(m));
+				}
+			}
+		}
+
+		Type main = this.types.get(new String("Main"));
+		if(main == null || main.kind != Type.CLASS) {
+			Errors.fatal("the program needs a class Main with a method main() : void");
+		}
+
+		Method entry = this.types.findExact(main, new String("main"), new Vector<Type>());
+		if(entry == null) {
+			Errors.at(main.token, "class Main needs a method main() : void");
+		}
+		if(entry.type.kind != Type.VOID) {
+			Errors.at(entry.token, "main() must return void");
+		}
+		return entry;
+	}
+
+	/*
+		types
+	*/
+
+	method resolveType(Node type) : Type {
+		String name = type.token.text;
+		Type ty = this.currentClass != null ? this.currentClass.param(name) : null;
+		if(ty == null) {
+			ty = this.types.get(name);
+		}
+		if(ty == null) {
+			Errors.at(type.token, new String("unknown type ") + name);
+		}
+
+		int nargs = type.size();
+		int nparams = ty.params.size();
+		if(nparams > 0 || nargs > 0) {
+			if(nparams == 0) {
+				Errors.at(type.token, ty.name + " is not generic, it takes no type arguments");
+			}
+			if(nargs != nparams) {
+				Errors.at(type.token, ty.name + " needs " + nparams + " type argument" + (nparams == 1 ? "" : "s"));
+			}
+
+			Vector<Type> args = new Vector<Type>();
+			for(int i = 0; i < nargs; i++) {
+				Type arg = resolveType(type.get(i));
+				if(!arg.isReference()) {
+					Errors.at(type.get(i).token, new String("type argument must be a class or an array, not ") + arg.name);
+				}
+				args.add(arg);
+			}
+			ty = this.types.instantiate(ty, args);
+		}
+
+		for(int i = 0; i < type.arrayDepth; i++) {
+			if(ty.kind == Type.VOID) {
+				Errors.at(type.token, "cannot make an array of void");
+			}
+			ty = ty.arrayType();
+		}
+		return ty;
+	}
+
+	method resolveValueType(Node type, char[] what) : Type {
+		Type ty = resolveType(type);
+		if(ty.kind == Type.VOID) {
+			Errors.at(type.token, new String(what) + " cannot be void");
+		}
+		return ty;
+	}
+
+	// node converted to to, through a CAST node if needed; what names the context for errors
+	method coerce(Node node, Type to, char[] what) : Node {
+		// like Java, an integer constant that fits converts to char: buffer[0] = 65;
+		if(node.kind == Node.NUMBER && to.kind == Type.CHAR && node.value >= 0 && node.value <= 255) {
+			node.ty = to;
+			return node;
+		}
+
+		if(!this.types.assignable(node.ty, to)) {
+			Errors.at(node.token, new String(what) + ": cannot convert " + node.ty.name + " to " + to.name);
+		}
+		if(node.ty == to) {
+			return node;
+		}
+
+		// the other literals convert at compile time: 'a' to int, 1 to float, null to any reference type
+		int literal = node.kind == Node.NUMBER || node.kind == Node.CHAR;
+		if(literal && to.kind == Type.INT) {
+			node.kind = Node.NUMBER;
+		} else if(literal && to.kind == Type.FLOAT) {
+			node.kind = Node.FLOAT;
+			node.fvalue = node.value;
+		} else if(node.kind != Node.NULL) {
+			Node cast = new Node(Node.CAST, node.token);
+			cast.body = node;
+			cast.ty = to;
+			return cast;
+		}
+		node.ty = to;
+		return node;
+	}
+
+	method checkCondition(Node node) : void {
+		Type ty = walkValue(node);
+		if(!ty.isInteger() && !ty.isReference()) {
+			Errors.at(node.token, new String("condition must be an integer or a reference, not ") + ty.name);
+		}
+	}
+
+	// char is promoted to int by arithmetic, like Java
+	method promote(Type ty) : Type {
+		return ty.kind == Type.CHAR ? this.types.intType : ty;
+	}
+
+	method operatorName(int kind) : String {
+		switch(kind) {
+			case Node.ADD:
+				return new String("+");
+			case Node.SUB:
+				return new String("-");
+			case Node.MUL:
+				return new String("*");
+			case Node.DIV:
+				return new String("/");
+			case Node.MOD:
+				return new String("%");
+			case Node.BITAND:
+				return new String("&");
+			case Node.BITOR:
+				return new String("|");
+			case Node.BITXOR:
+				return new String("^");
+			case Node.SHL:
+				return new String("<<");
+			case Node.SHR:
+				return new String(">>");
+		}
+		return new String("?");
+	}
+
+	method isIntegerOperator(int kind) : int {
+		return kind == Node.BITAND || kind == Node.BITOR || kind == Node.BITXOR || kind == Node.SHL || kind == Node.SHR;
+	}
+
+	/*
+		method calls
+	*/
+
+	method resolveCall(Token token, Type receiver, String name, Node args, String display) : Method {
+		Vector<Type> argTypes = new Vector<Type>();
+		for(int i = 0; i < args.size(); i++) {
+			argTypes.add(walkValue(args.get(i)));
+		}
+
+		int[] ambiguous = new int[](1);
+		Method callee = this.types.resolveMethod(receiver, name, argTypes, ambiguous);
+
+		if(callee == null) {
+			String wanted = this.types.signature(new String(), display, argTypes);
+			if(ambiguous[0]) {
+				Errors.at(token, new String("call to ") + receiver.name + "." + wanted + " is ambiguous");
+			}
+			String message = new String("no method ") + receiver.name + "." + wanted;
+			if(receiver.hasMethod(name)) {
+				message.append(", candidates are:");
+				Vector<Method> methods = this.types.candidates(receiver, name);
+				for(int i = 0; i < methods.size(); i++) {
+					message.append("\n    ");
+					message.append(methods.get(i).signature);
+				}
+			}
+			Errors.at(token, message);
+		}
+
+		// convert the arguments to the parameter types
+		for(int i = 0; i < args.size(); i++) {
+			args.list.set(i, coerce(args.get(i), this.types.subst(receiver, callee.params.get(i)), "argument"));
+		}
+		return callee;
+	}
+
+	/*
+		The constructor without parameters that runs when an object of class
+		is made without arguments: its own, or for a class without
+		constructors its parent's, and so on. null if no class on the way has
+		constructors.
+	*/
+	method defaultConstructor(Type owner, Token token) : Method {
+		for(; owner != null; owner = owner.parent) {
+			if(owner.hasOwnMethod(new String("constructor"))) {
+				Method found = this.types.findExact(owner, new String("constructor"), new Vector<Type>());
+				if(found == null) {
+					Errors.at(token, new String("class ") + owner.name + " has no constructor without parameters");
+				}
+				return found;
+			}
+		}
+		return null;
+	}
+
+	// the constructor that new C(args) and super(args) run, null for none
+	method findConstructor(Token token, Type owner, Node args) : Method {
+		if(owner.hasOwnMethod(new String("constructor"))) {
+			return resolveCall(token, owner, new String("constructor"), args, new String("constructor"));
+		}
+		if(args.size() > 0) {
+			Errors.at(token, new String("class ") + owner.name + " has no constructor");
+		}
+		return defaultConstructor(owner.base().parent, token);
+	}
+
+	// a + b on an object calls the method operator+ of a's class
+	method walkOperatorCall(Node node, Type left) : Type {
+		String name = operatorName(node.kind);
+
+		if(!left.hasMethod(name)) {
+			Errors.at(node.token, new String("class ") + left.name + " has no operator" + name);
+		}
+
+		Node args = new Node(Node.ARG, node.token);
+		args.add(node.right);
+
+		Method callee = resolveCall(node.token, left, name, args, new String("operator") + name);
+
+		node.kind = Node.CALL;
+		node.body = node.left;
+		node.args = args;
+		node.left = null;
+		node.right = null;
+		node.function = callee;
+		node.ty = this.types.subst(left, callee.type);
+		return node.ty;
+	}
+
+	/*
+		expressions
+	*/
+
+	method checkLvalue(Node node) : void {
+		switch(node.kind) {
+			case Node.VARIABLE:
+				if(node.isClass) {
+					Errors.at(node.token, new String("cannot assign to class ") + node.token.text);
+				}
+				if(node.token.text.equals("this")) {
+					Errors.at(node.token, "cannot assign to this");
+				}
+			case Node.MEMBER:
+				if(node.body.ty.kind == Type.ARRAY) {
+					Errors.at(node.token, "the length of an array cannot be assigned");
+				}
+			case Node.INDEX:
+			default:
+				Errors.at(node.token, "cannot assign to this expression");
+		}
+	}
+
+	// walks an expression that must produce a value
+	method walkValue(Node node) : Type {
+		Type ty = walk(node);
+		if(node.isClass) {
+			Errors.at(node.token, node.token.text + " is a class, not a value");
+		}
+		if(ty.kind == Type.VOID) {
+			Errors.at(node.token, "expression has no value (it is void)");
+		}
+		return ty;
+	}
+
+	method walkBinaryArithmetic(Node node) : Type {
+		Type left = walkValue(node.left);
+		Type right = walkValue(node.right);
+
+		if(left.kind == Type.CLASS) {
+			return walkOperatorCall(node, left);
+		}
+
+		if(!left.isNumeric() || !right.isNumeric()) {
+			Errors.at(node.token, new String("operator ") + operatorName(node.kind) + " needs numbers, not " + left.name + " and " + right.name);
+		}
+		if(isIntegerOperator(node.kind) && (!left.isInteger() || !right.isInteger())) {
+			Errors.at(node.token, new String("operator ") + operatorName(node.kind) + " needs integers, not " + left.name + " and " + right.name);
+		}
+
+		Type common = promote(this.types.common(left, right));
+		node.left = coerce(node.left, common, "operand");
+		node.right = coerce(node.right, common, "operand");
+		node.ty = common;
+		return common;
+	}
+
+	method walkComparison(Node node) : Type {
+		Type left = walkValue(node.left);
+		Type right = walkValue(node.right);
+		Type common;
+
+		if(left.isNumeric() && right.isNumeric()) {
+			common = promote(this.types.common(left, right));
+		} else {
+			common = this.types.common(left, right);
+			if(common == null || (node.kind != Node.EQ && node.kind != Node.NE)) {
+				Errors.at(node.token, new String("cannot compare ") + left.name + " with " + right.name);
+			}
+		}
+
+		node.left = coerce(node.left, common, "operand");
+		node.right = coerce(node.right, common, "operand");
+		node.ty = this.types.intType;
+		return node.ty;
+	}
+
+	method walkCompound(Node node) : Type {
+		Type target = walkValue(node.left);
+		checkLvalue(node.left);
+
+		Type value = walkValue(node.right);
+
+		if(target.kind == Type.CLASS) {
+			// s += x is s = s.operator+(x), the result must fit back into s
+			String name = operatorName(node.op);
+			if(!target.hasMethod(name)) {
+				Errors.at(node.token, new String("class ") + target.name + " has no operator" + name);
+			}
+
+			Node args = new Node(Node.ARG, node.token);
+			args.add(node.right);
+
+			node.function = resolveCall(node.token, target, name, args, new String("operator") + name);
+			node.right = args.get(0);
+
+			Type result = this.types.subst(target, node.function.type);
+			if(!this.types.assignable(result, target)) {
+				Errors.at(node.token, new String("operator") + name + " returns " + result.name + ", which cannot be stored in " + target.name);
+			}
+			node.ty = target;
+			return target;
+		}
+
+		if(!target.isNumeric() || !value.isNumeric()) {
+			Errors.at(node.token, new String("operator ") + operatorName(node.op) + "= needs numbers, not " + target.name + " and " + value.name);
+		}
+		if(isIntegerOperator(node.op) && (!target.isInteger() || !value.isInteger())) {
+			Errors.at(node.token, new String("operator ") + operatorName(node.op) + "= needs integers, not " + target.name + " and " + value.name);
+		}
+
+		// the operation happens in the common type, the result is narrowed back like Java
+		Type common = promote(this.types.common(target, value));
+		node.right = coerce(node.right, common, "operand");
+		node.ty = target;
+		return target;
+	}
+
+	method walkCast(Node node) : Type {
+		if(node.dataType == null) {
+			// an implicit conversion made by this pass
+			return node.ty;
+		}
+
+		Type from = walkValue(node.body);
+		Type to = resolveValueType(node.dataType, "cast type");
+
+		// classes cast up and down their hierarchy, casts down are checked when the program runs
+		int ok = from == to ||
+		         (from.isNumeric() && to.isNumeric()) ||
+		         (from.isReference() && to.kind == Type.INT) ||
+		         (from.kind == Type.NULL && to.isReference()) ||
+		         (from.kind == Type.CLASS && to.kind == Type.CLASS && (from.isSubclass(to) || to.isSubclass(from)));
+		if(!ok) {
+			Errors.at(node.token, new String("cannot cast ") + from.name + " to " + to.name);
+		}
+
+		node.ty = to;
+		return to;
+	}
+
+	method walkCall(Node node) : Type {
+		Type receiver;
+
+		if(node.body != null && node.body.kind == Node.SUPER) {
+			Type parent = this.currentClass.parent;
+			if(parent == null) {
+				Errors.at(node.body.token, new String("class ") + this.currentClass.name + " does not extend a class, it has no super");
+			}
+			if(node.token == node.body.token) {
+				// super(args) runs the parent's constructor
+				if(node != this.allowedSuper) {
+					Errors.at(node.token, "super(...) can only be the first statement of a constructor");
+				}
+				node.function = findConstructor(node.token, parent, node.args);
+				node.ty = this.types.voidType;
+				return node.ty;
+			}
+			// super.name(args) calls the parent's method, without virtual dispatch
+			receiver = parent;
+		} else if(node.body == null) {
+			// foo() means this.foo()
+			receiver = this.currentClass;
+		} else {
+			receiver = walk(node.body);
+			if(receiver.kind == Type.VOID) {
+				Errors.at(node.token, "cannot call a method on void");
+			}
+			if(receiver.kind != Type.CLASS) {
+				Errors.at(node.token, new String("cannot call ") + node.token.text + "() on " + receiver.name);
+			}
+			if(node.body.isClass && receiver.params.size() > 0) {
+				Errors.at(node.body.token, new String("generic class ") + receiver.name + " needs type arguments, call its methods on an object");
+			}
+		}
+
+		node.function = resolveCall(node.token, receiver, node.token.text, node.args, node.token.text);
+		node.ty = this.types.subst(receiver, node.function.type);
+		return node.ty;
+	}
+
+	// a constant used in an expression becomes its literal
+	method useConstant(Node node, Constant constant) : void {
+		switch(constant.type.kind) {
+			case Type.FLOAT:
+				node.kind = Node.FLOAT;
+			case Type.CHAR:
+				node.kind = Node.CHAR;
+			default:
+				node.kind = Node.NUMBER;
+		}
+		node.value = constant.value;
+		node.fvalue = constant.fvalue;
+		node.ty = constant.type;
+		node.isClass = 0;
+	}
+
+	method walkVariable(Node node) : void {
+		Var var = this.scope.get(node.token.text);
+		if(var != null) {
+			node.offset = var.offset;
+			node.ty = var.type;
+			return;
+		}
+
+		// a constant of this class
+		Constant constant = this.currentClass != null ? this.currentClass.constant(node.token.text) : null;
+		if(constant != null) {
+			useConstant(node, constant);
+			return;
+		}
+
+		// a class name, as in Console.write()
+		Type named = this.types.get(node.token.text);
+		if(named != null && named.kind == Type.CLASS) {
+			node.isClass = 1;
+			node.ty = named;
+			return;
+		}
+
+		if(this.currentClass != null && this.currentClass.field(node.token.text) != null) {
+			Errors.at(node.token, new String("undefined variable ") + node.token.text + " (fields are accessed with this." + node.token.text + ")");
+		}
+		Field field = this.currentClass != null ? this.currentClass.staticField(node.token.text) : null;
+		if(field != null) {
+			Errors.at(node.token, new String("undefined variable ") + node.token.text + " (static fields are accessed with " + field.owner.name + "." + node.token.text + ")");
+		}
+		Errors.at(node.token, new String("undefined variable ") + node.token.text);
+	}
+
+	method walkMember(Node node) : void {
+		Type ty = walk(node.body);
+
+		if(node.body.isClass) {
+			Constant constant = ty.constant(node.token.text);
+			if(constant != null) {
+				useConstant(node, constant);
+				return;
+			}
+			Field field = ty.staticField(node.token.text);
+			if(field == null) {
+				Errors.at(node.token, new String("class ") + ty.name + " has no constant or static field " + node.token.text + " (fields need an object)");
+			}
+			node.isStatic = 1;
+			node.offset = field.offset;
+			node.ty = field.type;
+			return;
+		}
+
+		if(ty.kind == Type.ARRAY) {
+			if(!node.token.text.equals("count")) {
+				Errors.at(node.token, new String("arrays only have a count, not ") + node.token.text);
+			}
+			node.ty = this.types.intType;
+			return;
+		}
+
+		if(ty.kind != Type.CLASS) {
+			Errors.at(node.token, ty.name + " has no field " + node.token.text);
+		}
+
+		Field field = ty.field(node.token.text);
+		if(field == null) {
+			Field other = ty.staticField(node.token.text);
+			if(other != null) {
+				Errors.at(node.token, node.token.text + " is a static field, it is accessed with " + other.owner.name + "." + node.token.text);
+			}
+			Errors.at(node.token, new String("class ") + ty.name + " has no field " + node.token.text);
+		}
+
+		node.offset = field.offset;
+		node.ty = this.types.subst(ty, field.type);
+	}
+
+	method walk(Node node) : Type {
+		switch(node.kind) {
+			case Node.NUMBER:
+				node.ty = this.types.intType;
+			case Node.FLOAT:
+				node.ty = this.types.floatType;
+			case Node.CHAR:
+				node.ty = this.types.charType;
+			case Node.STRING:
+				node.ty = this.types.charType.arrayType();
+			case Node.NULL:
+				node.ty = this.types.nullType;
+			case Node.VARIABLE:
+				walkVariable(node);
+			case Node.ASSIGN:
+				Type target = walkValue(node.left);
+				checkLvalue(node.left);
+				walkValue(node.right);
+				node.right = coerce(node.right, target, "assignment");
+				node.ty = target;
+			case Node.COMPOUND:
+				walkCompound(node);
+			case Node.TERNARY:
+				checkCondition(node.condition);
+				Type left = walkValue(node.left);
+				Type right = walkValue(node.right);
+				Type common = this.types.common(left, right);
+				if(common == null) {
+					Errors.at(node.token, new String("the branches of ?: have incompatible types ") + left.name + " and " + right.name);
+				}
+				if(common.kind == Type.NULL) {
+					Errors.at(node.token, "both branches of ?: are null");
+				}
+				node.left = coerce(node.left, common, "?: branch");
+				node.right = coerce(node.right, common, "?: branch");
+				node.ty = common;
+			case Node.OR, Node.AND:
+				checkCondition(node.left);
+				checkCondition(node.right);
+				node.ty = this.types.intType;
+			case Node.EQ, Node.NE, Node.LT, Node.LE, Node.GT, Node.GE:
+				walkComparison(node);
+			case Node.ADD, Node.SUB, Node.MUL, Node.DIV, Node.MOD, Node.BITAND, Node.BITOR, Node.BITXOR, Node.SHL, Node.SHR:
+				walkBinaryArithmetic(node);
+			case Node.NEG:
+				Type ty = walkValue(node.body);
+				if(!ty.isNumeric()) {
+					Errors.at(node.token, new String("operator - needs a number, not ") + ty.name);
+				}
+				node.body = coerce(node.body, promote(ty), "operand");
+				node.ty = promote(ty);
+			case Node.BITNOT:
+				Type ty = walkValue(node.body);
+				if(!ty.isInteger()) {
+					Errors.at(node.token, new String("operator ~ needs an integer, not ") + ty.name);
+				}
+				node.body = coerce(node.body, this.types.intType, "operand");
+				node.ty = this.types.intType;
+			case Node.NOT:
+				checkCondition(node.body);
+				node.ty = this.types.intType;
+			case Node.CAST:
+				walkCast(node);
+			case Node.MEMBER:
+				walkMember(node);
+			case Node.INDEX:
+				Type array = walkValue(node.body);
+				if(array.kind != Type.ARRAY) {
+					Errors.at(node.token, new String("cannot index ") + array.name + ", it is not an array");
+				}
+				Type index = walkValue(node.index);
+				if(!index.isInteger()) {
+					Errors.at(node.index.token, new String("array index must be an integer, not ") + index.name);
+				}
+				node.index = coerce(node.index, this.types.intType, "array index");
+				node.ty = array.element;
+			case Node.CALL:
+				walkCall(node);
+			case Node.NEW:
+				Type ty = resolveType(node.dataType);
+				if(ty.kind != Type.CLASS) {
+					Errors.at(node.token, new String("cannot create a ") + ty.name + " with new, only objects and arrays");
+				}
+				node.function = findConstructor(node.token, ty, node.args);
+				node.ty = ty;
+			case Node.NEWARRAY:
+				node.ty = resolveValueType(node.dataType, "array element");
+				Type length = walkValue(node.args);
+				if(!length.isInteger()) {
+					Errors.at(node.args.token, new String("array length must be an integer, not ") + length.name);
+				}
+				node.args = coerce(node.args, this.types.intType, "array length");
+			case Node.SYSCALL:
+				int argc = Opcode.syscallArgs(node.value);
+				if(argc < 0) {
+					Errors.at(node.token, new String("unknown syscall ") + node.value);
+				}
+				if(node.args.size() != argc) {
+					Errors.at(node.token, new String("syscall ") + node.value + " takes " + argc + " arguments, not " + node.args.size());
+				}
+				for(int i = 0; i < node.args.size(); i++) {
+					walkValue(node.args.get(i));
+				}
+				node.ty = resolveType(node.dataType);
+			case Node.ASM:
+				for(int i = 0; i < node.args.size(); i++) {
+					walkValue(node.args.get(i));
+				}
+				node.ty = resolveType(node.dataType);
+				Asm parser = new Asm();
+				node.code = parser.parse(node.text.token, node.text.token.text, node.args.size(), node.ty.kind != Type.VOID);
+			case Node.INSTANCEOF:
+				Type ty = walkValue(node.left);
+				Type tested = resolveType(node.dataType);
+				if(tested.kind != Type.CLASS || tested.generic != null) {
+					Errors.at(node.dataType.token, new String("instanceof needs a class without type arguments, not ") + tested.name);
+				}
+				if(ty.kind != Type.CLASS && ty.kind != Type.PARAM) {
+					Errors.at(node.token, new String("instanceof needs an object, not ") + ty.name);
+				}
+				if(ty.kind == Type.CLASS && !ty.isSubclass(tested) && !tested.isSubclass(ty)) {
+					Errors.at(node.token, new String("a ") + ty.name + " is never a " + tested.name + ", the classes are unrelated");
+				}
+				node.dataType.ty = tested;
+				node.ty = this.types.intType;
+			case Node.SUPER:
+				Errors.at(node.token, "super can only call methods, as in super.name(...) and super(...)");
+			default:
+				Errors.at(node.token, new String("internal error: unexpected node ") + node.kind + " in expression");
+		}
+		return node.ty;
+	}
+
+	/*
+		statements
+	*/
+
+	method walkDeclaration(Node node) : void {
+		Type ty = resolveValueType(node.dataType, "variable type");
+
+		// the initializer is checked before the variable exists, so int x = x; is an error
+		if(node.body != null) {
+			walkValue(node.body);
+			node.body = coerce(node.body, ty, "initializer");
+		}
+
+		if(this.scope.get(node.token.text) != null) {
+			Errors.at(node.token, new String("variable ") + node.token.text + " is already defined");
+		}
+
+		node.offset = this.scope.add(node.token.text, ty).offset;
+		node.ty = ty;
+	}
+
+	// the body of if, while and for gets its own scope
+	method walkScoped(Node node) : void {
+		this.scope.push();
+		walkStatement(node);
+		this.scope.pop();
+	}
+
+	method walkLoopBody(Node node) : void {
+		this.loopDepth++;
+		this.breakDepth++;
+		walkScoped(node);
+		this.breakDepth--;
+		this.loopDepth--;
+	}
+
+	// case labels are integer constants, written as literals or constant names
+	method caseValue(Node node) : int {
+		Type ty = walkValue(node);
+		if((node.kind != Node.NUMBER && node.kind != Node.CHAR) || !ty.isInteger()) {
+			Errors.at(node.token, "case label must be an integer constant");
+		}
+		return node.value;
+	}
+
+	method walkSwitch(Node node) : void {
+		Type ty = walkValue(node.condition);
+		if(!ty.isInteger()) {
+			Errors.at(node.condition.token, new String("switch needs an integer, not ") + ty.name);
+		}
+		node.condition = coerce(node.condition, this.types.intType, "switch");
+
+		int hasDefault = 0;
+		for(int c = 0; c < node.size(); c++) {
+			Node label = node.get(c);
+
+			if(label.args.size() == 0) {
+				if(hasDefault) {
+					Errors.at(label.token, "switch has more than one default");
+				}
+				hasDefault = 1;
+			}
+
+			for(int v = 0; v < label.args.size(); v++) {
+				int value = caseValue(label.args.get(v));
+
+				// a value may appear only once in the whole switch
+				for(int o = 0; o <= c; o++) {
+					Node other = node.get(o);
+					int before = o == c ? v : other.args.size();
+					for(int w = 0; w < before; w++) {
+						if(other.args.get(w).value == value) {
+							Errors.at(label.args.get(v).token, new String("duplicate case value ") + value);
+						}
+					}
+				}
+			}
+
+			this.breakDepth++;
+			walkScoped(label.body);
+			this.breakDepth--;
+		}
+	}
+
+	method walkReturn(Node node) : void {
+		Type expected = this.currentMethod.type;
+		if(node.body == null) {
+			if(expected.kind != Type.VOID) {
+				Errors.at(node.token, new String("method ") + this.currentMethod.signature + " must return a value of type " + expected.name);
+			}
+			return;
+		}
+		if(expected.kind == Type.VOID) {
+			Errors.at(node.token, new String("method ") + this.currentMethod.signature + " returns void, it cannot return a value");
+		}
+		walkValue(node.body);
+		node.body = coerce(node.body, expected, "return value");
+	}
+
+	method walkStatement(Node node) : void {
+		switch(node.kind) {
+			case Node.BLOCK:
+				this.scope.push();
+				for(int i = 0; i < node.size(); i++) {
+					walkStatement(node.get(i));
+				}
+				this.scope.pop();
+			case Node.IF:
+				checkCondition(node.condition);
+				walkScoped(node.body);
+				if(node.alternate != null) {
+					walkScoped(node.alternate);
+				}
+			case Node.WHILE, Node.DO:
+				checkCondition(node.condition);
+				walkLoopBody(node.body);
+			case Node.FOR:
+				this.scope.push();
+				if(node.init != null) {
+					walkStatement(node.init);
+				}
+				if(node.condition != null) {
+					checkCondition(node.condition);
+				}
+				if(node.increment != null) {
+					walk(node.increment);
+				}
+				walkLoopBody(node.body);
+				this.scope.pop();
+			case Node.SWITCH:
+				walkSwitch(node);
+			case Node.BREAK:
+				if(this.breakDepth == 0) {
+					Errors.at(node.token, "break outside of a loop or switch");
+				}
+			case Node.CONTINUE:
+				if(this.loopDepth == 0) {
+					Errors.at(node.token, "continue outside of a loop");
+				}
+			case Node.RETURN:
+				walkReturn(node);
+			case Node.DECL:
+				walkDeclaration(node);
+			case Node.EXPR:
+				walk(node.body);
+				if(node.body.isClass) {
+					Errors.at(node.body.token, node.body.token.text + " is a class, not a value");
+				}
+			default:
+				Errors.at(node.token, new String("internal error: unexpected node ") + node.kind + " in statement");
+		}
+	}
+
+	/*
+		declarations
+	*/
+
+	// numbers a class and then the classes that extend it, depth first
+	method numberClass(Node program, Type owner) : void {
+		owner.id = this.classes.size();
+		this.classes.add(owner);
+		for(int c = 0; c < program.size(); c++) {
+			Type subclass = program.get(c).ty;
+			if(subclass.parent == owner) {
+				numberClass(program, subclass);
+			}
+		}
+		owner.last = this.classes.size() - 1;
+	}
+
+	method declareClasses(Node program) : void {
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			Type existing = this.types.get(declaration.token.text);
+
+			if(existing != null && existing.kind != Type.CLASS) {
+				Errors.at(declaration.token, declaration.token.text + " is a built-in type, it cannot be a class name");
+			}
+			if(existing != null) {
+				Errors.at(declaration.token, new String("class ") + declaration.token.text + " is already defined at " + existing.token.file + ":" + existing.token.line);
+			}
+
+			declaration.ty = this.types.insertClass(declaration.token.text, declaration.token);
+			declaration.ty.decl = declaration;
+
+			for(int p = 0; p < declaration.args.size(); p++) {
+				Token param = declaration.args.get(p).token;
+				if(declaration.ty.param(param.text) != null) {
+					Errors.at(param, new String("type parameter ") + param.text + " is already defined");
+				}
+				if(this.types.get(param.text) != null) {
+					Errors.at(param, new String("type parameter ") + param.text + " has the name of a type");
+				}
+				this.types.insertParam(declaration.ty, param.text);
+			}
+		}
+
+		// class A extends B
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			if(declaration.dataType == null) {
+				continue;
+			}
+			if(declaration.ty.params.size() > 0) {
+				Errors.at(declaration.token, new String("generic class ") + declaration.ty.name + " cannot extend a class");
+			}
+			Type parent = resolveType(declaration.dataType);
+			if(parent.kind != Type.CLASS) {
+				Errors.at(declaration.dataType.token, new String("class ") + declaration.ty.name + " can only extend a class, not " + parent.name);
+			}
+			if(parent.generic != null || parent.params.size() > 0) {
+				Errors.at(declaration.dataType.token, new String("class ") + declaration.ty.name + " cannot extend the generic class " + parent.name);
+			}
+			declaration.ty.parent = parent;
+		}
+		for(int c = 0; c < program.size(); c++) {
+			Node declaration = program.get(c);
+			int steps = 0;
+			for(Type ancestor = declaration.ty.parent; ancestor != null && steps < program.size(); ancestor = ancestor.parent) {
+				if(ancestor == declaration.ty) {
+					Errors.at(declaration.token, new String("class ") + declaration.ty.name + " extends itself");
+				}
+				steps++;
+			}
+		}
+
+		for(int c = 0; c < program.size(); c++) {
+			if(program.get(c).ty.parent == null) {
+				numberClass(program, program.get(c).ty);
+			}
+		}
+	}
+
+	// const int NAME = 5; the value must be a literal of the constant's type
+	method declareConstant(Type owner, Node member) : void {
+		Type ty = resolveType(member.dataType);
+		Node value = member.body;
+
+		if(ty.kind != Type.INT && ty.kind != Type.CHAR && ty.kind != Type.FLOAT) {
+			Errors.at(member.dataType.token, new String("constants must be int, char or float, not ") + ty.name);
+		}
+		if(value.kind != Node.NUMBER && value.kind != Node.CHAR && value.kind != Node.FLOAT) {
+			Errors.at(value.token, "the value of a constant must be a literal");
+		}
+
+		walkValue(value);
+		member.body = coerce(value, ty, "constant");
+
+		if(owner.constant(member.token.text) != null || owner.field(member.token.text) != null || owner.staticField(member.token.text) != null) {
+			Errors.at(member.token, member.token.text + " is already defined in class " + owner.name);
+		}
+
+		this.types.insertConstant(owner, member.token.text, ty, value.value, value.fvalue, member.token);
+	}
+
+	// parents before the classes that extend them, which add their fields after the inherited ones
+	method declareMembers() : void {
+		for(int c = 0; c < this.classes.size(); c++) {
+			Type owner = this.classes.get(c);
+			Node declaration = owner.decl;
+
+			this.currentClass = owner;
+			owner.nfields = owner.parent != null ? owner.parent.nfields : 0;
+
+			for(int m = 0; m < declaration.size(); m++) {
+				Node member = declaration.get(m);
+
+				switch(member.kind) {
+					case Node.CONST:
+						declareConstant(owner, member);
+					case Node.FIELD:
+						declareField(owner, member);
+					default:
+						declareMethod(owner, member);
+				}
+			}
+		}
+	}
+
+	method declareField(Type owner, Node member) : void {
+		Type ty = resolveValueType(member.dataType, "field type");
+		Field existing = owner.field(member.token.text);
+		if(existing == null) {
+			existing = owner.staticField(member.token.text);
+		}
+		if(existing != null || owner.constant(member.token.text) != null) {
+			Errors.at(member.token, new String("field ") + member.token.text + " is already defined in class " + (existing != null ? existing.owner.name : owner.name));
+		}
+		if(member.isStatic) {
+			if(owner.params.size() > 0) {
+				Errors.at(member.token, new String("generic class ") + owner.name + " cannot have static fields");
+			}
+			if(this.nstatics >= MAX_STATICS) {
+				Errors.at(member.token, "the program has too many static fields");
+			}
+			this.types.insertStatic(owner, member.token.text, ty, this.nstatics++);
+			return;
+		}
+		if(owner.nfields >= MAX_FIELDS) {
+			Errors.at(member.token, new String("class ") + owner.name + " has too many fields");
+		}
+		this.types.insertField(owner, member.token.text, ty);
+	}
+
+	method declareMethod(Type owner, Node member) : void {
+		Vector<Type> params = new Vector<Type>();
+		for(int p = 0; p < member.args.size(); p++) {
+			params.add(resolveValueType(member.args.get(p).dataType, "parameter type"));
+		}
+
+		Type ret = resolveType(member.dataType);
+
+		if(member.token.text.equals("constructor") && ret.kind != Type.VOID) {
+			Errors.at(member.token, "constructor must return void");
+		}
+
+		Method existing = this.types.findExact(owner, member.token.text, params);
+		if(existing != null) {
+			Errors.at(member.token, new String("method ") + existing.signature + " is already defined at " + existing.token.file + ":" + existing.token.line);
+		}
+
+		member.function = this.types.insertMethod(owner, member.token.text, params, ret, member.token);
+		member.function.decl = member;
+	}
+
+	/*
+		Virtual slots: a method that a subclass overrides gets the next slot of
+		its class's vtable and the methods overriding it share the slot. Other
+		methods are called directly.
+	*/
+	method overriddenBelow(Type owner, Method declared) : int {
+		for(int d = owner.id + 1; d <= owner.last; d++) {
+			if(this.types.findExact(this.classes.get(d), declared.name, declared.params) != null) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	method assignVirtualSlots() : void {
+		for(int c = 0; c < this.classes.size(); c++) {
+			Type owner = this.classes.get(c);
+			owner.vsize = owner.parent != null ? owner.parent.vsize : 0;
+
+			for(int m = 0; m < owner.methods.size(); m++) {
+				Method declared = owner.methods.get(m);
+				Method base = null;
+
+				if(declared.name.equals("constructor")) {
+					continue;
+				}
+				for(Type ancestor = owner.parent; ancestor != null && base == null; ancestor = ancestor.parent) {
+					base = this.types.findExact(ancestor, declared.name, declared.params);
+				}
+				if(base != null) {
+					if(base.type != declared.type) {
+						Errors.at(declared.token, declared.signature + " overrides " + base.signature + ", it must return " + base.type.name);
+					}
+					declared.vslot = base.vslot;
+				} else if(overriddenBelow(owner, declared)) {
+					declared.vslot = owner.vsize++;
+				}
+			}
+		}
+	}
+
+	method checkMethod(Type owner, Node node) : void {
+		Method checked = node.function;
+
+		this.currentClass = owner;
+		this.currentMethod = checked;
+		this.loopDepth = 0;
+		this.breakDepth = 0;
+
+		this.scope.reset();
+		this.scope.push();
+		this.scope.add(new String("this"), owner);
+
+		// a constructor first runs the parent's: the super(...) it starts with, or the one without parameters
+		this.allowedSuper = null;
+		if(checked.name.equals("constructor") && owner.parent != null) {
+			Node first = node.body.size() > 0 ? node.body.get(0) : null;
+			if(first != null && first.kind == Node.EXPR && first.body.kind == Node.CALL && first.body.body != null &&
+			   first.body.body.kind == Node.SUPER && first.body.token == first.body.body.token) {
+				this.allowedSuper = first.body;
+			} else {
+				checked.superCall = defaultConstructor(owner.parent, node.token);
+			}
+		}
+
+		for(int p = 0; p < node.args.size(); p++) {
+			Node param = node.args.get(p);
+			if(this.scope.get(param.token.text) != null) {
+				Errors.at(param.token, new String("parameter ") + param.token.text + " is already defined");
+			}
+			param.offset = this.scope.add(param.token.text, resolveType(param.dataType)).offset;
+		}
+
+		walkStatement(node.body);
+
+		this.scope.pop();
+
+		checked.nlocals = this.scope.max;
+		if(checked.nlocals > MAX_REGISTERS) {
+			Errors.at(node.token, new String("method ") + checked.signature + " has too many local variables");
+		}
+	}
+}

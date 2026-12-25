@@ -1,0 +1,6 @@
+// expect: :4: error: asm needs its instructions as a string first
+class Main {
+	method main() : void {
+		int x = asm(5) : int;
+	}
+}

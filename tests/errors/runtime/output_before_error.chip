@@ -1,0 +1,14 @@
+// expect: runtime error: null reference
+import Console;
+
+class Point {
+	int x;
+}
+
+class Main {
+	method main() : void {
+		Console.writeln("printed first");
+		Point p;
+		Console.writeln(p.x);
+	}
+}

@@ -1,0 +1,8 @@
+// expect: :6: error: expected an expression but found ';'
+import Console;
+
+class Main {
+	method main() : void {
+		int x = ;
+	}
+}

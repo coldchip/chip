@@ -1,0 +1,159 @@
+import Console;
+
+/*
+	Statements: if/else, loops, break and continue, scopes, returns.
+*/
+class Main {
+	method classify(int n) : char[] {
+		if(n < 0) {
+			return "negative";
+		} else if(n == 0) {
+			return "zero";
+		} else if(n < 10) {
+			return "small";
+		}
+		return "large";
+	}
+
+	// returns from inside nested loops
+	method find(int target) : int {
+		for(int i = 0; i < 10; i++) {
+			for(int j = 0; j < 10; j++) {
+				if(i * 10 + j == target) {
+					return i * 100 + j;
+				}
+			}
+		}
+		return -1;
+	}
+
+	// no explicit return: falls off the end and returns 0
+	method implicit() : int {
+		int unused = 5;
+	}
+
+	method isPrime(int n) : int {
+		if(n < 2) {
+			return 0;
+		}
+		for(int d = 2; d * d <= n; d++) {
+			if(n % d == 0) {
+				return 0;
+			}
+		}
+		return 1;
+	}
+
+	method main() : void {
+		Console.writeln(classify(-5));
+		Console.writeln(classify(0));
+		Console.writeln(classify(7));
+		Console.writeln(classify(70));
+
+		// while with break and continue
+		int i = 0;
+		int odd = 0;
+		while(1) {
+			i++;
+			if(i > 20) {
+				break;
+			}
+			if(i % 2 == 0) {
+				continue;
+			}
+			odd += i;
+		}
+		Console.write("sum of odd numbers to 20: ");
+		Console.writeln(odd);
+
+		// do-while runs at least once
+		int n = 100;
+		do {
+			n++;
+		} while(n < 10);
+		Console.write("do-while: ");
+		Console.writeln(n);
+
+		// continue in a for loop still runs the increment
+		Console.write("primes:");
+		for(int p = 0; p < 40; p++) {
+			if(!isPrime(p)) {
+				continue;
+			}
+			Console.write(' ');
+			Console.write(p);
+		}
+		Console.writeln();
+
+		// for loops can reuse the variable name, every loop has its own scope
+		int total = 0;
+		for(int k = 0; k < 5; k++) {
+			total += k;
+		}
+		for(int k = 10; k > 5; k--) {
+			total += k;
+		}
+		Console.write("total: ");
+		Console.writeln(total);
+
+		// all three for clauses are optional
+		int m = 0;
+		for(;;) {
+			if(++m == 3) {
+				break;
+			}
+		}
+		Console.write("m: ");
+		Console.writeln(m);
+
+		int q = 1;
+		for(q = 1; q < 1000; q *= 3) {
+		}
+		Console.write("first power of 3 over 1000: ");
+		Console.writeln(q);
+
+		// break only leaves the innermost loop
+		int pairs = 0;
+		for(int a = 0; a < 5; a++) {
+			for(int b = 0; b < 5; b++) {
+				if(b > a) {
+					break;
+				}
+				pairs++;
+			}
+		}
+		Console.write("pairs: ");
+		Console.writeln(pairs);
+
+		Console.write("find(47): ");
+		Console.writeln(find(47));
+		Console.write("find(470): ");
+		Console.writeln(find(470));
+		Console.write("implicit(): ");
+		Console.writeln(implicit());
+
+		// variables without an initializer start at zero, every time
+		for(int r = 0; r < 3; r++) {
+			int fresh;
+			fresh += r;
+			Console.write(fresh);
+		}
+		Console.writeln();
+
+		// references in conditions test for null
+		char[] s = null;
+		if(!s) {
+			Console.writeln("s is null");
+		}
+		s = "x";
+		if(s && s.count == 1) {
+			Console.writeln("s is set");
+		}
+
+		// empty statements and blocks
+		;
+		{
+		}
+		Console.writeln("done");
+	}
+}

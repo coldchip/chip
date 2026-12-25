@@ -1,0 +1,11 @@
+// expect: :9: error: a B is never a C, the classes are unrelated
+class B {
+}
+class C {
+}
+
+class Main {
+	method main() : void {
+		int x = new B() instanceof C;
+	}
+}

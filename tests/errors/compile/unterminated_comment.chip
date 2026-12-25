@@ -1,0 +1,7 @@
+// expect: :5: error: unterminated comment
+import Console;
+
+class Main {
+	/* never closed
+	method main() : void { }
+}

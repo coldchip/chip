@@ -1,0 +1,6 @@
+// expect: :4: error: asm: syscall 3 takes 3 arguments, from $1 on
+class Main {
+	method main() : void {
+		asm("syscall $1, 3", "x") : void;
+	}
+}

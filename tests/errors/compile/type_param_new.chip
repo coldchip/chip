@@ -1,0 +1,12 @@
+// expect: :10: error: cannot create a T with new, only objects and arrays
+import Console;
+import Vector;
+
+class Main {
+	method main() : void { }
+}
+class Box<T> {
+	method make() : T {
+		return new T();
+	}
+}

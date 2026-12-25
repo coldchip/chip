@@ -1,0 +1,16 @@
+// expect: :9: error: B.size() overrides A.size(), it must return int
+class A {
+	method size() : int {
+		return 1;
+	}
+}
+
+class B extends A {
+	method size() : char {
+		return 2;
+	}
+}
+class Main {
+	method main() : void {
+	}
+}

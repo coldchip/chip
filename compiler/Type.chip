@@ -1,0 +1,555 @@
+import String;
+import Vector;
+import Token;
+import Node;
+
+/*
+	Generics work by erasure: a generic class is checked and compiled once,
+	with its type parameters as opaque reference types. Vector<Token> is an
+	instance type that only exists for checking; its members are the
+	class's members with T replaced by Token.
+*/
+class Type {
+	const int VOID = 0;
+	const int INT = 1;      // 64-bit signed integer
+	const int CHAR = 2;     // 8-bit unsigned integer
+	const int FLOAT = 3;    // 64-bit IEEE 754
+	const int NULL = 4;     // type of the null literal, converts to any reference type
+	const int CLASS = 5;
+	const int ARRAY = 6;
+	const int PARAM = 7;    // type parameter T of a generic class, a reference type
+
+	int kind;
+	String name;
+	Type element;                // ARRAY: element type
+	Type arrayOf;                // cached [] of this type
+	Vector<Field> fields;        // CLASS: in declaration order
+	Vector<Field> statics;       // CLASS: static fields
+	Vector<Method> methods;      // CLASS: including overloads
+	Vector<Constant> constants;  // CLASS
+	int nfields;                 // including the inherited fields, which come first
+	Token token;                 // CLASS: where it was declared
+	Node decl;                   // CLASS: the CLASS node
+	Type parent;                 // CLASS: the class it extends, null for none
+	int id;                      // CLASS: index in the class table, classes are numbered depth first
+	int last;                    // CLASS: id of its last descendant, its own id if none
+	int vsize;                   // CLASS: virtual slots, including the inherited ones
+
+	Vector<Type> params;         // generic class: its type parameters
+	Vector<Type> instances;      // generic class: instance types made so far
+	Type generic;                // instance: the generic class
+	Vector<Type> args;           // instance: the type arguments
+	Type owner;                  // PARAM: the generic class
+	int index;                   // PARAM: position in the parameter list
+
+	method constructor(int kind, String name) : void {
+		this.kind = kind;
+		this.name = name;
+		this.fields = new Vector<Field>();
+		this.statics = new Vector<Field>();
+		this.methods = new Vector<Method>();
+		this.constants = new Vector<Constant>();
+		this.params = new Vector<Type>();
+		this.instances = new Vector<Type>();
+	}
+
+	method isNumeric() : int {
+		return this.kind == INT || this.kind == CHAR || this.kind == FLOAT;
+	}
+
+	method isInteger() : int {
+		return this.kind == INT || this.kind == CHAR;
+	}
+
+	method isReference() : int {
+		return this.kind == CLASS || this.kind == ARRAY || this.kind == NULL || this.kind == PARAM;
+	}
+
+	// rank for numeric promotion: char < int < float
+	method rank() : int {
+		switch(this.kind) {
+			case CHAR:
+				return 1;
+			case INT:
+				return 2;
+			case FLOAT:
+				return 3;
+		}
+		return 0;
+	}
+
+	// the class whose members an instance type uses
+	method base() : Type {
+		return this.generic != null ? this.generic : this;
+	}
+
+	method arrayType() : Type {
+		if(this.arrayOf == null) {
+			Type array = new Type(ARRAY, this.name + "[]");
+			array.element = this;
+			this.arrayOf = array;
+		}
+		return this.arrayOf;
+	}
+
+	// whether this class is ancestor or extends it, directly or not
+	method isSubclass(Type ancestor) : int {
+		for(Type c = this; c != null; c = c.parent) {
+			if(c == ancestor) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// constants, fields and static fields are inherited
+	method field(String name) : Field {
+		for(Type c = base(); c != null; c = c.parent) {
+			Field found = Type.find(c.fields, name);
+			if(found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	method staticField(String name) : Field {
+		for(Type c = base(); c != null; c = c.parent) {
+			Field found = Type.find(c.statics, name);
+			if(found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	method find(Vector<Field> fields, String name) : Field {
+		for(int i = 0; i < fields.size(); i++) {
+			if(fields.get(i).name.equals(name)) {
+				return fields.get(i);
+			}
+		}
+		return null;
+	}
+
+	method constant(String name) : Constant {
+		for(Type c = base(); c != null; c = c.parent) {
+			for(int i = 0; i < c.constants.size(); i++) {
+				if(c.constants.get(i).name.equals(name)) {
+					return c.constants.get(i);
+				}
+			}
+		}
+		return null;
+	}
+
+	method hasOwnMethod(String name) : int {
+		Vector<Method> methods = base().methods;
+		for(int i = 0; i < methods.size(); i++) {
+			if(methods.get(i).name.equals(name)) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// methods are inherited, constructors are not
+	method hasMethod(String name) : int {
+		if(name.equals("constructor")) {
+			return hasOwnMethod(name);
+		}
+		for(Type c = base(); c != null; c = c.parent) {
+			if(c.hasOwnMethod(name)) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	method param(String name) : Type {
+		for(int i = 0; i < this.params.size(); i++) {
+			if(this.params.get(i).name.equals(name)) {
+				return this.params.get(i);
+			}
+		}
+		return null;
+	}
+}
+
+class Field {
+	Type type;
+	String name;
+	Type owner;
+	int offset;       // field index, for static fields the index among all static fields
+}
+
+class Constant {
+	String name;
+	Type type;        // int, char or float
+	int value;
+	float fvalue;
+	Token token;
+}
+
+class Method {
+	Type owner;
+	String name;
+	Type type;                // return type
+	Vector<Type> params;      // not counting this
+	String signature;         // e.g. String.append(char[],int)
+	Token token;
+
+	// filled in by the checker and the code generator
+	Node decl;
+	int nlocals;              // local slots, including this and the parameters
+	int index;                // position in the bytecode method table, -1 until used
+	int vslot;                // virtual slot if a subclass overrides it, else -1
+	Method superCall;         // constructor: the parent's constructor it runs first, unless it calls super(...)
+
+	method nparams() : int {
+		return this.params.size();
+	}
+}
+
+// every type of the program
+class Types {
+	Vector<Type> list;
+	Type voidType;
+	Type intType;
+	Type charType;
+	Type floatType;
+	Type nullType;
+
+	method constructor() : void {
+		this.list = new Vector<Type>();
+		this.voidType = builtin(Type.VOID, "void");
+		this.intType = builtin(Type.INT, "int");
+		this.charType = builtin(Type.CHAR, "char");
+		this.floatType = builtin(Type.FLOAT, "float");
+		// not in the list, so no program can name it
+		this.nullType = new Type(Type.NULL, new String("null"));
+	}
+
+	method builtin(int kind, char[] name) : Type {
+		Type type = new Type(kind, new String(name));
+		this.list.add(type);
+		return type;
+	}
+
+	method get(String name) : Type {
+		for(int i = 0; i < this.list.size(); i++) {
+			if(this.list.get(i).name.equals(name)) {
+				return this.list.get(i);
+			}
+		}
+		return null;
+	}
+
+	method insertClass(String name, Token token) : Type {
+		Type type = new Type(Type.CLASS, name);
+		type.token = token;
+		this.list.add(type);
+		return type;
+	}
+
+	/*
+		generics
+	*/
+
+	method insertParam(Type generic, String name) : Type {
+		Type param = new Type(Type.PARAM, name);
+		param.owner = generic;
+		param.index = generic.params.size();
+		generic.params.add(param);
+		return param;
+	}
+
+	// Vector<Token>; instances are made once, so equal instances are the same Type
+	method instantiate(Type generic, Vector<Type> args) : Type {
+		int ownParams = 1;
+		for(int i = 0; i < generic.params.size(); i++) {
+			ownParams = ownParams && args.get(i) == generic.params.get(i);
+		}
+		// inside class Vector<T>, Vector<T> is the class itself
+		if(ownParams) {
+			return generic;
+		}
+
+		for(int i = 0; i < generic.instances.size(); i++) {
+			Type instance = generic.instances.get(i);
+			int same = 1;
+			for(int a = 0; a < generic.params.size() && same; a++) {
+				same = instance.args.get(a) == args.get(a);
+			}
+			if(same) {
+				return instance;
+			}
+		}
+
+		String name = generic.name + "<";
+		for(int a = 0; a < args.size(); a++) {
+			if(a > 0) {
+				name.append(',');
+			}
+			name.append(args.get(a).name);
+		}
+		name.append('>');
+
+		Type instance = new Type(Type.CLASS, name);
+		instance.generic = generic;
+		instance.args = args;
+		instance.token = generic.token;
+		generic.instances.add(instance);
+		return instance;
+	}
+
+	// a member's declared type as seen through view: for Vector<Token>, T becomes Token
+	method subst(Type view, Type type) : Type {
+		if(view.generic == null) {
+			return type;
+		}
+
+		switch(type.kind) {
+			case Type.PARAM:
+				return type.owner == view.generic ? view.args.get(type.index) : type;
+			case Type.ARRAY:
+				return subst(view, type.element).arrayType();
+			case Type.CLASS:
+				// a generic class stands for itself instantiated with its own parameters
+				Type generic = type.base();
+				if(generic.params.size() == 0) {
+					return type;
+				}
+				Vector<Type> from = type.generic != null ? type.args : type.params;
+				Vector<Type> args = new Vector<Type>();
+				for(int a = 0; a < generic.params.size(); a++) {
+					args.add(subst(view, from.get(a)));
+				}
+				return instantiate(generic, args);
+		}
+		return type;
+	}
+
+	/*
+		conversions
+	*/
+
+	// the type both operands of a binary operator convert to, null if none
+	method common(Type left, Type right) : Type {
+		if(left.isNumeric() && right.isNumeric()) {
+			return left.rank() >= right.rank() ? left : right;
+		}
+		if(left.isReference() && right.isReference()) {
+			if(left == right) {
+				return left;
+			}
+			if(left.kind == Type.NULL) {
+				return right;
+			}
+			if(right.kind == Type.NULL) {
+				return left;
+			}
+			// classes meet at their nearest common ancestor
+			if(left.kind == Type.CLASS && right.kind == Type.CLASS) {
+				for(Type ancestor = left; ancestor != null; ancestor = ancestor.parent) {
+					if(right.isSubclass(ancestor)) {
+						return ancestor;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	// implicit conversions: char to int to float, null to any reference type and a class to a class it extends
+	method assignable(Type from, Type to) : int {
+		return conversionCost(from, to) >= 0;
+	}
+
+	// 0 for the same type, more than 0 for an implicit conversion, -1 if there is none
+	method conversionCost(Type from, Type to) : int {
+		if(from == to) {
+			return 0;
+		}
+		if(from.isNumeric() && to.isNumeric() && from.rank() < to.rank()) {
+			return to.rank() - from.rank();
+		}
+		if(from.kind == Type.NULL && to.isReference()) {
+			return 1;
+		}
+		if(from.kind == Type.CLASS && to.kind == Type.CLASS && from.isSubclass(to)) {
+			int distance = 0;
+			for(Type c = from; c != to; c = c.parent) {
+				distance++;
+			}
+			return distance;
+		}
+		return -1;
+	}
+
+	/*
+		members
+	*/
+
+	method insertField(Type owner, String name, Type type) : Field {
+		Field field = new Field();
+		field.type = type;
+		field.name = name;
+		field.owner = owner;
+		field.offset = owner.nfields++;
+		owner.fields.add(field);
+		return field;
+	}
+
+	method insertStatic(Type owner, String name, Type type, int index) : Field {
+		Field field = new Field();
+		field.type = type;
+		field.name = name;
+		field.owner = owner;
+		field.offset = index;
+		owner.statics.add(field);
+		return field;
+	}
+
+	method insertConstant(Type owner, String name, Type type, int value, float fvalue, Token token) : Constant {
+		Constant constant = new Constant();
+		constant.name = name;
+		constant.type = type;
+		constant.value = value;
+		constant.fvalue = fvalue;
+		constant.token = token;
+		owner.constants.add(constant);
+		return constant;
+	}
+
+	method signature(String prefix, String name, Vector<Type> types) : String {
+		String signature = prefix + name + "(";
+		for(int i = 0; i < types.size(); i++) {
+			if(i > 0) {
+				signature.append(',');
+			}
+			signature.append(types.get(i).name);
+		}
+		signature.append(')');
+		return signature;
+	}
+
+	method insertMethod(Type owner, String name, Vector<Type> params, Type type, Token token) : Method {
+		Method created = new Method();
+		created.owner = owner;
+		created.name = name;
+		created.type = type;
+		created.params = params;
+		created.signature = signature(owner.name + ".", name, params);
+		created.token = token;
+		created.index = -1;
+		created.vslot = -1;
+		owner.methods.add(created);
+		return created;
+	}
+
+	method findExact(Type owner, String name, Vector<Type> params) : Method {
+		for(int i = 0; i < owner.methods.size(); i++) {
+			Method candidate = owner.methods.get(i);
+			if(!candidate.name.equals(name) || candidate.nparams() != params.size()) {
+				continue;
+			}
+			int same = 1;
+			for(int p = 0; p < params.size() && same; p++) {
+				same = candidate.params.get(p) == params.get(p);
+			}
+			if(same) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	/*
+		overload resolution: among the methods whose parameters the arguments
+		convert to, pick the one that is more specific than all others.
+		owner can be an instance type, parameter types are seen through it.
+	*/
+
+	// a is at least as specific as b if every parameter of a converts to the one of b
+	method moreSpecific(Type view, Method a, Method b) : int {
+		for(int p = 0; p < a.nparams(); p++) {
+			if(!assignable(subst(view, a.params.get(p)), subst(view, b.params.get(p)))) {
+				return 0;
+			}
+		}
+		return 1;
+	}
+
+	method applicable(Type view, Method candidate, String name, Vector<Type> args) : int {
+		if(!candidate.name.equals(name) || candidate.nparams() != args.size()) {
+			return 0;
+		}
+		for(int a = 0; a < args.size(); a++) {
+			if(!assignable(args.get(a), subst(view, candidate.params.get(a)))) {
+				return 0;
+			}
+		}
+		return 1;
+	}
+
+	// whether a class between view and the candidate's owner declares the same method, overriding it
+	method overriddenFrom(Type view, Method candidate) : int {
+		for(Type c = view.base(); c != candidate.owner; c = c.parent) {
+			if(findExact(c, candidate.name, candidate.params) != null) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// the candidates for a call to name on view: its class's methods, then the inherited ones it does not override
+	method candidates(Type view, String name) : Vector<Method> {
+		Vector<Method> found = new Vector<Method>();
+		for(Type owner = view.base(); owner != null; owner = owner.parent) {
+			for(int i = 0; i < owner.methods.size(); i++) {
+				Method candidate = owner.methods.get(i);
+				if(candidate.name.equals(name) && !overriddenFrom(view, candidate)) {
+					found.add(candidate);
+				}
+			}
+			if(name.equals("constructor")) {
+				break;
+			}
+		}
+		return found;
+	}
+
+	// null with ambiguous[0] set when several methods fit equally well
+	method resolveMethod(Type view, String name, Vector<Type> args, int[] ambiguous) : Method {
+		Vector<Method> methods = candidates(view, name);
+		Method best = null;
+
+		ambiguous[0] = 0;
+
+		for(int i = 0; i < methods.size(); i++) {
+			Method candidate = methods.get(i);
+			if(!applicable(view, candidate, name, args)) {
+				continue;
+			}
+			if(best == null || (moreSpecific(view, candidate, best) && !moreSpecific(view, best, candidate))) {
+				best = candidate;
+				ambiguous[0] = 0;
+			} else if(!moreSpecific(view, best, candidate)) {
+				ambiguous[0] = 1;
+			}
+		}
+
+		// the winner must beat every applicable candidate, not just the ones after it
+		if(best != null && !ambiguous[0]) {
+			for(int i = 0; i < methods.size(); i++) {
+				Method candidate = methods.get(i);
+				if(candidate != best && applicable(view, candidate, name, args) && !moreSpecific(view, best, candidate)) {
+					ambiguous[0] = 1;
+				}
+			}
+		}
+
+		return ambiguous[0] ? null : best;
+	}
+}

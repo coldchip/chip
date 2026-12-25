@@ -1,0 +1,9 @@
+// expect: :2: error: class A extends itself
+class A extends B {
+}
+class B extends A {
+}
+class Main {
+	method main() : void {
+	}
+}

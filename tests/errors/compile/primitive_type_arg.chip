@@ -1,0 +1,9 @@
+// expect: :7: error: type argument must be a class or an array, not int
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		Vector<int> v;
+	}
+}

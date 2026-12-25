@@ -1,0 +1,51 @@
+import Window;
+
+/*
+	The keys and mouse buttons held down, and those pressed since the last
+	tick, by their Key codes. A press that comes and goes between two
+	ticks still counts for the next one.
+*/
+class Input {
+	const int CODES = 600;
+
+	int[] down;
+	int[] pressed;
+
+	method constructor() : void {
+		this.down = new int[](CODES);
+		this.pressed = new int[](CODES);
+	}
+
+	method key(int code, int isDown) : void {
+		if(code <= 0 || code >= CODES) {
+			return;
+		}
+		if(isDown && !this.down[code]) {
+			this.pressed[code] = true;
+		}
+		this.down[code] = isDown;
+	}
+
+	method releaseAll() : void {
+		for(int i = 0; i < CODES; i++) {
+			this.down[i] = false;
+			this.pressed[i] = false;
+		}
+	}
+
+	// down now, or pressed since the last tick
+	method held(int code) : int {
+		return this.down[code] || this.pressed[code];
+	}
+
+	method wasPressed(int code) : int {
+		return this.pressed[code];
+	}
+
+	// after a tick: the presses are used up
+	method endTick() : void {
+		for(int i = 0; i < CODES; i++) {
+			this.pressed[i] = false;
+		}
+	}
+}

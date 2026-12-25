@@ -1,0 +1,6 @@
+// expect: :4: error: asm: unknown instruction frob
+class Main {
+	method main() : void {
+		int x = asm("frob $0", 1) : int;
+	}
+}

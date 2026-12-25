@@ -1,0 +1,341 @@
+import Math;
+import Random;
+import Window;
+import Block;
+import Textures;
+import World;
+import TerrainGen;
+import Player;
+import Inventory;
+import Input;
+import RayTracer;
+import Hud;
+
+/*
+	The game: the world, the player and what the keys and the mouse do in
+	each state. While playing, the mouse turns the view and the player
+	mines the block in the middle of the view by holding the left button,
+	places the item in hand against it with the right button, or eats it.
+	The inventory screen and the pause screen give the mouse pointer back.
+*/
+class Game {
+	const int PLAYING = 0;
+	const int INVENTORY = 1;
+	const int PAUSED = 2;
+
+	const float REACH = 5.0;
+	const int PLACE_REPEAT = 15;     // ticks between blocks placed while the right button is held
+
+	int state;
+	int running;
+	int ticks;
+	int fps;
+	int fullscreen;
+	int pointerX;
+	int pointerY;
+
+	World world;
+	Player player;
+	Inventory inventory;
+	Input input;
+	RayTracer tracer;
+	Hud hud;
+	Random random;
+
+	// the block in the middle of the view within reach, and the side looked at
+	int hasTarget;
+	int targetX;
+	int targetY;
+	int targetZ;
+	int targetFace;
+	int mining;
+	int miningIndex;
+	int placeTimer;
+
+	char[] message;
+	int messageTime;
+	int nameTime;
+	char[] flyingOn;
+	char[] flyingOff;
+	char[] full;
+	char[] notHungry;
+
+	method constructor(int seed) : void {
+		this.world = new World();
+		new TerrainGen(this.world, seed).generate();
+		this.player = new Player();
+		this.player.spawn(this.world);
+		this.inventory = new Inventory();
+		this.input = new Input();
+		this.tracer = new RayTracer();
+		this.hud = new Hud();
+		this.random = new Random(seed);
+		this.running = true;
+		this.state = PLAYING;
+		this.miningIndex = -1;
+		this.flyingOn = "FLYING: SPACE UP, SHIFT DOWN";
+		this.flyingOff = "WALKING";
+		this.full = "THE INVENTORY IS FULL";
+		this.notHungry = "NOT HUNGRY";
+		this.startingItems();
+		this.nameTime = 120;
+	}
+
+	method startingItems() : void {
+		Inventory inventory = this.inventory;
+		inventory.clear();
+		inventory.put(0, Block.PLANKS, 64);
+		inventory.put(1, Block.COBBLESTONE, 48);
+		inventory.put(2, Block.GLASS, 32);
+		inventory.put(3, Block.BRICK, 48);
+		inventory.put(4, Block.LOG, 16);
+		inventory.put(5, Block.APPLE, 6);
+	}
+
+	method say(char[] text) : void {
+		this.message = text;
+		this.messageTime = 120;
+	}
+
+	// whether the mouse should turn the view: the pointer is grabbed then
+	method wantsGrab() : int {
+		return this.state == PLAYING;
+	}
+
+	// mouse motion in pixels, right and down positive
+	method look(int dx, int dy) : void {
+		if(this.state == PLAYING) {
+			this.player.look(dx, dy);
+		}
+	}
+
+	// where the pointer is on the framebuffer
+	method pointer(int x, int y) : void {
+		this.pointerX = x;
+		this.pointerY = y;
+	}
+
+	// another window took the keyboard: forget the keys held and pause
+	method focusLost() : void {
+		this.input.releaseAll();
+		this.mining = 0;
+		if(this.state == PLAYING) {
+			this.state = PAUSED;
+		}
+	}
+
+	method openInventory() : void {
+		this.input.releaseAll();
+		this.mining = 0;
+		this.state = INVENTORY;
+	}
+
+	method closeInventory() : void {
+		if(this.inventory.putBack() > 0) {
+			this.say(this.full);
+		}
+		this.state = PLAYING;
+	}
+
+	// a key or button going down (code) or up (-code)
+	method event(int code) : void {
+		int down = code > 0;
+		int key = down ? code : -code;
+		if(down && key == Key.F1 + 10) {    // F11
+			this.fullscreen = !this.fullscreen;
+			return;
+		}
+		if(this.state == PAUSED) {
+			if(down && (key == Key.ESCAPE || key == Key.MOUSE_LEFT || key == Key.ENTER)) {
+				this.state = PLAYING;
+			} else if(down && key == 'q') {
+				this.running = false;
+			}
+			return;
+		}
+		if(this.state == INVENTORY) {
+			if(down && (key == Key.ESCAPE || key == 'e' || key == Key.TAB)) {
+				this.closeInventory();
+			} else if(down && (key == Key.MOUSE_LEFT || key == Key.MOUSE_RIGHT)) {
+				this.inventory.click(this.hud.slotAt(this.pointerX, this.pointerY), key == Key.MOUSE_RIGHT);
+			}
+			return;
+		}
+		Player player = this.player;
+		if(down) {
+			if(key == Key.ESCAPE) {
+				this.input.releaseAll();
+				this.mining = 0;
+				this.state = PAUSED;
+				return;
+			}
+			if(player.dead) {
+				if(player.deathTime > 60 && (key == 'r' || key == Key.ENTER || key == Key.MOUSE_LEFT)) {
+					this.respawn();
+				}
+				return;
+			}
+			if(key == 'e' || key == Key.TAB) {
+				this.openInventory();
+				return;
+			}
+			if(key >= '1' && key <= '9') {
+				this.inventory.select(key - '1');
+				this.nameTime = 120;
+			} else if(key == Key.WHEEL_UP || key == Key.WHEEL_DOWN) {
+				this.inventory.scroll(key == Key.WHEEL_DOWN ? 1 : -1);
+				this.nameTime = 120;
+			} else if(key == 'f') {
+				player.toggleFlying();
+				this.say(player.flying ? this.flyingOn : this.flyingOff);
+			} else if(key == Key.MOUSE_RIGHT) {
+				this.use();
+				this.placeTimer = PLACE_REPEAT;
+			}
+		}
+		this.input.key(key, down);
+	}
+
+	method respawn() : void {
+		this.player.spawn(this.world);
+		this.mining = 0;
+		this.input.releaseAll();
+	}
+
+	// one tick, 1/60 of a second
+	method tick() : void {
+		this.ticks++;
+		if(this.messageTime > 0) {
+			this.messageTime--;
+		}
+		if(this.nameTime > 0) {
+			this.nameTime--;
+		}
+		if(this.state == PAUSED) {
+			return;
+		}
+		Player player = this.player;
+		Input input = this.input;
+		player.tick(this.world, input);
+		this.findTarget();
+		if(this.state == PLAYING && !player.dead) {
+			if(input.held(Key.MOUSE_LEFT) && this.hasTarget) {
+				this.mine();
+			} else {
+				this.mining = 0;
+			}
+			if(input.down[Key.MOUSE_RIGHT] && --this.placeTimer <= 0) {
+				this.use();
+				this.placeTimer = PLACE_REPEAT;
+			}
+		}
+		input.endTick();
+	}
+
+	// the block the view's middle points at within reach
+	method findTarget() : void {
+		Player player = this.player;
+		World world = this.world;
+		this.hasTarget = !player.dead && world.raycast(player.x, player.eyeY(), player.z, player.lookX(), player.lookY(), player.lookZ(), REACH);
+		if(this.hasTarget) {
+			this.targetX = world.hitX;
+			this.targetY = world.hitY;
+			this.targetZ = world.hitZ;
+			this.targetFace = world.hitFace;
+		}
+	}
+
+	method targetIndex() : int {
+		return this.hasTarget ? this.world.index(this.targetX, this.targetY, this.targetZ) : -1;
+	}
+
+	// a tick of mining the target; it breaks after its break time, giving what it drops
+	method mine() : void {
+		World world = this.world;
+		int index = this.targetIndex();
+		if(index != this.miningIndex) {
+			this.miningIndex = index;
+			this.mining = 0;
+		}
+		int block = world.get(this.targetX, this.targetY, this.targetZ);
+		int needed = Block.breakTicks[block];
+		if(needed == 0) {
+			return;
+		}
+		if(++this.mining < needed) {
+			return;
+		}
+		this.mining = 0;
+		world.set(this.targetX, this.targetY, this.targetZ, Block.AIR);
+		world.flood(this.targetX, this.targetY, this.targetZ);
+		this.player.exhaustion += 0.02;
+		int drop = Block.drop[block];
+		if(block == Block.LEAVES && this.random.nextInt(5) == 0) {
+			drop = Block.APPLE;
+		}
+		if(drop != Block.AIR && this.inventory.add(drop, 1) > 0) {
+			this.say(this.full);
+		}
+		this.findTarget();
+	}
+
+	// the right button: eat the item in hand, or put it against the side of the target
+	method use() : void {
+		Inventory inventory = this.inventory;
+		Player player = this.player;
+		this.findTarget();
+		int item = inventory.selectedItem();
+		if(Block.edible(item)) {
+			if(player.eat(Block.food[item])) {
+				inventory.useSelected();
+			} else {
+				this.say(this.notHungry);
+			}
+			return;
+		}
+		if(!this.hasTarget || !Block.placeable(item)) {
+			return;
+		}
+		World world = this.world;
+		int x = this.targetX + world.faceX(this.targetFace);
+		int y = this.targetY + world.faceY(this.targetFace);
+		int z = this.targetZ + world.faceZ(this.targetFace);
+		if(!world.inside(x, y, z) || player.overlaps(x, y, z)) {
+			return;
+		}
+		int there = world.get(x, y, z);
+		if(there != Block.AIR && there != Block.WATER) {
+			return;
+		}
+		world.set(x, y, z, item);
+		inventory.useSelected();
+		this.findTarget();
+	}
+
+	// how far the mining of the target has got, in steps of the cracks
+	method crackStage() : int {
+		if(this.mining == 0 || !this.hasTarget) {
+			return 0;
+		}
+		int needed = Block.breakTicks[this.world.get(this.targetX, this.targetY, this.targetZ)];
+		return needed == 0 ? 0 : 1 + this.mining * (Textures.CRACK_STAGES - 1) / needed;
+	}
+
+	method render() : void {
+		Player player = this.player;
+		RayTracer tracer = this.tracer;
+		tracer.render(this.world, player.x, player.eyeY(), player.z, player.yaw, player.pitch, this.ticks, this.targetIndex(), this.crackStage());
+		int[] pixels = tracer.pixels;
+		Hud hud = this.hud;
+		if(this.state == PAUSED) {
+			hud.paused(pixels);
+			return;
+		}
+		hud.play(pixels, player, this.inventory, this.fps, this.message, this.messageTime, Block.names[this.inventory.selectedItem()], this.nameTime);
+		if(this.state == INVENTORY) {
+			hud.inventoryScreen(pixels, this.inventory, this.pointerX, this.pointerY);
+		} else if(player.dead) {
+			hud.died(pixels, player);
+		}
+	}
+}

@@ -1,0 +1,8 @@
+// expect: :6: error: method Main.f(int) is already defined at
+import Console;
+
+class Main {
+	method f(int a) : void { }
+	method f(int b) : void { }
+	method main() : void { }
+}

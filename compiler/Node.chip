@@ -1,0 +1,127 @@
+import Vector;
+import Token;
+import Type;
+import Code;
+
+// a node of the syntax tree; which fields are used depends on the kind
+class Node {
+	// declarations
+	const int PROGRAM = 0;
+	const int CLASS = 1;
+	const int FIELD = 2;
+	const int CONST = 3;
+	const int METHOD = 4;
+	const int TYPE = 5;
+	const int PARAM = 6;
+	const int ARG = 7;
+	// statements
+	const int BLOCK = 8;
+	const int IF = 9;
+	const int WHILE = 10;
+	const int DO = 11;
+	const int FOR = 12;
+	const int SWITCH = 13;
+	const int CASE = 14;
+	const int BREAK = 15;
+	const int CONTINUE = 16;
+	const int RETURN = 17;
+	const int DECL = 18;
+	const int EXPR = 19;
+	// expressions
+	const int ASSIGN = 20;
+	const int COMPOUND = 21;
+	const int TERNARY = 22;
+	const int OR = 23;
+	const int AND = 24;
+	const int BITOR = 25;
+	const int BITXOR = 26;
+	const int BITAND = 27;
+	const int EQ = 28;
+	const int NE = 29;
+	const int LT = 30;
+	const int LE = 31;
+	const int GT = 32;
+	const int GE = 33;
+	const int SHL = 34;
+	const int SHR = 35;
+	const int ADD = 36;
+	const int SUB = 37;
+	const int MUL = 38;
+	const int DIV = 39;
+	const int MOD = 40;
+	const int NEG = 41;
+	const int NOT = 42;
+	const int BITNOT = 43;
+	const int CAST = 44;
+	const int MEMBER = 45;
+	const int INDEX = 46;
+	const int CALL = 47;
+	const int NEW = 48;
+	const int NEWARRAY = 49;
+	const int SYSCALL = 50;
+	const int VARIABLE = 51;
+	const int NUMBER = 52;
+	const int FLOAT = 53;
+	const int CHAR = 54;
+	const int STRING = 55;
+	const int NULL = 56;
+	const int INSTANCEOF = 57;
+	const int SUPER = 58;
+	const int ASM = 59;
+
+	int kind;
+	Token token;
+
+	Node dataType;       // TYPE of declarations, casts, new, syscall, instanceof, method returns and the class a class extends
+	Node left;
+	Node right;
+	Node args;           // PARAM of methods and class type parameters, ARG of calls and case values
+	Node init;           // for loop init
+	Node condition;
+	Node increment;      // for loop increment
+	Node index;
+	Node body;
+	Node alternate;
+
+	Vector<Node> list;   // statements, members, arguments; TYPE: its type arguments
+
+	int arrayDepth;      // TYPE: number of []
+	int op;              // COMPOUND: the operator of +=, -=, ..., ++ and --
+	int postfix;         // COMPOUND: x++ and x-- produce the old value
+	int isStatic;        // FIELD: a static field; MEMBER: an access to one
+
+	int value;           // NUMBER and CHAR
+	float fvalue;        // FLOAT
+	Node text;           // ASM: the STRING of its instructions
+
+	// filled in by the checker
+	Type ty;             // type of an expression
+	Method function;       // method being defined or called
+	int offset;          // local variable slot or field index
+	int isClass;         // VARIABLE that names a class, e.g. Console in Console.write()
+	Vector<Instruction> code;  // ASM: its instructions, see Asm.chip
+
+	method constructor(int kind, Token token) : void {
+		this.kind = kind;
+		this.token = token;
+		this.list = new Vector<Node>();
+	}
+
+	method constructor(int kind, Token token, Node left, Node right) : void {
+		this.constructor(kind, token);
+		this.left = left;
+		this.right = right;
+	}
+
+	method add(Node child) : void {
+		this.list.add(child);
+	}
+
+	method size() : int {
+		return this.list.size();
+	}
+
+	method get(int i) : Node {
+		return this.list.get(i);
+	}
+}

@@ -1,0 +1,12 @@
+// expect: :9: error: case label must be an integer constant
+import Console;
+import Vector;
+
+class Main {
+	method main() : void {
+		int x = 1;
+		switch(x) {
+			case x:
+		}
+	}
+}

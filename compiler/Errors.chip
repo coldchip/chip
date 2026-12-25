@@ -1,0 +1,29 @@
+import Console;
+import String;
+import System;
+import Token;
+
+// compile errors: "file:line: error: message" on stderr, then exit status 1
+class Errors {
+	method at(Token token, String message) : void {
+		at(token.file, token.line, message);
+	}
+
+	method at(String file, int line, String message) : void {
+		Console.error(new String(file) + ":" + line + ": error: " + message + "\n");
+		System.exit(1);
+	}
+
+	method at(Token token, char[] message) : void {
+		at(token, new String(message));
+	}
+
+	method fatal(String message) : void {
+		Console.error(new String("error: ") + message + "\n");
+		System.exit(1);
+	}
+
+	method fatal(char[] message) : void {
+		fatal(new String(message));
+	}
+}

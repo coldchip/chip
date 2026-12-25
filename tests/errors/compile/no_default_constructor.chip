@@ -1,0 +1,14 @@
+// expect: :8: error: class A has no constructor without parameters
+class A {
+	method constructor(int x) : void {
+	}
+}
+
+class B extends A {
+	method constructor() : void {
+	}
+}
+class Main {
+	method main() : void {
+	}
+}

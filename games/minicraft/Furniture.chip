@@ -1,0 +1,192 @@
+import String;
+import Screen;
+import Entity;
+import Player;
+import Item;
+import Crafting;
+import Menu;
+
+// an entity that can be pushed, and picked up with the power glove
+class Furniture extends Entity {
+	int pushTime;
+	int pushDir;
+	int col;
+	int sprite;
+	String name;
+	Player shouldTake;
+
+	method constructor(char[] name) : void {
+		this.pushDir = -1;
+		this.name = new String(name);
+		this.xr = 3;
+		this.yr = 3;
+	}
+
+	// a new piece of the same furniture, for crafting
+	method create() : Furniture {
+		return null;
+	}
+
+	method tick() : void {
+		if(this.shouldTake != null) {
+			if(this.shouldTake.activeItem instanceof PowerGloveItem) {
+				this.remove();
+				this.shouldTake.inventory.add(0, this.shouldTake.activeItem);
+				this.shouldTake.activeItem = new FurnitureItem(this);
+			}
+			this.shouldTake = null;
+		}
+		if(this.pushDir == 0) {
+			this.move(0, 1);
+		}
+		if(this.pushDir == 1) {
+			this.move(0, -1);
+		}
+		if(this.pushDir == 2) {
+			this.move(-1, 0);
+		}
+		if(this.pushDir == 3) {
+			this.move(1, 0);
+		}
+		this.pushDir = -1;
+		if(this.pushTime > 0) {
+			this.pushTime--;
+		}
+	}
+
+	method render(Screen screen) : void {
+		screen.render(this.x - 8, this.y - 8 - 4, this.sprite * 2 + 8 * 32, this.col, 0);
+		screen.render(this.x - 0, this.y - 8 - 4, this.sprite * 2 + 8 * 32 + 1, this.col, 0);
+		screen.render(this.x - 8, this.y - 0 - 4, this.sprite * 2 + 8 * 32 + 32, this.col, 0);
+		screen.render(this.x - 0, this.y - 0 - 4, this.sprite * 2 + 8 * 32 + 33, this.col, 0);
+	}
+
+	method blocks(Entity e) : int {
+		return true;
+	}
+
+	method touchedBy(Entity entity) : void {
+		if(entity instanceof Player && this.pushTime == 0) {
+			this.pushDir = (<Player>entity).dir;
+			this.pushTime = 10;
+		}
+	}
+
+	method take(Player player) : void {
+		this.shouldTake = player;
+	}
+}
+
+class Chest extends Furniture {
+	Inventory inventory;
+
+	method constructor() : void {
+		super("Chest");
+		this.inventory = new Inventory();
+		this.col = Color.get(-1, 110, 331, 552);
+		this.sprite = 1;
+	}
+
+	method create() : Furniture {
+		return new Chest();
+	}
+
+	method use(Player player, int attackDir) : int {
+		player.game.setMenu(new ContainerMenu(player, "Chest", this.inventory));
+		return true;
+	}
+}
+
+class Workbench extends Furniture {
+	method constructor() : void {
+		super("Workbench");
+		this.col = Color.get(-1, 100, 321, 431);
+		this.sprite = 4;
+		this.xr = 3;
+		this.yr = 2;
+	}
+
+	method create() : Furniture {
+		return new Workbench();
+	}
+
+	method use(Player player, int attackDir) : int {
+		player.game.setMenu(new CraftingMenu(Crafting.workbenchRecipes, player));
+		return true;
+	}
+}
+
+class Furnace extends Furniture {
+	method constructor() : void {
+		super("Furnace");
+		this.col = Color.get(-1, 0, 222, 333);
+		this.sprite = 3;
+		this.xr = 3;
+		this.yr = 2;
+	}
+
+	method create() : Furniture {
+		return new Furnace();
+	}
+
+	method use(Player player, int attackDir) : int {
+		player.game.setMenu(new CraftingMenu(Crafting.furnaceRecipes, player));
+		return true;
+	}
+}
+
+class Oven extends Furniture {
+	method constructor() : void {
+		super("Oven");
+		this.col = Color.get(-1, 0, 332, 442);
+		this.sprite = 2;
+		this.xr = 3;
+		this.yr = 2;
+	}
+
+	method create() : Furniture {
+		return new Oven();
+	}
+
+	method use(Player player, int attackDir) : int {
+		player.game.setMenu(new CraftingMenu(Crafting.ovenRecipes, player));
+		return true;
+	}
+}
+
+class Anvil extends Furniture {
+	method constructor() : void {
+		super("Anvil");
+		this.col = Color.get(-1, 0, 111, 222);
+		this.sprite = 0;
+		this.xr = 3;
+		this.yr = 2;
+	}
+
+	method create() : Furniture {
+		return new Anvil();
+	}
+
+	method use(Player player, int attackDir) : int {
+		player.game.setMenu(new CraftingMenu(Crafting.anvilRecipes, player));
+		return true;
+	}
+}
+
+class Lantern extends Furniture {
+	method constructor() : void {
+		super("Lantern");
+		this.col = Color.get(-1, 0, 111, 555);
+		this.sprite = 5;
+		this.xr = 3;
+		this.yr = 2;
+	}
+
+	method create() : Furniture {
+		return new Lantern();
+	}
+
+	method getLightRadius() : int {
+		return 8;
+	}
+}

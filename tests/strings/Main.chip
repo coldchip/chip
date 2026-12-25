@@ -1,0 +1,71 @@
+import Console;
+import Convert;
+import String;
+
+/*
+	The String class, its operators and conversions.
+*/
+class Main {
+	method main() : void {
+		String s = new String("Hello");
+		s.append(", ");
+		s.append("world");
+		s.append('!');
+		Console.writeln(s);
+		Console.writeln(s.length());
+
+		// operator+ builds a new String and leaves the left side alone
+		String greeting = s + " Count: " + 42 + ", pi: " + 3.25 + ' ' + 'x';
+		Console.writeln(greeting);
+		Console.writeln(s);
+
+		// += on a String variable
+		String path = new String("/usr");
+		path += "/local";
+		path += "/bin";
+		Console.writeln(path);
+
+		// escapes
+		Console.writeln("tab:\t| quote:\" backslash:\\ hex:\x41");
+
+		// equality: == compares references, equals() compares contents
+		String a = new String("same");
+		String b = new String("same");
+		String c = a;
+		Console.write("a == b: ");
+		Console.writeln(a == b);
+		Console.write("a == c: ");
+		Console.writeln(a == c);
+		Console.write("a.equals(b): ");
+		Console.writeln(a.equals(b));
+		Console.write("a.equals(\"other\"): ");
+		Console.writeln(a.equals("other"));
+		// a bare null would be ambiguous between equals(String) and equals(char[])
+		String nothing = null;
+		Console.write("a.equals(nothing): ");
+		Console.writeln(a.equals(nothing));
+
+		// split keeps empty pieces
+		String csv = new String("one,two,,four");
+		String[] parts = csv.split(',');
+		for(int i = 0; i < parts.count; i++) {
+			Console.write(i);
+			Console.write(": [");
+			Console.write(parts[i]);
+			Console.writeln("]");
+		}
+
+		Console.writeln(s.substring(7, 12));
+		Console.writeln(s.indexOf('w'));
+		Console.writeln(s.indexOf('z'));
+
+		// conversions
+		Console.writeln(Convert.string(255, 16));
+		Console.writeln(Convert.string(-255, 2));
+		Console.writeln(Convert.string(-9223372036854775807 - 1));
+		Console.writeln(Convert.integer("12345") + 1);
+		Console.writeln(Convert.integer("-42"));
+		Console.writeln(Convert.integer(new String("7 apples")));
+		Console.writeln(Convert.string(0.1 + 0.2));
+	}
+}

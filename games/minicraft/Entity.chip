@@ -1,0 +1,543 @@
+import Convert;
+import Random;
+import String;
+import System;
+import Vector;
+import Screen;
+import Level;
+import Tile;
+import Player;
+import Mobs;
+import Item;
+
+// anything on a level that is not a tile: x, y is its center and xr, yr its half size
+class Entity {
+	Random random;
+	int x;
+	int y;
+	int xr;
+	int yr;
+	int removed;
+	Level level;
+
+	method constructor() : void {
+		this.random = new Random();
+		this.xr = 6;
+		this.yr = 6;
+	}
+
+	method render(Screen screen) : void {
+	}
+
+	method tick() : void {
+	}
+
+	method remove() : void {
+		this.removed = true;
+	}
+
+	method init(Level level) : void {
+		this.level = level;
+	}
+
+	method intersects(int x0, int y0, int x1, int y1) : int {
+		return !(this.x + this.xr < x0 || this.y + this.yr < y0 || this.x - this.xr > x1 || this.y - this.yr > y1);
+	}
+
+	method blocks(Entity e) : int {
+		return false;
+	}
+
+	method hurt(Mob mob, int dmg, int attackDir) : void {
+	}
+
+	method hurt(Tile tile, int x, int y, int dmg) : void {
+	}
+
+	// moves one axis at a time, so it can slide along walls; whether it moved
+	method move(int xa, int ya) : int {
+		if(xa != 0 || ya != 0) {
+			int stopped = true;
+			if(xa != 0 && this.move2(xa, 0)) {
+				stopped = false;
+			}
+			if(ya != 0 && this.move2(0, ya)) {
+				stopped = false;
+			}
+			if(!stopped) {
+				int xt = this.x >> 4;
+				int yt = this.y >> 4;
+				this.level.getTile(xt, yt).steppedOn(this.level, xt, yt, this);
+			}
+			return !stopped;
+		}
+		return true;
+	}
+
+	method move2(int xa, int ya) : int {
+		if(xa != 0 && ya != 0) {
+			System.panic("Move2 can only move along one axis at a time!");
+		}
+
+		int xto0 = ((this.x) - this.xr) >> 4;
+		int yto0 = ((this.y) - this.yr) >> 4;
+		int xto1 = ((this.x) + this.xr) >> 4;
+		int yto1 = ((this.y) + this.yr) >> 4;
+
+		int xt0 = ((this.x + xa) - this.xr) >> 4;
+		int yt0 = ((this.y + ya) - this.yr) >> 4;
+		int xt1 = ((this.x + xa) + this.xr) >> 4;
+		int yt1 = ((this.y + ya) + this.yr) >> 4;
+		for(int yt = yt0; yt <= yt1; yt++) {
+			for(int xt = xt0; xt <= xt1; xt++) {
+				if(xt >= xto0 && xt <= xto1 && yt >= yto0 && yt <= yto1) {
+					continue;
+				}
+				this.level.getTile(xt, yt).bumpedInto(this.level, xt, yt, this);
+				if(!this.level.getTile(xt, yt).mayPass(this.level, xt, yt, this)) {
+					return false;
+				}
+			}
+		}
+
+		Vector<Entity> wasInside = this.level.getEntities(this.x - this.xr, this.y - this.yr, this.x + this.xr, this.y + this.yr);
+		Vector<Entity> isInside = this.level.getEntities(this.x + xa - this.xr, this.y + ya - this.yr, this.x + xa + this.xr, this.y + ya + this.yr);
+		for(int i = 0; i < isInside.size(); i++) {
+			Entity e = isInside.get(i);
+			if(e == this) {
+				continue;
+			}
+
+			e.touchedBy(this);
+		}
+		isInside.removeAll(wasInside);
+		for(int i = 0; i < isInside.size(); i++) {
+			Entity e = isInside.get(i);
+			if(e == this) {
+				continue;
+			}
+
+			if(e.blocks(this)) {
+				return false;
+			}
+		}
+
+		this.x += xa;
+		this.y += ya;
+		return true;
+	}
+
+	method touchedBy(Entity entity) : void {
+	}
+
+	method isBlockableBy(Mob mob) : int {
+		return true;
+	}
+
+	method touchItem(ItemEntity itemEntity) : void {
+	}
+
+	method canSwim() : int {
+		return false;
+	}
+
+	method interact(Player player, Item item, int attackDir) : int {
+		return item.interact(player, this, attackDir);
+	}
+
+	method use(Player player, int attackDir) : int {
+		return false;
+	}
+
+	method getLightRadius() : int {
+		return 0;
+	}
+}
+
+// an entity with health that walks, swims and gets knocked back
+class Mob extends Entity {
+	int walkDist;
+	int dir;          // 0 down, 1 up, 2 left, 3 right
+	int hurtTime;
+	int xKnockback;
+	int yKnockback;
+	int maxHealth;
+	int health;
+	int swimTimer;
+	int tickTime;
+
+	method constructor() : void {
+		this.maxHealth = 10;
+		this.health = this.maxHealth;
+		this.x = this.y = 8;
+		this.xr = 4;
+		this.yr = 3;
+	}
+
+	method tick() : void {
+		this.tickTime++;
+		if(this.level.getTile(this.x >> 4, this.y >> 4) == Tile.lava) {
+			this.hurt(this, 4, this.dir ^ 1);
+		}
+
+		if(this.health <= 0) {
+			this.die();
+		}
+		if(this.hurtTime > 0) {
+			this.hurtTime--;
+		}
+	}
+
+	method die() : void {
+		this.remove();
+	}
+
+	method move(int xa, int ya) : int {
+		if(this.isSwimming()) {
+			if(this.swimTimer++ % 2 == 0) {
+				return true;
+			}
+		}
+		if(this.xKnockback < 0) {
+			this.move2(-1, 0);
+			this.xKnockback++;
+		}
+		if(this.xKnockback > 0) {
+			this.move2(1, 0);
+			this.xKnockback--;
+		}
+		if(this.yKnockback < 0) {
+			this.move2(0, -1);
+			this.yKnockback++;
+		}
+		if(this.yKnockback > 0) {
+			this.move2(0, 1);
+			this.yKnockback--;
+		}
+		if(this.hurtTime > 0) {
+			return true;
+		}
+		if(xa != 0 || ya != 0) {
+			this.walkDist++;
+			if(xa < 0) {
+				this.dir = 2;
+			}
+			if(xa > 0) {
+				this.dir = 3;
+			}
+			if(ya < 0) {
+				this.dir = 1;
+			}
+			if(ya > 0) {
+				this.dir = 0;
+			}
+		}
+		return super.move(xa, ya);
+	}
+
+	method isSwimming() : int {
+		Tile tile = this.level.getTile(this.x >> 4, this.y >> 4);
+		return tile == Tile.water || tile == Tile.lava;
+	}
+
+	method blocks(Entity e) : int {
+		return e.isBlockableBy(this);
+	}
+
+	method hurt(Tile tile, int x, int y, int damage) : void {
+		int attackDir = this.dir ^ 1;
+		this.doHurt(damage, attackDir);
+	}
+
+	method hurt(Mob mob, int damage, int attackDir) : void {
+		this.doHurt(damage, attackDir);
+	}
+
+	method heal(int heal) : void {
+		if(this.hurtTime > 0) {
+			return;
+		}
+
+		this.level.add(new TextParticle(Convert.string(heal), this.x, this.y, Color.get(-1, 50, 50, 50)));
+		this.health += heal;
+		if(this.health > this.maxHealth) {
+			this.health = this.maxHealth;
+		}
+	}
+
+	method doHurt(int damage, int attackDir) : void {
+		if(this.hurtTime > 0) {
+			return;
+		}
+
+		this.level.add(new TextParticle(Convert.string(damage), this.x, this.y, Color.get(-1, 500, 500, 500)));
+		this.health -= damage;
+		if(attackDir == 0) {
+			this.yKnockback = 6;
+		}
+		if(attackDir == 1) {
+			this.yKnockback = -6;
+		}
+		if(attackDir == 2) {
+			this.xKnockback = -6;
+		}
+		if(attackDir == 3) {
+			this.xKnockback = 6;
+		}
+		this.hurtTime = 10;
+	}
+
+	// a random free spot that is not too close to the player or to other entities; whether it found one
+	method findStartPos(Level level) : int {
+		int x = this.random.nextInt(level.w);
+		int y = this.random.nextInt(level.h);
+		int xx = x * 16 + 8;
+		int yy = y * 16 + 8;
+
+		if(level.player != null) {
+			int xd = level.player.x - xx;
+			int yd = level.player.y - yy;
+			if(xd * xd + yd * yd < 80 * 80) {
+				return false;
+			}
+		}
+
+		int r = level.monsterDensity * 16;
+		if(level.getEntities(xx - r, yy - r, xx + r, yy + r).size() > 0) {
+			return false;
+		}
+
+		if(level.getTile(x, y).mayPass(level, x, y, this)) {
+			this.x = xx;
+			this.y = yy;
+			return true;
+		}
+
+		return false;
+	}
+}
+
+// an item lying on the ground: it bounces out of where it came from and disappears after a while
+class ItemEntity extends Entity {
+	int lifeTime;
+	int hurtTime;
+	float xa;
+	float ya;
+	float za;
+	float xx;
+	float yy;
+	float zz;
+	Item item;
+	int time;
+
+	method constructor(Item item, int x, int y) : void {
+		this.item = item;
+		this.xx = this.x = x;
+		this.yy = this.y = y;
+		this.xr = 3;
+		this.yr = 3;
+
+		this.zz = 2;
+		this.xa = this.random.nextGaussian() * 0.3;
+		this.ya = this.random.nextGaussian() * 0.2;
+		this.za = this.random.nextFloat() * 0.7 + 1;
+
+		this.lifeTime = 60 * 10 + this.random.nextInt(60);
+	}
+
+	method tick() : void {
+		this.time++;
+		if(this.time >= this.lifeTime) {
+			this.remove();
+			return;
+		}
+		this.xx += this.xa;
+		this.yy += this.ya;
+		this.zz += this.za;
+		if(this.zz < 0) {
+			this.zz = 0;
+			this.za *= -0.5;
+			this.xa *= 0.6;
+			this.ya *= 0.6;
+		}
+		this.za -= 0.15;
+		int ox = this.x;
+		int oy = this.y;
+		int nx = <int>this.xx;
+		int ny = <int>this.yy;
+		int expectedx = nx - this.x;
+		int expectedy = ny - this.y;
+		this.move(nx - this.x, ny - this.y);
+		int gotx = this.x - ox;
+		int goty = this.y - oy;
+		this.xx += gotx - expectedx;
+		this.yy += goty - expectedy;
+
+		if(this.hurtTime > 0) {
+			this.hurtTime--;
+		}
+	}
+
+	method isBlockableBy(Mob mob) : int {
+		return false;
+	}
+
+	method render(Screen screen) : void {
+		// blinks before it disappears
+		if(this.time >= this.lifeTime - 6 * 20) {
+			if(this.time / 6 % 2 == 0) {
+				return;
+			}
+		}
+		screen.render(this.x - 4, this.y - 4, this.item.getSprite(), Color.get(-1, 0, 0, 0), 0);
+		screen.render(this.x - 4, this.y - 4 - <int>(this.zz), this.item.getSprite(), this.item.getColor(), 0);
+	}
+
+	method touchedBy(Entity entity) : void {
+		if(this.time > 30) {
+			entity.touchItem(this);
+		}
+	}
+
+	method take(Player player) : void {
+		player.score++;
+		this.item.onTake(this);
+		this.remove();
+	}
+}
+
+// the air wizard's attack
+class Spark extends Entity {
+	int lifeTime;
+	float xa;
+	float ya;
+	float xx;
+	float yy;
+	int time;
+	AirWizard owner;
+
+	method constructor(AirWizard owner, float xa, float ya) : void {
+		this.owner = owner;
+		this.xx = this.x = owner.x;
+		this.yy = this.y = owner.y;
+		this.xr = 0;
+		this.yr = 0;
+
+		this.xa = xa;
+		this.ya = ya;
+
+		this.lifeTime = 60 * 10 + this.random.nextInt(30);
+	}
+
+	method tick() : void {
+		this.time++;
+		if(this.time >= this.lifeTime) {
+			this.remove();
+			return;
+		}
+		this.xx += this.xa;
+		this.yy += this.ya;
+		this.x = <int>this.xx;
+		this.y = <int>this.yy;
+		Vector<Entity> toHit = this.level.getEntities(this.x, this.y, this.x, this.y);
+		for(int i = 0; i < toHit.size(); i++) {
+			Entity e = toHit.get(i);
+			if(e instanceof Mob && !(e instanceof AirWizard)) {
+				e.hurt(this.owner, 1, (<Mob>e).dir ^ 1);
+			}
+		}
+	}
+
+	method isBlockableBy(Mob mob) : int {
+		return false;
+	}
+
+	method render(Screen screen) : void {
+		if(this.time >= this.lifeTime - 6 * 20) {
+			if(this.time / 6 % 2 == 0) {
+				return;
+			}
+		}
+
+		int xt = 8;
+		int yt = 13;
+
+		screen.render(this.x - 4, this.y - 4 - 2, xt + yt * 32, Color.get(-1, 555, 555, 555), this.random.nextInt(4));
+		screen.render(this.x - 4, this.y - 4 + 2, xt + yt * 32, Color.get(-1, 0, 0, 0), this.random.nextInt(4));
+	}
+}
+
+// the flash of a hit
+class SmashParticle extends Entity {
+	int time;
+
+	method constructor(int x, int y) : void {
+		this.x = x;
+		this.y = y;
+	}
+
+	method tick() : void {
+		this.time++;
+		if(this.time > 10) {
+			this.remove();
+		}
+	}
+
+	method render(Screen screen) : void {
+		int col = Color.get(-1, 555, 555, 555);
+		screen.render(this.x - 8, this.y - 8, 5 + 12 * 32, col, 2);
+		screen.render(this.x - 0, this.y - 8, 5 + 12 * 32, col, 3);
+		screen.render(this.x - 8, this.y - 0, 5 + 12 * 32, col, 0);
+		screen.render(this.x - 0, this.y - 0, 5 + 12 * 32, col, 1);
+	}
+}
+
+// a number that jumps out of something, like the damage of a hit
+class TextParticle extends Entity {
+	String msg;
+	int col;
+	int time;
+	float xa;
+	float ya;
+	float za;
+	float xx;
+	float yy;
+	float zz;
+
+	method constructor(String msg, int x, int y, int col) : void {
+		this.msg = msg;
+		this.x = x;
+		this.y = y;
+		this.col = col;
+		this.xx = x;
+		this.yy = y;
+		this.zz = 2;
+		this.xa = this.random.nextGaussian() * 0.3;
+		this.ya = this.random.nextGaussian() * 0.2;
+		this.za = this.random.nextFloat() * 0.7 + 2;
+	}
+
+	method tick() : void {
+		this.time++;
+		if(this.time > 60) {
+			this.remove();
+		}
+		this.xx += this.xa;
+		this.yy += this.ya;
+		this.zz += this.za;
+		if(this.zz < 0) {
+			this.zz = 0;
+			this.za *= -0.5;
+			this.xa *= 0.6;
+			this.ya *= 0.6;
+		}
+		this.za -= 0.15;
+		this.x = <int>this.xx;
+		this.y = <int>this.yy;
+	}
+
+	method render(Screen screen) : void {
+		Font.draw(this.msg, screen, this.x - this.msg.length() * 4 + 1, this.y - <int>(this.zz) + 1, Color.get(-1, 0, 0, 0));
+		Font.draw(this.msg, screen, this.x - this.msg.length() * 4, this.y - <int>(this.zz), this.col);
+	}
+}

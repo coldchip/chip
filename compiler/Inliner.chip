@@ -1,0 +1,131 @@
+import Vector;
+import Opcode;
+import Code;
+import Type;
+
+/*
+	A call to a small method becomes a copy of the method's code. The
+	callee's frame would start at the call's first argument b, so its
+	register r is the caller's register b + r: its parameters are where
+	the call has them, and "ret r" becomes "mv b, b + r", the call's
+	result, and a jump to the end of the copy.
+
+	Methods are inlined as they are before any inlining, so a method is
+	never inlined into itself, and a runtime error in inlined code names
+	the method it was inlined into.
+*/
+class Inliner {
+	/*
+		The most instructions a method can have to be inlined. Methods this
+		small, like getters, take fewer instructions inlined than calling
+		them does, so programs get smaller as well as faster.
+	*/
+	const int LIMIT = 4;
+
+	Vector<MethodCode> bodies;   // every method's code before inlining, for the copies
+
+	method inline(Vector<MethodCode> codes) : void {
+		this.bodies = new Vector<MethodCode>();
+		for(int m = 0; m < codes.size(); m++) {
+			MethodCode code = codes.get(m);
+			this.bodies.add(code.size() <= LIMIT ? copy(code) : null);
+		}
+		for(int m = 0; m < codes.size(); m++) {
+			inlineCalls(codes.get(m), m);
+		}
+	}
+
+	method copy(MethodCode code) : MethodCode {
+		MethodCode copied = new MethodCode(code.nparams, code.nlocals);
+		for(int i = 0; i < code.size(); i++) {
+			copied.instructions.add(shifted(code.get(i), 0));
+		}
+		for(int l = 0; l < code.labels.size(); l++) {
+			copied.labels.add(code.labels.get(l));
+		}
+		return copied;
+	}
+
+	// a copy of the instruction with its registers moved up by shift
+	method shifted(Instruction instruction, int shift) : Instruction {
+		Instruction copied = new Instruction(instruction.op, instruction.args[0], instruction.args[1], instruction.args[2]);
+		char[] format = Opcode.format(instruction.op);
+		for(int n = 0; n < format.count; n++) {
+			if(format[n] == 'd' || format[n] == 'r' || format[n] == 'b') {
+				copied.args[n] += shift;
+			}
+		}
+		copied.label = instruction.label;
+		if(instruction.table != null) {
+			copied.table = new IntVector();
+			for(int t = 0; t < instruction.table.size(); t++) {
+				copied.table.add(instruction.table.get(t));
+			}
+		}
+		return copied;
+	}
+
+	method inlineCalls(MethodCode code, int self) : void {
+		Vector<Instruction> old = code.instructions;
+		int nlabels = code.labels.size();
+		int[] moved = new int[](old.size() + 1);
+
+		code.instructions = new Vector<Instruction>();
+		for(int i = 0; i < old.size(); i++) {
+			moved[i] = code.size();
+			Instruction instruction = old.get(i);
+			MethodCode callee = instruction.op == Opcode.CALL && instruction.args[1] != self ? this.bodies.get(instruction.args[1]) : null;
+			if(callee != null) {
+				append(code, callee, instruction.args[0]);
+			} else {
+				code.instructions.add(instruction);
+			}
+		}
+		moved[old.size()] = code.size();
+
+		// the method's own labels move with their instructions, the copies' labels are placed already
+		for(int l = 0; l < nlabels; l++) {
+			if(code.labels.get(l) >= 0) {
+				code.labels.set(l, moved[code.labels.get(l)]);
+			}
+		}
+	}
+
+	// appends a copy of the callee's code for a call whose first argument is b
+	method append(MethodCode code, MethodCode callee, int b) : void {
+		IntVector labels = new IntVector();
+		for(int l = 0; l < callee.labels.size(); l++) {
+			labels.add(code.newLabel());
+		}
+		int end = code.newLabel();
+		int[] at = new int[](callee.size() + 1);
+
+		for(int i = 0; i < callee.size(); i++) {
+			at[i] = code.size();
+			Instruction instruction = callee.get(i);
+			if(instruction.op == Opcode.RET) {
+				if(instruction.args[0] != 0) {
+					code.emit(Opcode.MV, b, b + instruction.args[0], 0);
+				}
+				code.emit(Opcode.J, 0, 0, 0).label = end;
+				continue;
+			}
+			Instruction copied = shifted(instruction, b);
+			if(copied.label >= 0) {
+				copied.label = labels.get(copied.label);
+			}
+			for(int t = 0; copied.table != null && t < copied.table.size(); t++) {
+				copied.table.set(t, labels.get(copied.table.get(t)));
+			}
+			code.instructions.add(copied);
+		}
+		at[callee.size()] = code.size();
+
+		for(int l = 0; l < callee.labels.size(); l++) {
+			if(callee.labels.get(l) >= 0) {
+				code.labels.set(labels.get(l), at[callee.labels.get(l)]);
+			}
+		}
+		code.place(end);
+	}
+}

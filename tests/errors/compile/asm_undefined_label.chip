@@ -1,0 +1,6 @@
+// expect: :4: error: asm: label nowhere is not defined
+class Main {
+	method main() : void {
+		asm("j nowhere") : void;
+	}
+}

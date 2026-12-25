@@ -1,0 +1,9 @@
+// expect: :7: error: class Main has no operator+
+import Console;
+
+class Main {
+	method main() : void {
+		Main m = new Main();
+		Main n = m + 1;
+	}
+}

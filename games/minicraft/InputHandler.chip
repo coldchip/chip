@@ -1,0 +1,89 @@
+import Vector;
+import Window;
+
+// a key the game reads: down while held, clicked for one tick per press
+class InputKey {
+	int presses;
+	int absorbs;
+	int down;
+	int clicked;
+
+	method toggle(int pressed) : void {
+		if(pressed != this.down) {
+			this.down = pressed;
+		}
+		if(pressed) {
+			this.presses++;
+		}
+	}
+
+	method tick() : void {
+		if(this.absorbs < this.presses) {
+			this.absorbs++;
+			this.clicked = true;
+		} else {
+			this.clicked = false;
+		}
+	}
+}
+
+// the keyboard: arrows, WASD or the keypad move, C, space or control attack, X, enter or tab open menus
+class InputHandler {
+	Vector<InputKey> keys;
+	InputKey up;
+	InputKey down;
+	InputKey left;
+	InputKey right;
+	InputKey attack;
+	InputKey menu;
+
+	method constructor() : void {
+		this.keys = new Vector<InputKey>();
+		this.up = this.key();
+		this.down = this.key();
+		this.left = this.key();
+		this.right = this.key();
+		this.attack = this.key();
+		this.menu = this.key();
+	}
+
+	method key() : InputKey {
+		InputKey key = new InputKey();
+		this.keys.add(key);
+		return key;
+	}
+
+	method releaseAll() : void {
+		for(int i = 0; i < this.keys.size(); i++) {
+			this.keys.get(i).down = false;
+		}
+	}
+
+	method tick() : void {
+		for(int i = 0; i < this.keys.size(); i++) {
+			this.keys.get(i).tick();
+		}
+	}
+
+	// a key from Window.event() went down or up
+	method toggle(int code, int pressed) : void {
+		if(code == Key.KEYPAD_0 + 8 || code == 'w' || code == Key.UP) {
+			this.up.toggle(pressed);
+		}
+		if(code == Key.KEYPAD_0 + 2 || code == 's' || code == Key.DOWN) {
+			this.down.toggle(pressed);
+		}
+		if(code == Key.KEYPAD_0 + 4 || code == 'a' || code == Key.LEFT) {
+			this.left.toggle(pressed);
+		}
+		if(code == Key.KEYPAD_0 + 6 || code == 'd' || code == Key.RIGHT) {
+			this.right.toggle(pressed);
+		}
+		if(code == Key.TAB || code == Key.ALT || code == Key.ENTER || code == 'x') {
+			this.menu.toggle(pressed);
+		}
+		if(code == Key.SPACE || code == Key.CONTROL || code == Key.KEYPAD_0 || code == Key.INSERT || code == 'c') {
+			this.attack.toggle(pressed);
+		}
+	}
+}

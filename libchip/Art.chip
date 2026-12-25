@@ -1,3 +1,5 @@
+import String;
+
 class Art {
 	method triangle(int n) : String {
 		String output = new String();

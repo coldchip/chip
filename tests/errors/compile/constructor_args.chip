@@ -1,0 +1,9 @@
+// expect: :7: error: class Point has no constructor
+class Point {
+	int x;
+}
+class Main {
+	method main() : void {
+		Point p = new Point(1);
+	}
+}

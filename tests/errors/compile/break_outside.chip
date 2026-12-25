@@ -1,0 +1,8 @@
+// expect: :6: error: break outside of a loop
+import Console;
+
+class Main {
+	method main() : void {
+		break;
+	}
+}

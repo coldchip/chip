@@ -1,0 +1,43 @@
+60 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame e931c354
+120 state 0 x 16450 y 5400 z 12350 yaw 585 pitch -155 health 20 food 20 ground slot 0 Planks x64 target 164,53,123 Grass items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame 98d63f2a
+180 state 0 x 16450 y 5400 z 12350 yaw 375 pitch 55 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame 467dcd8b
+240 state 0 x 16230 y 5300 z 12230 yaw 375 pitch 55 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame cb29886b
+300 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -105 health 20 food 20 ground slot 2 Glass x31 target 163,51,122 Glass items 0:9*64 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 frame 7de25252
+360 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 20 food 20 ground slot 3 Bricks x48 target 162,52,122 Sand items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 27061653
+420 state 0 x 16230 y 5436 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 target 162,52,122 Sand items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 714bcb71
+480 state 0 x 16230 y 6335 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 94fe6708
+540 state 0 x 16230 y 7235 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 18e6184c
+600 state 0 x 16230 y 8135 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 5f825063
+660 state 0 x 16230 y 8783 z 12230 yaw 0 pitch -155 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame b7ffc6ff
+720 state 0 x 16230 y 6641 z 12230 yaw 0 pitch -155 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame b8f3a7ad
+780 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 88821f9e
+840 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame fab987ca
+900 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame fab987ca
+960 state 0 x 16450 y 5493 z 12350 yaw 375 pitch -10 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 3f05c589
+1020 state 0 x 16450 y 6390 z 12350 yaw 375 pitch -10 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame a3d13832
+1080 state 0 x 16450 y 7113 z 12350 yaw 375 pitch -10 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 88f5890a
+1140 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 5 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 72a01e47
+1200 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 5 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 130b4f79
+1260 state 0 x 16450 y 5626 z 12604 yaw 157 pitch 0 health 5 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 805595c
+1320 state 0 x 16450 y 5728 z 13160 yaw 157 pitch 0 health 5 food 20 air slot 8  x0 target 164,58,135 Leaves items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 448aa121
+1380 state 0 x 16450 y 5400 z 13724 yaw 157 pitch 0 health 6 food 19 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 5f27a05d
+1440 state 0 x 16450 y 5417 z 14288 yaw 157 pitch 0 health 6 food 19 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame c66ae8de
+1500 state 0 x 16450 y 5427 z 14668 yaw 157 pitch 0 health 6 food 18 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame f27f0be2
+1560 state 0 x 16450 y 5420 z 15175 yaw 157 pitch 0 health 6 food 18 air slot 8  x0 target 164,55,155 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame f0227518
+1620 state 0 x 16450 y 5516 z 15470 yaw 157 pitch 0 health 7 food 17 air slot 8  x0 target 164,56,156 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 644ea6e0
+1680 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 17 ground slot 8  x0 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*4 9:9*1 10:9*1 11:9*31 frame d78467b8
+1740 state 0 x 16450 y 5520 z 15470 yaw 157 pitch 0 health 7 food 20 flying slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 92dbd5c3
+1800 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 19bb67db
+1860 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 5d44bf63
+1920 state 2 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame cca6775e
+1980 state 2 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 8 food 19 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame cca6775e
+2040 state 0 x 10237 y 4200 z 8950 yaw 0 pitch 0 health 8 food 19 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 2b1994d
+2100 state 0 x 10561 y 3782 z 8950 yaw 0 pitch 0 health 8 food 19 water slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame fc6c1872
+2160 state 0 x 10776 y 3582 z 8950 yaw 0 pitch 0 health 8 food 19 water slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 3fe76ad7
+2220 state 0 x 10781 y 3400 z 8950 yaw 0 pitch -52 health 8 food 19 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame c93f4ec
+2280 state 0 x 10744 y 3471 z 8950 yaw 314 pitch 0 health 9 food 18 water slot 5 Apple x5 target 104,36,89 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 44346883
+2340 state 0 x 10496 y 3951 z 8950 yaw 314 pitch 0 health 9 food 18 water slot 5 Apple x5 target 101,41,89 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame b1721bf2
+2400 state 0 x 10230 y 4174 z 8950 yaw 314 pitch 0 health 9 food 18 air slot 5 Apple x5 target 100,43,89 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 67e9b165
+2460 state 0 x 10130 y 4252 z 8950 yaw 314 pitch 0 health 9 food 18 air slot 5 Apple x5 target 99,44,89 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 52477025
+2520 state 0 x 3550 y 5100 z 12850 yaw 314 pitch -9 health 10 food 17 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 51dc049b
+2535 state 0 x 3550 y 5100 z 12850 yaw 314 pitch -9 health 10 food 17 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame f927828b

@@ -1,0 +1,14 @@
+// expect: :12: error: cannot cast B to C
+class A {
+}
+class B extends A {
+}
+class C extends A {
+}
+
+class Main {
+	method main() : void {
+		B b = new B();
+		C c = <C>b;
+	}
+}
