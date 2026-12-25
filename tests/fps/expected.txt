@@ -1,84 +1,43 @@
-60 state 3 level 0 x 924 y 1650 angle 0 health 100 armor 0 weapon 1 ammo 50/0/0/0 kills 0/11 items 0/15 secrets 0 things 47 frame c4409c97
-120 state 3 level 0 x 1387 y 1650 angle 0 health 100 armor 0 weapon 1 ammo 50/0/0/0 kills 0/11 items 0/15 secrets 0 things 47 frame 9b7c669f
-180 state 3 level 0 x 1523 y 1650 angle 14 health 100 armor 0 weapon 1 ammo 48/0/0/0 kills 0/11 items 0/15 secrets 0 things 48 frame c517e1fe
-240 state 3 level 0 x 1523 y 1650 angle 12 health 100 armor 0 weapon 1 ammo 44/0/0/0 kills 0/11 items 0/15 secrets 0 things 47 frame 1522a05f
-300 state 3 level 0 x 1663 y 1650 angle 0 health 100 armor 0 weapon 1 ammo 40/0/0/0 kills 2/11 items 0/15 secrets 0 things 49 frame bfdd1a89
-360 state 3 level 0 x 2050 y 1518 angle -144 health 100 armor 0 weapon 1 ammo 40/0/0/0 kills 2/11 items 0/15 secrets 0 things 49 frame 274e6df7
-420 state 3 level 0 x 2052 y 1498 angle -109 health 100 armor 0 weapon 1 ammo 36/0/0/0 kills 3/11 items 0/15 secrets 0 things 51 frame 32909758
-480 state 3 level 0 x 2351 y 1287 angle -135 health 100 armor 0 weapon 1 ammo 46/0/0/0 kills 3/11 items 0/15 secrets 0 things 49 frame 1f1b697c
-540 state 3 level 0 x 2451 y 1073 angle -134 health 100 armor 0 weapon 1 ammo 46/0/0/0 kills 3/11 items 0/15 secrets 0 things 49 frame 8176fe2c
-600 state 3 level 0 x 2451 y 1073 angle -184 health 100 armor 0 weapon 1 ammo 41/0/0/0 kills 3/11 items 0/15 secrets 0 things 50 frame 685234ba
-660 state 3 level 0 x 2451 y 1007 angle -199 health 100 armor 0 weapon 1 ammo 37/0/0/0 kills 4/11 items 0/15 secrets 0 things 50 frame 3a612b43
-720 state 3 level 0 x 2548 y 851 angle -1 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 0/15 secrets 0 things 50 frame c00786a2
-780 state 3 level 0 x 3043 y 818 angle -142 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 0/15 secrets 0 things 50 frame da17477b
-840 state 3 level 0 x 3048 y 287 angle -228 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 6e95d1ad
-900 state 3 level 0 x 2650 y 347 angle 158 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame c7466e93
-960 state 3 level 0 x 2453 y 620 angle 160 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame f122035c
-1020 state 3 level 0 x 2450 y 1008 angle 157 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 5c240ed8
-1080 state 3 level 0 x 2927 y 1050 angle 0 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 83b49a3a
-1140 state 3 level 0 x 3150 y 1347 angle 157 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 65757a
-1200 state 3 level 0 x 3153 y 1626 angle 24 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 79f88520
-1260 state 3 level 0 x 3531 y 1650 angle 0 health 100 armor 0 weapon 1 ammo 45/0/0/0 kills 6/11 items 1/15 secrets 0 things 49 frame 96d11087
-1320 state 3 level 0 x 3594 y 1650 angle 39 health 100 armor 0 weapon 1 ammo 41/0/0/0 kills 6/11 items 1/15 secrets 0 things 50 frame b8dc91a1
-1380 state 3 level 0 x 3670 y 1653 angle -44 health 100 armor 0 weapon 1 ammo 37/0/0/0 kills 8/11 items 1/15 secrets 0 things 53 frame 48a137c1
-1440 state 3 level 0 x 3670 y 1653 angle -44 health 88 armor 0 weapon 1 ammo 32/0/0/0 kills 8/11 items 1/15 secrets 0 things 53 frame ffa6264f
-1500 state 3 level 0 x 3817 y 1648 angle 1 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 9/11 items 1/15 secrets 0 things 51 frame b93b5932
-1560 state 3 level 0 x 4112 y 1449 angle 1 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 9/11 items 1/15 secrets 0 things 51 frame 2d5ab568
-1620 state 3 level 0 x 4450 y 1619 angle 122 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 9/11 items 1/15 secrets 0 things 51 frame 8365d62d
-1680 state 5 level 0 x 4186 y 1650 angle -302 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 9/11 items 1/15 secrets 0 things 51 frame f43b59e
-1740 state 3 level 1 x 550 y 3550 angle -157 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 0/17 items 0/16 secrets 0 things 39 frame b5c3b8fb
-1800 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 0 weapon 1 ammo 29/0/0/0 kills 0/17 items 0/16 secrets 0 things 39 frame 3ace79ac
-1860 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 200 weapon 2 ammo 200/49/50/300 kills 0/17 items 0/16 secrets 0 things 39 frame db46272d
-1920 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 200 weapon 3 ammo 198/48/50/300 kills 0/17 items 0/16 secrets 0 things 41 frame d29000f5
-1980 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 200 weapon 4 ammo 193/48/49/300 kills 0/17 items 0/16 secrets 0 things 42 frame 2aa8cda2
-2040 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 200 weapon 5 ammo 193/48/48/300 kills 1/17 items 0/16 secrets 0 things 43 frame d0e8eac0
-2100 state 3 level 1 x 651 y 3371 angle -158 health 88 armor 200 weapon 0 ammo 193/48/48/293 kills 1/17 items 0/16 secrets 0 things 40 frame b369a389
-2160 state 3 level 1 x 1850 y 1450 angle -157 health 88 armor 200 weapon 1 ammo 192/48/48/293 kills 1/17 items 0/16 secrets 0 things 40 frame c477a396
-2220 state 3 level 1 x 1850 y 1450 angle -157 health 83 armor 196 weapon 1 ammo 192/48/48/293 kills 1/17 items 0/16 secrets 0 things 40 frame c40a5312
-2280 state 3 level 1 x 1850 y 1450 angle -157 health 77 armor 190 weapon 1 ammo 192/48/48/293 kills 1/17 items 0/16 secrets 0 things 42 frame f80129eb
-2340 state 3 level 1 x 1850 y 1450 angle 152 health 77 armor 190 weapon 5 ammo 200/48/48/292 kills 2/17 items 0/16 secrets 0 things 43 frame 7f59e7dd
-2400 state 3 level 1 x 1850 y 1450 angle 116 health 77 armor 190 weapon 5 ammo 200/48/48/281 kills 3/17 items 0/16 secrets 0 things 42 frame 1f8056e8
-2460 state 3 level 1 x 1864 y 1450 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 47 frame 81aa45b6
-2520 state 3 level 1 x 2426 y 1450 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 40 frame f590def7
-2580 state 3 level 1 x 2996 y 1450 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 40 frame 3bad06e3
-2640 state 3 level 1 x 3566 y 1450 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 40 frame a10b7aca
-2700 state 3 level 1 x 3650 y 1825 angle 51 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 40 frame 6b00787c
-2760 state 3 level 1 x 3929 y 1850 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/271 kills 6/17 items 0/16 secrets 0 things 40 frame 68d32eb2
-2820 state 3 level 1 x 4035 y 1850 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/263 kills 7/17 items 0/16 secrets 0 things 46 frame a542e436
-2880 state 3 level 1 x 4355 y 1848 angle 2 health 77 armor 190 weapon 5 ammo 200/48/48/261 kills 8/17 items 0/16 secrets 0 things 42 frame e8d4c87f
-2940 state 3 level 1 x 4925 y 1850 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/261 kills 8/17 items 0/16 secrets 0 things 42 frame 9db9a0dd
-3000 state 3 level 1 x 5250 y 1642 angle -158 health 77 armor 190 weapon 5 ammo 200/48/48/261 kills 8/17 items 0/16 secrets 0 things 42 frame 3b999bdf
-3060 state 3 level 1 x 5150 y 1651 angle 157 health 77 armor 190 weapon 5 ammo 200/48/48/261 kills 8/17 items 1/16 secrets 0 things 41 frame ceee6903
-3120 state 3 level 1 x 5129 y 2035 angle 279 health 77 armor 190 weapon 5 ammo 200/48/48/259 kills 9/17 items 1/16 secrets 0 things 42 frame bf6c11b9
-3180 state 3 level 1 x 4750 y 2185 angle 158 health 77 armor 190 weapon 5 ammo 200/48/48/259 kills 9/17 items 1/16 secrets 0 things 42 frame 765a340c
-3240 state 3 level 1 x 4750 y 2508 angle 157 health 77 armor 190 weapon 5 ammo 200/48/48/259 kills 9/17 items 1/16 secrets 0 things 42 frame e0d81e4
-3300 state 3 level 1 x 4750 y 2822 angle 157 health 77 armor 190 weapon 5 ammo 200/48/48/259 kills 9/17 items 1/16 secrets 0 things 42 frame 7a155dfe
-3360 state 3 level 1 x 4750 y 2900 angle 17 health 77 armor 190 weapon 5 ammo 200/48/48/254 kills 10/17 items 1/16 secrets 0 things 45 frame 13fc3014
-3420 state 3 level 1 x 4925 y 2950 angle 226 health 77 armor 190 weapon 5 ammo 200/48/48/251 kills 11/17 items 1/16 secrets 0 things 43 frame fd8081da
-3480 state 3 level 1 x 4925 y 2950 angle 78 health 77 armor 190 weapon 5 ammo 200/48/48/243 kills 12/17 items 1/16 secrets 0 things 44 frame bb9bc37e
-3540 state 3 level 1 x 5185 y 2953 angle -5 health 77 armor 190 weapon 5 ammo 200/48/48/239 kills 13/17 items 1/16 secrets 0 things 44 frame 426a4d0f
-3600 state 3 level 1 x 5450 y 3215 angle 157 health 77 armor 190 weapon 5 ammo 200/48/48/239 kills 13/17 items 1/16 secrets 0 things 44 frame 68bf7cba
-3660 state 3 level 1 x 5284 y 3351 angle -277 health 77 armor 190 weapon 5 ammo 200/48/48/239 kills 13/17 items 1/16 secrets 0 things 44 frame 9964d0e0
-3720 state 5 level 1 x 5257 y 3310 angle -171 health 77 armor 190 weapon 5 ammo 200/48/48/239 kills 13/17 items 1/16 secrets 0 things 44 frame f15e582c
-3780 state 3 level 2 x 2950 y 3875 angle -134 health 77 armor 190 weapon 5 ammo 200/48/48/239 kills 0/23 items 0/20 secrets 0 things 56 frame 9023022d
-3840 state 3 level 2 x 2950 y 3723 angle -238 health 77 armor 190 weapon 5 ammo 200/48/48/231 kills 1/23 items 0/20 secrets 0 things 61 frame b1456568
-3900 state 3 level 2 x 2957 y 3685 angle -189 health 77 armor 190 weapon 5 ammo 200/48/48/223 kills 3/23 items 0/20 secrets 0 things 61 frame 206366fb
-3960 state 3 level 2 x 2830 y 3650 angle -166 health 77 armor 190 weapon 5 ammo 200/48/48/217 kills 3/23 items 0/20 secrets 0 things 62 frame 4a38c2e6
-4020 state 3 level 2 x 2407 y 3650 angle 314 health 77 armor 190 weapon 5 ammo 200/48/48/216 kills 4/23 items 0/20 secrets 0 things 58 frame 7cad48af
-4080 state 3 level 2 x 2050 y 3486 angle -157 health 77 armor 190 weapon 5 ammo 200/48/48/216 kills 4/23 items 0/20 secrets 0 things 58 frame 4751518e
-4140 state 3 level 2 x 2050 y 2972 angle -252 health 77 armor 190 weapon 5 ammo 200/48/48/216 kills 4/23 items 0/20 secrets 0 things 58 frame 54587bc6
-4200 state 3 level 2 x 1919 y 2952 angle 204 health 77 armor 190 weapon 5 ammo 200/48/48/213 kills 4/23 items 0/20 secrets 0 things 61 frame 4bbcf154
-4260 state 3 level 2 x 1838 y 2944 angle 308 health 77 armor 190 weapon 5 ammo 200/48/48/208 kills 6/23 items 0/20 secrets 0 things 61 frame 89ecb8ff
-4320 state 3 level 2 x 1282 y 2950 angle -279 health 77 armor 190 weapon 5 ammo 200/48/48/208 kills 6/23 items 0/20 secrets 0 things 60 frame 88ac101
-4380 state 3 level 2 x 1250 y 2577 angle -288 health 77 armor 190 weapon 5 ammo 200/48/48/208 kills 6/23 items 0/20 secrets 0 things 60 frame 278ac6
-4440 state 3 level 2 x 1213 y 2567 angle 307 health 77 armor 190 weapon 5 ammo 200/48/48/201 kills 7/23 items 0/20 secrets 0 things 66 frame 77881b17
-4500 state 3 level 2 x 1028 y 2551 angle -313 health 77 armor 190 weapon 5 ammo 200/48/48/194 kills 8/23 items 0/20 secrets 0 things 61 frame b548de1d
-4560 state 3 level 2 x 553 y 2507 angle -164 health 77 armor 190 weapon 5 ammo 200/48/48/194 kills 8/23 items 1/20 secrets 0 things 60 frame 4098a4e2
-4620 state 3 level 2 x 1017 y 2450 angle 36 health 77 armor 190 weapon 5 ammo 200/48/48/194 kills 8/23 items 1/20 secrets 0 things 60 frame 113452bc
-4680 state 3 level 2 x 1423 y 2550 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/194 kills 8/23 items 1/20 secrets 0 things 60 frame 1bbdadbb
-4740 state 3 level 2 x 2950 y 431 angle 115 health 77 armor 190 weapon 5 ammo 200/48/48/193 kills 9/23 items 1/20 secrets 0 things 62 frame e9ebf7ea
-4800 state 5 level 2 x 2950 y 431 angle 312 health 77 armor 190 weapon 5 ammo 200/48/48/191 kills 9/23 items 1/20 secrets 0 things 63 frame 1308c85b
-4860 state 3 level 3 x 860 y 4350 angle 0 health 77 armor 190 weapon 5 ammo 200/48/48/191 kills 0/20 items 0/17 secrets 0 things 55 frame 4032f22b
-4920 state 3 level 3 x 1150 y 4278 angle -28 health 77 armor 190 weapon 5 ammo 200/48/48/191 kills 0/20 items 0/17 secrets 0 things 55 frame 53182687
-4980 state 3 level 3 x 1150 y 4278 angle -33 health 77 armor 190 weapon 5 ammo 200/48/48/179 kills 2/20 items 0/17 secrets 0 things 63 frame 60fc129b
-5034 state 3 level 3 x 1150 y 4278 angle -44 health 77 armor 190 weapon 5 ammo 200/48/48/169 kills 2/20 items 0/17 secrets 0 things 64 frame d7452ced
+60 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame e931c354
+120 state 0 x 16450 y 5400 z 12350 yaw 585 pitch -155 health 20 food 20 ground slot 0 Planks x64 target 164,53,123 Grass items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame 98d63f2a
+180 state 0 x 16450 y 5400 z 12350 yaw 375 pitch 55 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame 467dcd8b
+240 state 0 x 16230 y 5300 z 12230 yaw 375 pitch 55 health 20 food 20 ground slot 0 Planks x64 items 0:9*64 1:4*48 2:10*32 3:11*48 4:7*16 5:15*6 frame cb29886b
+300 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -105 health 20 food 20 ground slot 2 Glass x31 target 163,51,122 Glass items 0:9*64 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 frame 7de25252
+360 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 20 food 20 ground slot 3 Bricks x48 target 162,52,122 Sand items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 27061653
+420 state 0 x 16230 y 5436 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 target 162,52,122 Sand items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 714bcb71
+480 state 0 x 16230 y 6335 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 94fe6708
+540 state 0 x 16230 y 7235 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 18e6184c
+600 state 0 x 16230 y 8135 z 12230 yaw 0 pitch -155 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 5f825063
+660 state 0 x 16230 y 8783 z 12230 yaw 0 pitch -155 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame b7ffc6ff
+720 state 0 x 16230 y 6641 z 12230 yaw 0 pitch -155 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame b8f3a7ad
+780 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 88821f9e
+840 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame fab987ca
+900 state 0 x 16230 y 5300 z 12230 yaw 0 pitch -155 health 0 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame fab987ca
+960 state 0 x 16450 y 5493 z 12350 yaw 375 pitch -10 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 3f05c589
+1020 state 0 x 16450 y 6390 z 12350 yaw 375 pitch -10 health 20 food 20 flying slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame a3d13832
+1080 state 0 x 16450 y 7113 z 12350 yaw 375 pitch -10 health 20 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 88f5890a
+1140 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 5 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 72a01e47
+1200 state 0 x 16450 y 5400 z 12350 yaw 375 pitch -10 health 5 food 20 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 130b4f79
+1260 state 0 x 16450 y 5626 z 12604 yaw 157 pitch 0 health 5 food 20 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 805595c
+1320 state 0 x 16450 y 5728 z 13160 yaw 157 pitch 0 health 5 food 20 air slot 8  x0 target 164,58,135 Leaves items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 448aa121
+1380 state 0 x 16450 y 5400 z 13724 yaw 157 pitch 0 health 6 food 19 ground slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 5f27a05d
+1440 state 0 x 16450 y 5417 z 14288 yaw 157 pitch 0 health 6 food 19 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame c66ae8de
+1500 state 0 x 16450 y 5427 z 14668 yaw 157 pitch 0 health 6 food 18 air slot 8  x0 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame f27f0be2
+1560 state 0 x 16450 y 5420 z 15175 yaw 157 pitch 0 health 6 food 18 air slot 8  x0 target 164,55,155 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame f0227518
+1620 state 0 x 16450 y 5516 z 15470 yaw 157 pitch 0 health 7 food 17 air slot 8  x0 target 164,56,156 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*2 9:9*1 10:9*1 11:9*31 frame 644ea6e0
+1680 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 17 ground slot 8  x0 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*6 6:2*4 9:9*1 10:9*1 11:9*31 frame d78467b8
+1740 state 0 x 16450 y 5520 z 15470 yaw 157 pitch 0 health 7 food 20 flying slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 92dbd5c3
+1800 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 19bb67db
+1860 state 0 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 5d44bf63
+1920 state 2 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 7 food 20 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame cca6775e
+1980 state 2 x 16450 y 5500 z 15470 yaw 157 pitch 0 health 8 food 19 ground slot 5 Apple x5 target 164,56,158 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame cca6775e
+2040 state 0 x 10237 y 4200 z 8950 yaw 0 pitch 0 health 8 food 19 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 2b1994d
+2100 state 0 x 10561 y 3782 z 8950 yaw 0 pitch 0 health 8 food 19 water slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame fc6c1872
+2160 state 0 x 10776 y 3582 z 8950 yaw 0 pitch 0 health 8 food 19 water slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 3fe76ad7
+2220 state 0 x 10781 y 3400 z 8950 yaw 0 pitch -52 health 8 food 19 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame c93f4ec
+2280 state 0 x 10744 y 3471 z 8950 yaw 314 pitch 0 health 9 food 18 water slot 5 Apple x5 target 104,36,89 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 44346883
+2340 state 0 x 10496 y 3951 z 8950 yaw 314 pitch 0 health 9 food 18 water slot 5 Apple x5 target 101,41,89 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame b1721bf2
+2400 state 0 x 10230 y 4174 z 8950 yaw 314 pitch 0 health 9 food 18 air slot 5 Apple x5 target 100,43,89 Grass items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 67e9b165
+2460 state 0 x 10130 y 4252 z 8950 yaw 314 pitch 0 health 9 food 18 air slot 5 Apple x5 target 99,44,89 Dirt items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 52477025
+2520 state 0 x 3550 y 5100 z 12850 yaw 314 pitch -9 health 10 food 17 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame 51dc049b
+2535 state 0 x 3550 y 5100 z 12850 yaw 314 pitch -9 health 10 food 17 ground slot 5 Apple x5 items 0:9*31 1:4*48 2:10*31 3:11*48 4:7*16 5:15*5 6:2*4 9:9*1 10:9*1 11:9*31 frame f927828b

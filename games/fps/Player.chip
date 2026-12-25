@@ -1,461 +1,376 @@
 import Math;
-import String;
-import Random;
-import Level;
-import Textures;
-import Things;
-import Monsters;
+import Window;
+import Block;
 import World;
-import Weapons;
 import Input;
 
 /*
-	The player: moving with some momentum and sliding along walls, health
-	and armor, ammo, keys, and the weapon in hand with its timing.
-*/
-class Player extends Thing {
-	const float RADIUS = 0.25;
-	const float WALK = 0.055;
-	const float RUN = 0.095;
+	The player: a box 0.6 wide and 1.8 tall standing at x, y, z (the middle
+	of its feet), looking yaw radians from +x toward +z and pitch radians
+	up. It walks, sprints, jumps, swims and flies, and bumps into solid
+	blocks one axis at a time, so it slides along walls.
 
-	float angle;
-	float pitch;
+	It has 20 points of health and 20 of food, shown as 10 hearts and 10
+	drumsticks. Moving makes it hungry, sprinting more so; with nearly
+	full food it heals, with none it starves. Falls of more than 3 blocks
+	hurt, except into water. The game runs at 60 ticks a second.
+*/
+class Player {
+	const float HALF_WIDTH = 0.3;
+	const float HEIGHT = 1.8;
+	const float EYE = 1.62;
+	const float GRAVITY = 0.0095;
+	const float JUMP = 0.155;
+	const float WALK = 0.072;
+	const float SPRINT = 0.094;
+	const float FLY = 0.18;
+	const float SWIM = 0.042;
+	const float LOOK = 0.0035;       // radians per pixel of mouse motion
+	const int MAX_HEALTH = 20;
+	const int MAX_FOOD = 20;
+	const int DOUBLE_TAP = 18;       // ticks between two presses of space that toggle flying
+
+	float x;
+	float y;
+	float z;
 	float vx;
 	float vy;
-	float bobPhase;
-	float bob;
-	float eye;
+	float vz;
+	float yaw;
+	float pitch;
+	int onGround;
+	int blocked;        // a wall stopped the last move sideways
+	int flying;
+	int sprinting;
+	int inWater;
+	int eyeInWater;
+	float fallFrom;
 
-	int armor;
-	int armorClass;
-	int[] ammo;
-	int[] maxAmmo;
-	int[] weapons;
-	int weapon;
-	int pending;
-	int cooldown;
-	int frame;
-	int flash;
-	int switching;
-	int shots;
-	int[] keys;
-
-	int pain;
-	int bonus;
-	int suit;
+	int health;
+	int food;
+	float exhaustion;
+	int regenTimer;
+	int starveTimer;
+	int hurtTime;
 	int dead;
 	int deathTime;
-	int god;
+	int lastSpace;
+	int ticks;
 
-	method constructor() : void {
-		this.radius = RADIUS;
-		this.solid = true;
-		this.shootable = true;
-		this.ammo = new int[](4);
-		this.maxAmmo = new int[](4);
-		this.maxAmmo[Weapons.BULLETS] = 200;
-		this.maxAmmo[Weapons.SHELLS] = 50;
-		this.maxAmmo[Weapons.ROCKETS] = 50;
-		this.maxAmmo[Weapons.CELLS] = 300;
-		this.weapons = new int[](Weapons.COUNT);
-		this.keys = new int[](4);
-		this.reset();
-	}
-
-	// as at the start of a new game
-	method reset() : void {
-		this.health = 100;
-		this.armor = 0;
-		this.armorClass = 0;
-		for(int i = 0; i < 4; i++) {
-			this.ammo[i] = 0;
-		}
-		this.ammo[Weapons.BULLETS] = 50;
-		for(int w = 0; w < Weapons.COUNT; w++) {
-			this.weapons[w] = w <= Weapons.PISTOL;
-		}
-		this.weapon = Weapons.PISTOL;
-		this.revive();
-	}
-
-	// ready for a new level, keeping health, armor, weapons and ammo
-	method revive() : void {
-		this.removed = false;
-		this.dead = false;
-		this.deathTime = 0;
-		this.pending = -1;
-		this.cooldown = 0;
-		this.switching = 0;
-		this.flash = 0;
-		this.frame = 0;
-		this.pain = 0;
-		this.bonus = 0;
-		this.suit = 0;
+	method spawn(World world) : void {
+		this.x = world.spawnX + 0.5;
+		this.y = world.spawnY;
+		this.z = world.spawnZ + 0.5;
 		this.vx = 0.0;
 		this.vy = 0.0;
-		this.pitch = 0.0;
-		this.eye = 0.5;
-		for(int k = 0; k < 4; k++) {
-			this.keys[k] = false;
+		this.vz = 0.0;
+		// with the sun behind: it is in the direction +x +z
+		this.yaw = 3.75;
+		this.pitch = -0.1;
+		this.flying = false;
+		this.onGround = false;
+		this.fallFrom = this.y;
+		this.health = MAX_HEALTH;
+		this.food = MAX_FOOD;
+		this.exhaustion = 0.0;
+		this.regenTimer = 0;
+		this.starveTimer = 0;
+		this.hurtTime = 0;
+		this.dead = false;
+		this.deathTime = 0;
+		this.lastSpace = -100;
+	}
+
+	method eyeY() : float {
+		return this.y + EYE;
+	}
+
+	// turns by mouse motion: right and down are positive
+	method look(int dx, int dy) : void {
+		if(this.dead) {
+			return;
 		}
-		if(this.health <= 0) {
-			this.health = 100;
+		this.yaw += dx * LOOK;
+		float full = 2.0 * Math.PI;
+		while(this.yaw >= full) {
+			this.yaw -= full;
+		}
+		while(this.yaw < 0.0) {
+			this.yaw += full;
+		}
+		this.pitch -= dy * LOOK;
+		if(this.pitch > 1.55) {
+			this.pitch = 1.55;
+		}
+		if(this.pitch < -1.55) {
+			this.pitch = -1.55;
 		}
 	}
 
-	method place(Level level) : void {
-		this.x = level.startX;
-		this.y = level.startY;
-		this.angle = level.startAngle;
+	// the direction of the view, of length 1
+	method lookX() : float {
+		return Math.cos(this.yaw) * Math.cos(this.pitch);
 	}
 
-	method update(World world, Input input) : void {
-		if(this.pain > 0) {
-			this.pain--;
-		}
-		if(this.bonus > 0) {
-			this.bonus--;
-		}
-		if(this.flash > 0) {
-			this.flash--;
+	method lookY() : float {
+		return Math.sin(this.pitch);
+	}
+
+	method lookZ() : float {
+		return Math.sin(this.yaw) * Math.cos(this.pitch);
+	}
+
+	method toggleFlying() : void {
+		this.flying = !this.flying;
+		this.vy = 0.0;
+		this.fallFrom = this.y;
+	}
+
+	method tick(World world, Input input) : void {
+		this.ticks++;
+		if(this.hurtTime > 0) {
+			this.hurtTime--;
 		}
 		if(this.dead) {
 			this.deathTime++;
-			if(this.eye > 0.12) {
-				this.eye -= 0.012;
-			}
-			this.pitch *= 0.9;
 			return;
 		}
-		Level level = world.level;
-
-		// turning and looking
-		this.angle += input.turn;
-		while(this.angle > Math.PI) {
-			this.angle -= 2.0 * Math.PI;
-		}
-		while(this.angle < -Math.PI) {
-			this.angle += 2.0 * Math.PI;
-		}
-		this.pitch += input.look;
-		if(this.pitch > 50.0) {
-			this.pitch = 50.0;
-		}
-		if(this.pitch < -50.0) {
-			this.pitch = -50.0;
-		}
-
-		// moving
-		float speed = input.walk ? WALK : RUN;
-		float cos = Math.cos(this.angle);
-		float sin = Math.sin(this.angle);
-		float wantX = (cos * input.forward - sin * input.strafe) * speed;
-		float wantY = (sin * input.forward + cos * input.strafe) * speed;
-		float length = Math.sqrt(wantX * wantX + wantY * wantY);
-		if(length > speed) {
-			wantX = wantX / length * speed;
-			wantY = wantY / length * speed;
-		}
-		this.vx += (wantX - this.vx) * 0.3;
-		this.vy += (wantY - this.vy) * 0.3;
-		if(!level.blocked(this.x + this.vx, this.y, RADIUS) && !world.bumps(this, this.x + this.vx, this.y)) {
-			this.x += this.vx;
-		} else {
-			this.vx = 0.0;
-		}
-		if(!level.blocked(this.x, this.y + this.vy, RADIUS) && !world.bumps(this, this.x, this.y + this.vy)) {
-			this.y += this.vy;
-		} else {
-			this.vy = 0.0;
-		}
-		level.occupy(this.x, this.y, RADIUS);
-		float moving = Math.sqrt(this.vx * this.vx + this.vy * this.vy) / RUN;
-		this.bobPhase += moving * 0.22;
-		this.bob = Math.sin(this.bobPhase) * Math.min(moving, 1.0);
-		this.eye = 0.5 + this.bob * 0.012;
-
-		// slime and lava hurt every half second
-		int cell = level.cell(this.x, this.y);
-		if(level.damaging[cell] && world.tick % 30 == 0 && this.suit == 0) {
-			this.hurt(level.floor[cell] >= Textures.LAVA ? 10 : 5, null);
-		}
-
-		if(input.use) {
-			world.use();
-		}
-		if(input.select >= 0) {
-			this.choose(input.select);
-		}
-		if(input.next != 0) {
-			this.cycle(input.next);
-		}
-		this.updateWeapon(world, input.fire);
-	}
-
-	method hasAmmo(int weapon) : int {
-		int type = Weapons.ammo(weapon);
-		return type == Weapons.NO_AMMO || this.ammo[type] > 0;
-	}
-
-	method choose(int weapon) : void {
-		if(weapon >= 0 && weapon < Weapons.COUNT && this.weapons[weapon] && weapon != this.weapon) {
-			this.pending = weapon;
-		}
-	}
-
-	// the next or previous weapon the player has, with ammo
-	method cycle(int direction) : void {
-		int w = this.pending >= 0 ? this.pending : this.weapon;
-		for(int i = 0; i < Weapons.COUNT; i++) {
-			w = (w + direction + Weapons.COUNT) % Weapons.COUNT;
-			if(this.weapons[w] && this.hasAmmo(w)) {
-				this.choose(w);
-				return;
-			}
-		}
-	}
-
-	// the best weapon that has ammo, when the current one runs out
-	method best() : void {
-		int[] order = new int[](6);
-		order[0] = Weapons.PLASMA;
-		order[1] = Weapons.CHAINGUN;
-		order[2] = Weapons.SHOTGUN;
-		order[3] = Weapons.PISTOL;
-		order[4] = Weapons.LAUNCHER;
-		order[5] = Weapons.KNIFE;
-		for(int i = 0; i < 6; i++) {
-			if(this.weapons[order[i]] && this.hasAmmo(order[i])) {
-				this.choose(order[i]);
-				return;
-			}
-		}
-	}
-
-	method updateWeapon(World world, int fire) : void {
-		if(this.switching > 0) {
-			this.switching++;
-			if(this.switching == 10) {
-				this.weapon = this.pending;
-				this.pending = -1;
-				this.cooldown = 0;
-			}
-			if(this.switching >= 20) {
-				this.switching = 0;
-			}
-			this.frame = 0;
-			return;
-		}
-		if(this.pending >= 0) {
-			this.switching = 1;
-			return;
-		}
-		if(this.cooldown > 0) {
-			this.cooldown--;
-		}
-		if(fire && this.cooldown == 0) {
-			if(this.hasAmmo(this.weapon)) {
-				this.shoot(world);
-				this.cooldown = Weapons.delay(this.weapon);
-				if(this.weapon == Weapons.PLASMA && !this.hasAmmo(this.weapon)) {
-					this.cooldown = 30;
-				}
+		if(input.wasPressed(Key.SPACE)) {
+			if(this.ticks - this.lastSpace <= DOUBLE_TAP) {
+				this.toggleFlying();
+				this.lastSpace = -100;
 			} else {
-				this.best();
+				this.lastSpace = this.ticks;
 			}
 		}
-		if(!fire) {
-			this.shots = 0;
-		}
-		int t = this.cooldown;
-		switch(this.weapon) {
-			case Weapons.KNIFE:
-				this.frame = t > 14 ? 1 : t > 6 ? 2 : 0;
-			case Weapons.PISTOL:
-				this.frame = t > 9 ? 1 : 0;
-			case Weapons.SHOTGUN:
-				this.frame = t > 36 ? 1 : t > 10 && t < 30 ? 2 : 0;
-			case Weapons.CHAINGUN:
-				this.frame = t > 0 ? 1 + this.shots % 2 : 0;
-			case Weapons.LAUNCHER:
-				this.frame = t > 22 ? 1 : 0;
-			default:
-				this.frame = t > 2 ? 1 : 0;
-		}
-	}
 
-	method shoot(World world) : void {
-		Random random = world.random;
-		int weapon = this.weapon;
-		int type = Weapons.ammo(weapon);
-		if(type != Weapons.NO_AMMO) {
-			this.ammo[type]--;
+		float forward = 0.0;
+		float strafe = 0.0;
+		if(input.held('w') || input.held(Key.UP)) {
+			forward += 1.0;
 		}
-		this.shots++;
-		switch(weapon) {
-			case Weapons.KNIFE:
-				world.melee(this, this.angle, 1.25, 2 * (1 + random.nextInt(10)));
-				return;
-			case Weapons.PISTOL:
-				world.hitscan(this, this.angle + (this.shots > 1 ? (random.nextDouble() - 0.5) * 0.05 : 0.0), 5 * (1 + random.nextInt(3)));
-				this.flash = 4;
-			case Weapons.SHOTGUN:
-				for(int i = 0; i < 7; i++) {
-					world.hitscan(this, this.angle + (random.nextDouble() - 0.5) * 0.2, 5 * (1 + random.nextInt(3)));
-				}
-				this.flash = 6;
-			case Weapons.CHAINGUN:
-				world.hitscan(this, this.angle + (this.shots > 1 ? (random.nextDouble() - 0.5) * 0.08 : 0.0), 5 * (1 + random.nextInt(3)));
-				this.flash = 3;
-			case Weapons.LAUNCHER:
-				world.add(new Projectile(Projectile.ROCKET, this, this.angle, 0.32, 20 * (1 + random.nextInt(5)), 2.4));
-				this.flash = 6;
-			default:
-				world.add(new Projectile(Projectile.PLASMA, this, this.angle, 0.55, 5 * (1 + random.nextInt(8)), 0.0));
-				this.flash = 2;
+		if(input.held('s') || input.held(Key.DOWN)) {
+			forward -= 1.0;
 		}
-		world.lighten = this.flash;
-		world.level.noise(world.level.cell(this.x, this.y), 24);
-		world.wake();
-	}
+		if(input.held('d') || input.held(Key.RIGHT)) {
+			strafe += 1.0;
+		}
+		if(input.held('a') || input.held(Key.LEFT)) {
+			strafe -= 1.0;
+		}
+		int jump = input.held(Key.SPACE);
+		int shift = input.held(Key.SHIFT);
+		this.sprinting = shift && forward > 0.0 && !this.flying && this.food > 6;
 
-	// whether the pickup was useful, and then what it gives
-	method take(int kind) : int {
-		World world = this.world;
-		int extra = world.difficulty == 0 ? 2 : 1;
-		char[] message = null;
-		switch(kind) {
-			case Pickup.STIMPACK:
-				if(this.health >= 100) {
-					return false;
-				}
-				this.health = Math.min(100, this.health + 10);
-				message = "Picked up a stimpack.";
-			case Pickup.MEDKIT:
-				if(this.health >= 100) {
-					return false;
-				}
-				this.health = Math.min(100, this.health + 25);
-				message = "Picked up a medikit.";
-			case Pickup.MEGA:
-				if(this.health >= 200) {
-					return false;
-				}
-				this.health = Math.min(200, this.health + 100);
-				message = "Mega sphere!";
-			case Pickup.ARMOR:
-				if(this.armor >= 100) {
-					return false;
-				}
-				this.armor = 100;
-				this.armorClass = 1;
-				message = "Picked up the armor.";
-			case Pickup.MEGA_ARMOR:
-				if(this.armor >= 200) {
-					return false;
-				}
-				this.armor = 200;
-				this.armorClass = 2;
-				message = "Picked up the mega armor!";
-			case Pickup.CLIP:
-				return this.give(Weapons.BULLETS, 10 * extra, "Picked up a clip.");
-			case Pickup.BULLETS:
-				return this.give(Weapons.BULLETS, 50 * extra, "Picked up a box of bullets.");
-			case Pickup.SHELLS:
-				return this.give(Weapons.SHELLS, 4 * extra, "Picked up 4 shotgun shells.");
-			case Pickup.SHELL_BOX:
-				return this.give(Weapons.SHELLS, 20 * extra, "Picked up a box of shells.");
-			case Pickup.ROCKET:
-				return this.give(Weapons.ROCKETS, 1 * extra, "Picked up a rocket.");
-			case Pickup.ROCKET_BOX:
-				return this.give(Weapons.ROCKETS, 5 * extra, "Picked up a box of rockets.");
-			case Pickup.CELL:
-				return this.give(Weapons.CELLS, 20 * extra, "Picked up an energy cell.");
-			case Pickup.CELL_PACK:
-				return this.give(Weapons.CELLS, 100 * extra, "Picked up an energy cell pack.");
-			case Pickup.SHOTGUN:
-				return this.arm(Weapons.SHOTGUN, Weapons.SHELLS, 8, "You got the shotgun!");
-			case Pickup.CHAINGUN:
-				return this.arm(Weapons.CHAINGUN, Weapons.BULLETS, 20, "You got the chaingun!");
-			case Pickup.LAUNCHER:
-				return this.arm(Weapons.LAUNCHER, Weapons.ROCKETS, 2, "You got the rocket launcher!");
-			case Pickup.PLASMA:
-				return this.arm(Weapons.PLASMA, Weapons.CELLS, 40, "You got the plasma rifle!");
-			case Pickup.RED_KEY:
-				this.keys[Level.RED] = true;
-				message = "Picked up a red keycard.";
-			case Pickup.BLUE_KEY:
-				this.keys[Level.BLUE] = true;
-				message = "Picked up a blue keycard.";
-			case Pickup.YELLOW_KEY:
-				this.keys[Level.YELLOW] = true;
-				message = "Picked up a yellow keycard.";
+		float speed = this.flying ? (input.held(Key.CONTROL) ? FLY * 2.0 : FLY) : this.inWater ? SWIM : this.sprinting ? SPRINT : WALK;
+		float cos = Math.cos(this.yaw);
+		float sin = Math.sin(this.yaw);
+		float wantX = cos * forward - sin * strafe;
+		float wantZ = sin * forward + cos * strafe;
+		float length = wantX * wantX + wantZ * wantZ;
+		if(length > 1.0) {
+			wantX *= 0.7071;
+			wantZ *= 0.7071;
 		}
-		world.say(message);
-		this.bonus = 6;
-		return true;
-	}
+		wantX *= speed;
+		wantZ *= speed;
 
-	method give(int type, int amount, char[] message) : int {
-		if(this.ammo[type] >= this.maxAmmo[type]) {
-			return false;
-		}
-		int had = this.ammo[type];
-		this.ammo[type] = Math.min(this.maxAmmo[type], had + amount);
-		// down to the knife: take up the best weapon this ammo is for
-		if(had == 0 && this.weapon == Weapons.KNIFE) {
-			for(int w = Weapons.COUNT - 1; w > 0; w--) {
-				if(this.weapons[w] && Weapons.ammo(w) == type) {
-					this.choose(w);
-					break;
-				}
+		if(this.flying) {
+			this.vx += (wantX - this.vx) * 0.2;
+			this.vz += (wantZ - this.vz) * 0.2;
+			float rise = jump ? 0.15 : shift ? -0.15 : 0.0;
+			this.vy += (rise - this.vy) * 0.25;
+		} else if(this.inWater) {
+			this.vx += (wantX - this.vx) * 0.12;
+			this.vz += (wantZ - this.vz) * 0.12;
+			this.vy = (this.vy - GRAVITY * 0.3) * 0.92;
+			if(jump) {
+				this.vy += 0.011;
+			}
+			if(this.vy > 0.08) {
+				this.vy = 0.08;
+			}
+			// swimming up against the shore climbs out
+			if(jump && this.blocked) {
+				this.vy = 0.18;
+			}
+		} else {
+			float control = this.onGround ? 0.25 : 0.06;
+			this.vx += (wantX - this.vx) * control;
+			this.vz += (wantZ - this.vz) * control;
+			this.vy = (this.vy - GRAVITY) * 0.995;
+			if(this.vy < -1.2) {
+				this.vy = -1.2;
+			}
+			if(jump && this.onGround) {
+				this.vy = JUMP;
+				this.exhaustion += this.sprinting ? 0.25 : 0.06;
 			}
 		}
-		this.world.say(message);
-		this.bonus = 6;
-		return true;
+
+		float startX = this.x;
+		float startZ = this.z;
+		int wasOnGround = this.onGround;
+		this.move(world);
+		float dx = this.x - startX;
+		float dz = this.z - startZ;
+		float moved = Math.abs(dx) + Math.abs(dz);
+		// coming down onto the ground ends flying
+		if(this.flying && this.onGround && shift) {
+			this.flying = false;
+		}
+
+		int feet = world.get(Player.floor(this.x), Player.floor(this.y + 0.4), Player.floor(this.z));
+		this.inWater = feet == Block.WATER;
+		this.eyeInWater = world.get(Player.floor(this.x), Player.floor(this.eyeY()), Player.floor(this.z)) == Block.WATER;
+
+		// falling: from the highest point since the ground, water and flying break it
+		if(this.flying || this.inWater) {
+			this.fallFrom = this.y;
+		} else if(this.onGround) {
+			if(!wasOnGround) {
+				int damage = <int>(this.fallFrom - this.y - 2.5);
+				if(damage > 0) {
+					this.hurt(damage);
+				}
+			}
+			this.fallFrom = this.y;
+		} else if(this.y > this.fallFrom) {
+			this.fallFrom = this.y;
+		}
+
+		// hunger
+		if(!this.flying) {
+			this.exhaustion += moved * (this.sprinting ? 0.12 : this.inWater ? 0.03 : 0.025);
+		}
+		while(this.exhaustion >= 4.0) {
+			this.exhaustion -= 4.0;
+			if(this.food > 0) {
+				this.food--;
+			}
+		}
+		if(this.food >= 18 && this.health < MAX_HEALTH) {
+			if(++this.regenTimer >= 240) {
+				this.regenTimer = 0;
+				this.health++;
+				this.exhaustion += 3.0;
+			}
+		} else {
+			this.regenTimer = 0;
+		}
+		if(this.food == 0) {
+			if(++this.starveTimer >= 240) {
+				this.starveTimer = 0;
+				this.hurt(1);
+			}
+		} else {
+			this.starveTimer = 0;
+		}
 	}
 
-	method arm(int weapon, int type, int amount, char[] message) : int {
-		int had = this.weapons[weapon];
-		if(had && this.ammo[type] >= this.maxAmmo[type]) {
-			return false;
-		}
-		this.weapons[weapon] = true;
-		this.ammo[type] = Math.min(this.maxAmmo[type], this.ammo[type] + amount);
-		if(!had) {
-			this.choose(weapon);
-		}
-		this.world.say(message);
-		this.bonus = 6;
-		return true;
-	}
-
-	method hurt(int damage, Thing source) : void {
-		if(this.dead || this.god) {
+	method hurt(int damage) : void {
+		if(this.dead) {
 			return;
-		}
-		World world = this.world;
-		if(world.difficulty == 0) {
-			damage = (damage + 1) / 2;
-		} else if(world.difficulty == 2) {
-			damage = damage * 5 / 4;
-		}
-		if(this.armorClass > 0) {
-			int saved = this.armorClass == 1 ? damage / 3 : damage / 2;
-			if(saved > this.armor) {
-				saved = this.armor;
-				this.armorClass = 0;
-			}
-			this.armor -= saved;
-			damage -= saved;
 		}
 		this.health -= damage;
-		this.pain = Math.min(this.pain + damage + 4, 60);
+		this.hurtTime = 12;
 		if(this.health <= 0) {
 			this.health = 0;
 			this.dead = true;
-			this.solid = false;
+			this.deathTime = 0;
+		}
+	}
+
+	// eats food worth points, if there is room for it
+	method eat(int points) : int {
+		if(this.dead || this.food >= MAX_FOOD) {
+			return false;
+		}
+		this.food = Math.min(MAX_FOOD, this.food + points);
+		return true;
+	}
+
+	// floor for coordinates that may be a little below 0
+	method floor(float v) : int {
+		int i = <int>v;
+		return v < i ? i - 1 : i;
+	}
+
+	// whether the box with its feet at x, y, z overlaps a solid block or the edge of the world
+	method collides(World world, float x, float y, float z) : int {
+		int x0 = Player.floor(x - HALF_WIDTH);
+		int x1 = Player.floor(x + HALF_WIDTH - 0.0001);
+		int y0 = Player.floor(y);
+		int y1 = Player.floor(y + HEIGHT - 0.0001);
+		int z0 = Player.floor(z - HALF_WIDTH);
+		int z1 = Player.floor(z + HALF_WIDTH - 0.0001);
+		for(int bx = x0; bx <= x1; bx++) {
+			for(int by = y0; by <= y1; by++) {
+				for(int bz = z0; bz <= z1; bz++) {
+					if(world.solid(bx, by, bz)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	// whether the box overlaps the block at bx, by, bz, for not building inside the player
+	method overlaps(int bx, int by, int bz) : int {
+		return bx + 1 > this.x - HALF_WIDTH && bx < this.x + HALF_WIDTH &&
+		       by + 1 > this.y && by < this.y + HEIGHT &&
+		       bz + 1 > this.z - HALF_WIDTH && bz < this.z + HALF_WIDTH;
+	}
+
+	// moves by the velocity in steps of at most 0.4 per axis, so it never passes through a block
+	method move(World world) : void {
+		float vx = this.vx;
+		float vy = this.vy;
+		float vz = this.vz;
+		int steps = 1 + <int>(Math.max(Math.abs(vy), Math.max(Math.abs(vx), Math.abs(vz))) / 0.4);
+		this.onGround = false;
+		this.blocked = false;
+		for(int s = 0; s < steps; s++) {
+			float dy = vy / steps;
+			if(this.collides(world, this.x, this.y + dy, this.z)) {
+				if(dy < 0.0) {
+					this.y = Player.floor(this.y + dy) + 1.0;
+					this.onGround = true;
+				} else {
+					this.y = Player.floor(this.y + HEIGHT + dy) - HEIGHT - 0.0001;
+				}
+				vy = 0.0;
+				this.vy = 0.0;
+			} else {
+				this.y += dy;
+			}
+			float dx = vx / steps;
+			if(this.collides(world, this.x + dx, this.y, this.z)) {
+				this.x = dx > 0.0 ? Player.floor(this.x + HALF_WIDTH + dx) - HALF_WIDTH - 0.0001 : Player.floor(this.x - HALF_WIDTH + dx) + 1.0 + HALF_WIDTH;
+				vx = 0.0;
+				this.vx = 0.0;
+				this.blocked = true;
+			} else {
+				this.x += dx;
+			}
+			float dz = vz / steps;
+			if(this.collides(world, this.x, this.y, this.z + dz)) {
+				this.z = dz > 0.0 ? Player.floor(this.z + HALF_WIDTH + dz) - HALF_WIDTH - 0.0001 : Player.floor(this.z - HALF_WIDTH + dz) + 1.0 + HALF_WIDTH;
+				vz = 0.0;
+				this.vz = 0.0;
+				this.blocked = true;
+			} else {
+				this.z += dz;
+			}
+		}
+		// standing: the ground right under the feet
+		if(!this.onGround && this.vy <= 0.0 && this.collides(world, this.x, this.y - 0.001, this.z)) {
+			this.onGround = true;
+		}
+		if(this.y > World.HEIGHT + 32.0) {
+			this.y = World.HEIGHT + 32.0;
+			this.vy = 0.0;
 		}
 	}
 }

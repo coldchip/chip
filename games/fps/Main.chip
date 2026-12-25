@@ -4,49 +4,59 @@ import File;
 import String;
 import System;
 import Window;
-import Palette;
 import Font;
+import Block;
 import Textures;
-import Sprites;
-import Weapons;
-import Renderer;
-import Game;
 import World;
 import Player;
-import Things;
-import Monsters;
-import Input;
-import Level;
+import Inventory;
+import RayTracer;
+import Game;
 import Math;
-import Weapons;
-
 
 /*
-	Outpost 9, a first person shooter in Chip.
+	Chipcraft, a world of blocks in Chip, drawn by a ray tracer.
 
-	    fps [--scale n] [--fps]              plays in a window, n times 320 x 200;
-	                                         --fps prints the frame rate every second
-	    fps --test <script> [frame.ppm]      plays a script without a window, see test()
+	    fps [--scale n] [--seed n] [--fullscreen] [--fps]
+	                                     plays in a window, n times 320 x 180, which can be
+	                                     resized; F11 makes it full screen. --fps prints the
+	                                     frame rate every second
+	    fps --test <script> [frame.ppm]  plays a script without a window, see test()
+	    fps --bench [frames]             times frames of the ray tracer, without a window, turning
+	                                     around where the player is, after the script if --test
+	                                     comes first
 */
 class Main {
 	method main() : void {
 		int scale = 3;
+		int seed = 2024;
+		int fullscreen = false;
 		int showRate = false;
 		String script = null;
 		String frame = null;
+		int bench = 0;
 		for(int i = 0; i < System.argc(); i++) {
 			String arg = System.arg(i);
 			if(arg.equals("--scale") && i + 1 < System.argc()) {
 				scale = Convert.integer(System.arg(++i));
+			} else if(arg.equals("--seed") && i + 1 < System.argc()) {
+				seed = Convert.integer(System.arg(++i));
+			} else if(arg.equals("--fullscreen")) {
+				fullscreen = true;
 			} else if(arg.equals("--fps")) {
 				showRate = true;
 			} else if(arg.equals("--test") && i + 1 < System.argc()) {
 				script = System.arg(++i);
-				if(i + 1 < System.argc()) {
+				if(i + 1 < System.argc() && !Main.option(System.arg(i + 1))) {
 					frame = System.arg(++i);
 				}
+			} else if(arg.equals("--bench")) {
+				bench = 60;
+				if(i + 1 < System.argc() && !Main.option(System.arg(i + 1))) {
+					bench = Convert.integer(System.arg(++i));
+				}
 			} else {
-				Console.error("usage: fps [--scale <n>] [--fps] [--test <script> [<frame.ppm>]]\n");
+				Console.error("usage: fps [--scale <n>] [--seed <n>] [--fullscreen] [--fps] [--test <script> [<frame.ppm>]] [--bench [<frames>]]\n");
 				System.exit(2);
 			}
 		}
@@ -54,58 +64,74 @@ class Main {
 			scale = 3;
 		}
 
-		Palette.init();
 		Font.init();
 		Textures.init();
-		Sprites.init();
-		Weapons.init();
-		Game game = new Game();
+		Block.init();
+		Game game = new Game(seed);
 
+		if(bench > 0) {
+			if(script != null) {
+				Main.play(game, script, false);
+			}
+			Main.bench(game, bench);
+			return;
+		}
 		if(script != null) {
 			Main.test(game, script, frame);
 			return;
 		}
-		if(!Window.open("Outpost 9", Renderer.WIDTH, Renderer.HEIGHT, scale)) {
+		if(!Window.open("Chipcraft", RayTracer.WIDTH, RayTracer.HEIGHT, scale)) {
 			System.exit(1);
 		}
+		game.fullscreen = fullscreen;
 		Main.run(game, showRate);
 		Window.close();
 	}
 
+	// whether a command line argument is an option, like --fps
+	method option(String arg) : int {
+		return arg.count > 1 && arg.buffer[0] == '-' && arg.buffer[1] == '-';
+	}
+
+	/*
+		The loop of the game: events, then as many ticks as the time since
+		the last asks for, at 60 a second, then a frame. Mouse motion turns
+		the view as it comes, between ticks too, so turning is as smooth as
+		the frame rate.
+	*/
 	method run(Game game, int showRate) : void {
 		int[] mouse = new int[](4);
 		int frames = 0;
 		int second = System.nanoTime();
 		int focused = true;
 		int grabbed = false;
+		int fullscreen = false;
 		int last = System.nanoTime();
 		int unprocessed = 0;
 		int nsPerTick = 1000000000 / 60;
 		while(game.running) {
 			for(int event = Window.event(); event != 0; event = Window.event()) {
+				// the pointer as of this event: clicks on the inventory land where it was
+				Main.mouse(game, mouse, grabbed);
 				if(event == Key.CLOSE) {
 					game.running = false;
 				} else if(event == Key.FOCUS_OUT) {
 					focused = false;
-					game.input.releaseAll();
-					if(game.state == Game.PLAYING) {
-						game.state = Game.PAUSED;
-						game.choice = 0;
-					}
+					game.focusLost();
 				} else if(event == Key.FOCUS_IN) {
 					focused = true;
 				} else {
 					game.event(event);
 				}
 			}
-			int want = game.wantsMouse() && focused;
+			Main.mouse(game, mouse, grabbed);
+			int want = game.wantsGrab() && focused;
 			if(want != grabbed) {
-				grabbed = Window.grab(want);
+				grabbed = Window.grab(want) && want;
 			}
-			Window.mouse(mouse);
-			if(grabbed) {
-				game.input.mouseX += mouse[2];
-				game.input.mouseY += mouse[3];
+			if(game.fullscreen != fullscreen) {
+				fullscreen = game.fullscreen;
+				Window.fullscreen(fullscreen);
 			}
 
 			int now = System.nanoTime();
@@ -122,337 +148,234 @@ class Main {
 			}
 			if(ticked) {
 				game.render();
-				Window.draw(game.renderer.pixels);
+				Window.draw(game.tracer.pixels);
 				frames++;
 			} else {
 				System.sleep(1);
 			}
 			if(now - second >= 1000000000) {
+				game.fps = frames;
 				if(showRate) {
-					Console.writeln(new String() + frames + " fps");
+					Main.printRate(frames);
 				}
 				frames = 0;
 				second += 1000000000;
+				if(now - second >= 1000000000) {
+					second = now;
+				}
 			}
 		}
+	}
+
+	// "<frames> fps" on a line, a character at a time, so that it allocates nothing
+	method printRate(int frames) : void {
+		int divisor = 1;
+		while(divisor * 10 <= frames) {
+			divisor *= 10;
+		}
+		for(; divisor > 0; divisor /= 10) {
+			Console.write(<char>('0' + frames / divisor % 10));
+		}
+		Console.write(' ');
+		Console.write('f');
+		Console.write('p');
+		Console.write('s');
+		Console.write('\n');
+	}
+
+	method mouse(Game game, int[] mouse, int grabbed) : void {
+		Window.mouse(mouse);
+		game.pointer(mouse[0], mouse[1]);
+		if(grabbed) {
+			game.look(mouse[2], mouse[3]);
+		}
+	}
+
+	// renders frames turning around where the player is and prints how long they take
+	method bench(Game game, int frames) : void {
+		Player player = game.player;
+		float yaw = player.yaw;
+		int start = System.nanoTime();
+		for(int i = 0; i < frames; i++) {
+			player.yaw = yaw + i * 2.0 * Math.PI / frames;
+			game.render();
+		}
+		int elapsed = System.nanoTime() - start;
+		Console.writeln(new String() + frames + " frames, " + elapsed / frames / 1000 + " us per frame, " + Convert.string(1000000000.0 * frames / elapsed) + " fps");
 	}
 
 	/*
 		Plays a script and prints the state every 60 ticks with a checksum
 		of the frame; the last frame can be saved as a PPM image. The script
-		is a list of a number of ticks and what the player does during them:
+		is a list of commands, each with a number of ticks in front, 1 if
+		left out, like "30w 10> 1p 60.":
 
-		    f b       forward, back        l r      turn left, right
-		    [ ]       sidestep             x        fire
-		    u         use                  .        nothing
-		    k p s c L P                    take the knife, pistol, shotgun, chaingun,
-		                                   rocket launcher or plasma rifle
-		    !         enter, for the menus
-		    K         all weapons, ammo and keys     G     no damage
-		    N         finish the level
-		    S X       stand in front of the nearest secret wall or exit switch, facing it
-		    m         the map on or off
-		    A         the autopilot plays for the count of ticks: it fights what it
-		              sees and goes for the keys, then the exit or the overlord, and
-		              goes on to the next level
+		    w a s d   hold the key            W        sprint forward
+		    j         hold space              v        hold shift
+		    J         sprint and jump         m        hold the left button
+		    < >       turn left, right        ^ _      look up, down: 20 pixels a tick
+		    p         click the right button  [ ]      the wheel up, down
+		    #n        press the digit n       f e r q  press the key
+		    x         press escape            o        another window takes the focus
+		    L R       click the left, right button at the pointer
+		    @x,y      move the pointer to x, y on the framebuffer
+		    Tx,z      put the player on top of column x, z
+		    Vyaw,p    turn to yaw and pitch p, in degrees
+		    .         nothing
 
-		like "30f 1u 60x". A game on normal starts first; CHIP_RANDOM_SEED
-		does not matter, the game has its own random numbers.
+		The world comes from the seed, 2024 unless --seed gives another;
+		CHIP_RANDOM_SEED does not matter, the game has its own random
+		numbers.
 	*/
 	method test(Game game, String script, String frame) : void {
-		game.newGame(World.NORMAL);
-		int ticks = 0;
-		for(int i = 0; i < script.count; ) {
-			int count = 0;
-			while(i < script.count && script.buffer[i] >= '0' && script.buffer[i] <= '9') {
-				count = count * 10 + script.buffer[i++] - '0';
-			}
-			if(i == script.count) {
-				break;
-			}
-			char command = script.buffer[i++];
-			if(count == 0) {
-				count = 1;
-			}
-			int key = Main.key(command);
-			Player player = game.player;
-			if(command == 'K') {
-				for(int w = 0; w < Weapons.COUNT; w++) {
-					player.weapons[w] = true;
-				}
-				for(int a = 0; a < 4; a++) {
-					player.ammo[a] = player.maxAmmo[a];
-				}
-				for(int k = 1; k <= 3; k++) {
-					player.keys[k] = true;
-				}
-				player.armor = 200;
-				player.armorClass = 2;
-			} else if(command == 'G') {
-				player.god = !player.god;
-			} else if(command == 'N' && game.world != null) {
-				game.world.finished = true;
-			} else if((command == 'S' || command == 'X') && game.world != null) {
-				Main.warp(game.world, command == 'S');
-			} else if(command == 'm') {
-				game.event(Key.TAB);
-				game.event(-Key.TAB);
-			} else if(command == '!') {
-				game.event(Key.ENTER);
-				game.event(-Key.ENTER);
-			}
-			if(key != 0) {
-				game.input.key(key, true);
-			}
-			for(int t = 0; t < count; t++) {
-				if(command == 'A' && game.state == Game.PLAYING) {
-					Main.autopilot(game);
-				} else if(command == 'A' && game.state == Game.TALLY && game.stateTime > 60) {
-					game.event(Key.ENTER);
-					game.event(-Key.ENTER);
-				}
-				game.tick();
-				ticks++;
-				if(ticks % 60 == 0) {
-					Main.report(game, ticks);
-				}
-			}
-			if(key != 0) {
-				game.input.key(key, false);
-			}
-			while(i < script.count && script.buffer[i] == ' ') {
-				i++;
-			}
-		}
+		int ticks = Main.play(game, script, true);
 		Main.report(game, ticks);
 		if(frame != null) {
 			game.render();
-			if(!Main.writePpm(frame, game.renderer.pixels, Renderer.WIDTH, Renderer.HEIGHT)) {
+			if(!Main.writePpm(frame, game.tracer.pixels, RayTracer.WIDTH, RayTracer.HEIGHT)) {
 				Console.error(new String("fps: cannot write ") + frame + "\n");
 				System.exit(1);
 			}
 		}
 	}
 
-	/*
-		Sets the input for one tick of a simple player: shoot the nearest
-		monster in sight, else walk the shortest way to the nearest key not
-		held yet, then to the exit switch or the overlord.
-	*/
-	method autopilot(Game game) : void {
-		World world = game.world;
-		Level level = world.level;
-		Player player = game.player;
-		Input input = game.input;
-		input.key(Key.CONTROL, false);
-		input.key('w', false);
-		input.key('e', false);
-		if(player.dead) {
-			return;
-		}
-
-		// the best weapon with ammo
-		for(int w = Weapons.COUNT - 1; w >= 0; w--) {
-			if(player.weapons[w] && player.hasAmmo(w) && w != Weapons.LAUNCHER) {
-				if(w != player.weapon && player.pending < 0) {
-					player.choose(w);
-				}
+	// plays the script, reporting every 60 ticks if asked; the number of ticks it took
+	method play(Game game, String script, int reports) : int {
+		int ticks = 0;
+		char[] text = script.getBytes();
+		for(int i = 0; i < text.count; ) {
+			while(i < text.count && text[i] == ' ') {
+				i++;
+			}
+			if(i == text.count) {
 				break;
 			}
-		}
-
-		// a monster to shoot
-		Thing target = null;
-		float targetDistance = 18.0;
-		for(int i = 0; i < world.things.size(); i++) {
-			Thing thing = world.things.get(i);
-			if(thing.monster() && (<Monster>thing).alive()) {
-				float d = thing.distanceTo(player.x, player.y);
-				if(d < targetDistance && level.canSee(player.x, player.y, thing.x, thing.y)) {
-					target = thing;
-					targetDistance = d;
+			int count = 0;
+			while(i < text.count && text[i] >= '0' && text[i] <= '9') {
+				count = count * 10 + text[i++] - '0';
+			}
+			if(i == text.count) {
+				break;
+			}
+			char command = text[i++];
+			if(command == '@' || command == 'T' || command == 'V') {
+				// two numbers after the command, the second after a comma
+				int[] numbers = new int[](2);
+				for(int n = 0; n < 2; n++) {
+					int negative = i < text.count && text[i] == '-';
+					if(negative) {
+						i++;
+					}
+					while(i < text.count && text[i] >= '0' && text[i] <= '9') {
+						numbers[n] = numbers[n] * 10 + text[i++] - '0';
+					}
+					if(negative) {
+						numbers[n] = -numbers[n];
+					}
+					if(n == 0 && i < text.count && text[i] == ',') {
+						i++;
+					}
 				}
-			}
-		}
-		if(target != null) {
-			float off = Main.turnTo(input, player, target.x, target.y);
-			if(Math.abs(off) < 0.08) {
-				input.key(Key.CONTROL, true);
-			}
-			return;
-		}
-
-		// where to go: a key, then the exit or the overlord
-		int goal = -1;
-		for(int i = 0; i < world.things.size() && goal < 0; i++) {
-			Thing thing = world.things.get(i);
-			if(thing instanceof Pickup && (<Pickup>thing).kind >= Pickup.RED_KEY) {
-				goal = level.cell(thing.x, thing.y);
-			}
-		}
-		for(int cell = 0; cell < Level.CELLS && goal < 0; cell++) {
-			if(level.kind[cell] == Level.WALL && level.texture[cell] == Textures.EXIT) {
-				goal = cell;
-			}
-		}
-		for(int i = 0; i < world.things.size() && goal < 0; i++) {
-			Thing thing = world.things.get(i);
-			if(thing.monster() && (<Monster>thing).alive()) {
-				goal = level.cell(thing.x, thing.y);
-			}
-		}
-		if(goal < 0) {
-			return;
-		}
-		int[] distance = Main.paths(world, player, goal);
-		int here = level.cell(player.x, player.y);
-		int best = -1;
-		int bestDistance = distance[here];
-		for(int k = 0; k < 4; k++) {
-			int next = here + (k == 0 ? -1 : k == 1 ? 1 : k == 2 ? -Level.SIZE : Level.SIZE);
-			if(distance[next] >= 0 && (bestDistance < 0 || distance[next] < bestDistance)) {
-				best = next;
-				bestDistance = distance[next];
-			}
-		}
-		if(best < 0) {
-			return;
-		}
-		if(best == goal && level.kind[goal] == Level.WALL) {
-			// at the exit switch
-			if(Math.abs(Main.turnTo(input, player, (goal & 63) + 0.5, (goal >> 6) + 0.5)) < 0.1) {
-				input.key('e', true);
-			}
-			return;
-		}
-		float off = Main.turnTo(input, player, (best & 63) + 0.5, (best >> 6) + 0.5);
-		if(level.kind[best] == Level.DOOR && level.door[best] < 0.9) {
-			if(Math.abs(off) < 0.3 && world.tick % 10 == 0) {
-				input.key('e', true);
-			}
-			return;
-		}
-		if(Math.abs(off) < 0.6) {
-			input.key('w', true);
-		}
-	}
-
-	// turns the player toward x, y over the next tick; how far off they were
-	method turnTo(Input input, Player player, float x, float y) : float {
-		float off = Math.atan2(y - player.y, x - player.x) - player.angle;
-		while(off > Math.PI) {
-			off -= 2.0 * Math.PI;
-		}
-		while(off < -Math.PI) {
-			off += 2.0 * Math.PI;
-		}
-		float step = Math.max(-0.12, Math.min(0.12, off));
-		input.mouseX = <int>(step / Input.MOUSE_TURN);
-		return off;
-	}
-
-	// steps to the goal for the player, through doors it has the key for; -1 where it cannot get
-	method paths(World world, Player player, int goal) : int[] {
-		Level level = world.level;
-		int[] distance = new int[](Level.CELLS);
-		int[] queue = new int[](Level.CELLS);
-		for(int i = 0; i < Level.CELLS; i++) {
-			distance[i] = -1;
-		}
-		// cells with lamps, pillars and barrels are in the way
-		for(int i = 0; i < world.things.size(); i++) {
-			Thing thing = world.things.get(i);
-			if(thing.solid && !thing.monster() && thing != player) {
-				distance[level.cell(thing.x, thing.y)] = -2;
-			}
-		}
-		int head = 0;
-		int tail = 0;
-		distance[goal] = 0;
-		queue[tail++] = goal;
-		while(head < tail) {
-			int cell = queue[head++];
-			for(int k = 0; k < 4; k++) {
-				int next = cell + (k == 0 ? -1 : k == 1 ? 1 : k == 2 ? -Level.SIZE : Level.SIZE);
-				if(next < 0 || next >= Level.CELLS || distance[next] != -1) {
-					continue;
+				Player player = game.player;
+				if(command == '@') {
+					game.pointer(numbers[0], numbers[1]);
+				} else if(command == 'T') {
+					// stand on top of column x, z
+					player.x = numbers[0] + 0.5;
+					player.z = numbers[1] + 0.5;
+					player.y = game.world.ground(numbers[0], numbers[1]);
+					player.vx = 0.0;
+					player.vy = 0.0;
+					player.vz = 0.0;
+					player.fallFrom = player.y;
+				} else {
+					// turn to yaw, pitch in degrees
+					player.yaw = numbers[0] * Math.PI / 180.0;
+					player.pitch = numbers[1] * Math.PI / 180.0;
 				}
-				int kind = level.kind[next];
-				if(kind == Level.EMPTY || (kind == Level.DOOR && (level.doorKey[next] == 0 || player.keys[level.doorKey[next]]))) {
-					distance[next] = distance[cell] + 1;
-					queue[tail++] = next;
-				}
-			}
-		}
-		return distance;
-	}
-
-	// puts the player on the floor next to the nearest secret wall or exit switch, facing it
-	method warp(World world, int secret) : void {
-		Level level = world.level;
-		Player player = world.player;
-		int best = -1;
-		float bestDistance = 0.0;
-		int bestSide = 0;
-		for(int cell = 0; cell < Level.CELLS; cell++) {
-			int wanted = secret ? level.secret[cell] : level.kind[cell] == Level.WALL && level.texture[cell] == Textures.EXIT;
-			if(!wanted) {
 				continue;
 			}
-			for(int side = 0; side < 4; side++) {
-				int floor = cell + (side == 0 ? -1 : side == 1 ? 1 : side == 2 ? -Level.SIZE : Level.SIZE);
-				if(level.kind[floor] != Level.EMPTY) {
-					continue;
+			if(count == 0) {
+				count = 1;
+			}
+			int hold = Main.held(command);
+			int press = Main.pressed(command);
+			if(command == '#' && i < text.count) {
+				press = text[i++];
+			}
+			if(hold != 0) {
+				game.event(hold);
+				if(command == 'W' || command == 'J') {
+					game.event(Key.SHIFT);
 				}
-				float dx = (floor & 63) + 0.5 - player.x;
-				float dy = (floor >> 6) + 0.5 - player.y;
-				if(best < 0 || dx * dx + dy * dy < bestDistance) {
-					best = floor;
-					bestDistance = dx * dx + dy * dy;
-					bestSide = side;
+				if(command == 'J') {
+					game.event(Key.SPACE);
+				}
+			}
+			if(press != 0) {
+				game.event(press);
+				game.event(-press);
+			}
+			if(command == 'o') {
+				game.focusLost();
+			}
+			for(int t = 0; t < count; t++) {
+				if(command == '<' || command == '>') {
+					game.look(command == '<' ? -20 : 20, 0);
+				} else if(command == '^' || command == '_') {
+					game.look(0, command == '^' ? -20 : 20);
+				}
+				game.tick();
+				ticks++;
+				if(reports && ticks % 60 == 0) {
+					Main.report(game, ticks);
+				}
+			}
+			if(hold != 0) {
+				game.event(-hold);
+				if(command == 'W' || command == 'J') {
+					game.event(-Key.SHIFT);
+				}
+				if(command == 'J') {
+					game.event(-Key.SPACE);
 				}
 			}
 		}
-		if(best >= 0) {
-			player.x = (best & 63) + 0.5;
-			player.y = (best >> 6) + 0.5;
-			player.vx = 0.0;
-			player.vy = 0.0;
-			// the wall is on the other side of the floor cell from where it was found
-			player.angle = bestSide == 0 ? 0.0 : bestSide == 1 ? Math.PI : bestSide == 2 ? Math.PI / 2.0 : -Math.PI / 2.0;
-		}
+		return ticks;
 	}
 
-	method key(char c) : int {
+	// the key a script command holds down while it lasts, 0 for none
+	method held(char c) : int {
 		switch(c) {
-			case 'f':
+			case 'w', 'a', 's', 'd':
+				return c;
+			case 'W', 'J':
 				return 'w';
-			case 'b':
-				return 's';
-			case 'l':
-				return Key.LEFT;
-			case 'r':
-				return Key.RIGHT;
-			case '[':
-				return 'a';
-			case ']':
-				return 'd';
-			case 'x':
-				return Key.CONTROL;
-			case 'u':
-				return 'e';
-			case 'k':
-				return '1';
-			case 'p':
-				return '2';
-			case 's':
-				return '3';
-			case 'c':
-				return '4';
+			case 'j':
+				return Key.SPACE;
+			case 'v':
+				return Key.SHIFT;
+			case 'm':
+				return Key.MOUSE_LEFT;
+		}
+		return 0;
+	}
+
+	// the key a script command presses and lets go at its start, 0 for none
+	method pressed(char c) : int {
+		switch(c) {
+			case 'p', 'R':
+				return Key.MOUSE_RIGHT;
 			case 'L':
-				return '5';
-			case 'P':
-				return '6';
+				return Key.MOUSE_LEFT;
+			case '[':
+				return Key.WHEEL_UP;
+			case ']':
+				return Key.WHEEL_DOWN;
+			case 'f', 'e', 'r', 'q':
+				return c;
+			case 'x':
+				return Key.ESCAPE;
 		}
 		return 0;
 	}
@@ -464,19 +387,30 @@ class Main {
 	}
 
 	method report(Game game, int ticks) : void {
-		String line = new String() + ticks + " state " + game.state + " level " + game.levelIndex;
-		World world = game.world;
-		if(world != null) {
-			Player player = game.player;
-			line += new String(" x ") + Main.fixed(player.x) + " y " + Main.fixed(player.y) + " angle " + Main.fixed(player.angle);
-			line += new String(" health ") + player.health + " armor " + player.armor + " weapon " + player.weapon;
-			line += new String(" ammo ") + player.ammo[0] + "/" + player.ammo[1] + "/" + player.ammo[2] + "/" + player.ammo[3];
-			line += new String(" kills ") + world.kills + "/" + world.totalKills + " items " + world.items + "/" + world.totalItems;
-			line += new String(" secrets ") + world.secrets + " things " + world.things.size();
+		Player player = game.player;
+		Inventory inventory = game.inventory;
+		String line = new String() + ticks + " state " + game.state;
+		line += new String(" x ") + Main.fixed(player.x) + " y " + Main.fixed(player.y) + " z " + Main.fixed(player.z);
+		line += new String(" yaw ") + Main.fixed(player.yaw) + " pitch " + Main.fixed(player.pitch);
+		line += new String(" health ") + player.health + " food " + player.food;
+		line += new String(player.flying ? " flying" : player.onGround ? " ground" : player.inWater ? " water" : " air");
+		line += new String(" slot ") + inventory.selected + " " + Block.names[inventory.selectedItem()] + " x" + inventory.counts[inventory.selected];
+		if(game.hasTarget) {
+			line += new String(" target ") + game.targetX + "," + game.targetY + "," + game.targetZ + " " + Block.names[game.world.get(game.targetX, game.targetY, game.targetZ)];
+		}
+		// the slots with something in them, as slot:item*count
+		line += " items";
+		for(int i = 0; i < Inventory.SLOTS; i++) {
+			if(inventory.counts[i] > 0) {
+				line += new String(" ") + i + ":" + inventory.items[i] + "*" + inventory.counts[i];
+			}
+		}
+		if(inventory.carriedCount > 0) {
+			line += new String(" carried ") + inventory.carried + "*" + inventory.carriedCount;
 		}
 		game.render();
 		int hash = 0x6a09e667;
-		int[] pixels = game.renderer.pixels;
+		int[] pixels = game.tracer.pixels;
 		for(int i = 0; i < pixels.count; i++) {
 			hash = (hash ^ pixels[i]) * 0x100000001b3;
 		}
@@ -496,6 +430,6 @@ class Main {
 			data[at++] = <char>(pixels[i] >> 8);
 			data[at++] = <char>pixels[i];
 		}
-		return File.write(path, data, data.count);
+		return File.write(path, data, at);
 	}
 }

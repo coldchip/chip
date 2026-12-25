@@ -71,7 +71,7 @@ games/minicraft/minicraft: games/minicraft/minicraft.bin chip-native libchiprt.a
 
 minicraft: games/minicraft/minicraft
 
-# Outpost 9, a first person shooter: make fps, then run games/fps/fps
+# Chipcraft, a ray traced world of blocks: make fps, then run games/fps/fps
 games/fps/fps.bin: chipc $(FPS_SOURCES)
 	./chipc games/fps/Main.chip -o $@
 

@@ -1,0 +1,143 @@
+import Math;
+import Block;
+
+/*
+	36 slots of items in stacks of up to 64: 0 to 8 are the hotbar, 9 to
+	35 the main inventory. selected is the hotbar slot in hand. While the
+	inventory screen is open, a stack can be on the mouse cursor, carried
+	from slot to slot.
+*/
+class Inventory {
+	const int SLOTS = 36;
+	const int HOTBAR = 9;
+	const int STACK = 64;
+
+	int[] items;
+	int[] counts;
+	int selected;
+	int carried;
+	int carriedCount;
+
+	method constructor() : void {
+		this.items = new int[](SLOTS);
+		this.counts = new int[](SLOTS);
+	}
+
+	method clear() : void {
+		for(int i = 0; i < SLOTS; i++) {
+			this.items[i] = Block.AIR;
+			this.counts[i] = 0;
+		}
+		this.carried = Block.AIR;
+		this.carriedCount = 0;
+		this.selected = 0;
+	}
+
+	method put(int slot, int item, int count) : void {
+		this.items[slot] = count > 0 ? item : Block.AIR;
+		this.counts[slot] = count > 0 ? count : 0;
+	}
+
+	// adds count of item, onto stacks of it first, then into empty slots, the hotbar first; what did not fit
+	method add(int item, int count) : int {
+		for(int i = 0; i < SLOTS && count > 0; i++) {
+			if(this.items[i] == item && this.counts[i] < STACK) {
+				int moved = Math.min(count, STACK - this.counts[i]);
+				this.counts[i] += moved;
+				count -= moved;
+			}
+		}
+		for(int i = 0; i < SLOTS && count > 0; i++) {
+			if(this.counts[i] == 0) {
+				int moved = Math.min(count, STACK);
+				this.put(i, item, moved);
+				count -= moved;
+			}
+		}
+		return count;
+	}
+
+	method selectedItem() : int {
+		return this.counts[this.selected] > 0 ? this.items[this.selected] : Block.AIR;
+	}
+
+	// takes one of the item in hand
+	method useSelected() : void {
+		int slot = this.selected;
+		if(this.counts[slot] > 0) {
+			this.put(slot, this.items[slot], this.counts[slot] - 1);
+		}
+	}
+
+	// the next or previous hotbar slot, around the ends
+	method scroll(int direction) : void {
+		this.selected = (this.selected + direction + HOTBAR) % HOTBAR;
+	}
+
+	method select(int slot) : void {
+		if(slot >= 0 && slot < HOTBAR) {
+			this.selected = slot;
+		}
+	}
+
+	/*
+		A click on a slot of the inventory screen. The left button picks up
+		the whole stack, puts the carried one down, adds it to a stack of
+		the same item or swaps the two. The right button picks up half, or
+		puts down one of the carried items.
+	*/
+	method click(int slot, int right) : void {
+		if(slot < 0 || slot >= SLOTS) {
+			return;
+		}
+		int item = this.items[slot];
+		int count = this.counts[slot];
+		if(this.carriedCount == 0) {
+			if(count == 0) {
+				return;
+			}
+			int taken = right ? (count + 1) / 2 : count;
+			this.carried = item;
+			this.carriedCount = taken;
+			this.put(slot, item, count - taken);
+			return;
+		}
+		if(count == 0 || item == this.carried) {
+			int room = STACK - count;
+			int moved = Math.min(right ? 1 : this.carriedCount, room);
+			this.put(slot, this.carried, count + moved);
+			this.carriedCount -= moved;
+			if(this.carriedCount == 0) {
+				this.carried = Block.AIR;
+			}
+			return;
+		}
+		if(!right) {
+			this.put(slot, this.carried, this.carriedCount);
+			this.carried = item;
+			this.carriedCount = count;
+		}
+	}
+
+	// when the screen closes: the carried stack goes back into the slots; what does not fit is lost
+	method putBack() : int {
+		int lost = 0;
+		if(this.carriedCount > 0) {
+			lost = this.add(this.carried, this.carriedCount);
+		}
+		this.carried = Block.AIR;
+		this.carriedCount = 0;
+		return lost;
+	}
+
+	// the number of an item in all slots
+	method total(int item) : int {
+		int n = 0;
+		for(int i = 0; i < SLOTS; i++) {
+			if(this.items[i] == item) {
+				n += this.counts[i];
+			}
+		}
+		return n;
+	}
+}

@@ -1,0 +1,893 @@
+import Math;
+import Block;
+import Textures;
+import World;
+import Noise;
+
+/*
+	Draws the view by ray tracing the voxels, one ray per pixel of a
+	320 x 180 framebuffer.
+
+	A ray walks the world block by block with the 3D DDA of Amanatides and
+	Woo: from the block it is in, it steps into whichever neighbor its line
+	crosses into first, keeping for each axis the distance along the ray
+	to the next boundary. To skip the empty air it first walks the tiles of
+	8 x 8 columns the same way, in 2D: where the ray stays above a tile's
+	highest block, it crosses the whole tile in one step.
+
+	Where the ray stops decides what is drawn:
+
+	- a block: its texture at the exact point the ray hit, lit by the sun
+	  if a shadow ray from there to the sun gets through, plus light from
+	  the sky that the blocks around darken in corners and crevices
+	  (ambient occlusion);
+	- water: a ray reflected off the waves for the sky and the shore, and
+	  a ray on through the water to the bottom, mixed by Fresnel's law;
+	  under water, everything fades into blue-green;
+	- leaves and glass: their texture where it is not clear, otherwise the
+	  ray goes on;
+	- nothing: the sky, a gradient with the sun in it, and blocky clouds
+	  drifting high above, which also shade the ground under them. Off the
+	  edge of the world there is the sea, to the horizon.
+
+	Everything fades into the sky's color with distance. The render loop
+	allocates nothing: every buffer is made in the constructor.
+*/
+class RayTracer {
+	const int WIDTH = 320;
+	const int HEIGHT = 180;
+	const float VIEW = 176.0;          // how far rays go, where the fog is complete
+	const float FOG_START = 56.0;
+	const float SHADOWS_TO = 112.0;    // no shadow rays for what is farther than this
+	const float SHADOW_REACH = 80.0;   // how far a shadow ray looks for something in the way
+	const float TAN_HALF = 0.7;        // a vertical field of view of 70 degrees
+	const float BIG = 1000000000000.0;
+	const float CLOUD_HEIGHT = 150.0;
+	const float CLOUDS_TO = 1400.0;    // how far away clouds still show, fading out
+
+	// what a ray does at a block, per kind of ray
+	const int PASS = 0;       // goes through
+	const int HIT = 1;        // stops
+	const int CUTOUT = 2;     // stops, unless the texel where it goes in is clear
+	const int SURFACE = 3;    // stops where it leaves its medium: from air into water, from water into air
+
+	// how carefully shade() lights a hit
+	const int FULL = 2;       // ambient occlusion and a shadow ray, for what the eye sees
+	const int OCCLUDED = 1;   // ambient occlusion only
+	const int PLAIN = 0;      // neither, for reflections
+
+	const int WATER_COLOR = 0x1f4f78;
+	const int DEEP_COLOR = 0x0f2f52;
+	const int UNDERWATER_COLOR = 0x1d4a66;
+
+	int[] pixels;
+	float[] columnU;
+	float[] rowV;
+	float[] inverseLength;    // per pixel, 1 / the length of (1, u, v)
+	// per frame: per row forward + up * v, per column right * u
+	float[] rowX;
+	float[] rowY;
+	float[] rowZ;
+	float[] columnX;
+	float[] columnZ;
+
+	char[] primaryStops;
+	char[] shadowStops;
+	char[] reflectionStops;
+	char[] waterStops;
+
+	int[] skyColors;          // from the horizon up to the zenith
+	char[] clouds;            // 64 x 64 cells of 8 x 8 blocks, how cloudy, 0 to 255; they repeat
+	float cloudDrift;
+	float[] sine;             // a period of sin in 1024 steps, for the waves
+	float[] jitterX;          // 16 directions to the sun, a little apart, for soft shadow edges
+	float[] jitterY;
+	float[] jitterZ;
+
+	// per side of a block: the step to the block in front of it, the steps along it, its light
+	int[] faceFront;
+	int[] faceAcrossU;
+	int[] faceAcrossV;
+	float[] faceSun;
+	float[] faceSky;
+
+	// what the last trace() hit
+	float hitT;
+	int hitIndex;
+	int hitAxis;
+	int hitBlock;
+	int glassPanes;
+
+	// the frame
+	World world;
+	char[] blocks;
+	int[] texels;
+	int[] faceTexture;
+	char[] occluder;
+	float eyeX;
+	float eyeY;
+	float eyeZ;
+	float sunX;
+	float sunY;
+	float sunZ;
+	float wavePhase;
+	int underwater;
+	int targetIndex;
+	int crackStage;
+	int pixel;
+
+	// ambient occlusion of the last side lit, the four corners of it
+	int occlusionKey;
+	float occlusion00;
+	float occlusion10;
+	float occlusion01;
+	float occlusion11;
+
+	method constructor() : void {
+		this.pixels = new int[](WIDTH * HEIGHT);
+		this.makeCamera();
+		this.makeStops();
+		this.makeSky();
+		this.makeFaces();
+		this.sine = new float[](1024);
+		for(int i = 0; i < 1024; i++) {
+			this.sine[i] = Math.sin(i * 2.0 * Math.PI / 1024.0);
+		}
+		this.jitterX = new float[](16);
+		this.jitterY = new float[](16);
+		this.jitterZ = new float[](16);
+		this.setSun(0.42, 0.78, 0.30);
+		this.targetIndex = -1;
+	}
+
+	// a pixel's ray at distance 1 is forward + right * u + up * v, u by its column and v by its row
+	method makeCamera() : void {
+		this.columnU = new float[](WIDTH);
+		this.rowV = new float[](HEIGHT);
+		this.inverseLength = new float[](WIDTH * HEIGHT);
+		this.rowX = new float[](HEIGHT);
+		this.rowY = new float[](HEIGHT);
+		this.rowZ = new float[](HEIGHT);
+		this.columnX = new float[](WIDTH);
+		this.columnZ = new float[](WIDTH);
+		float aspect = WIDTH * 1.0 / HEIGHT;
+		for(int x = 0; x < WIDTH; x++) {
+			this.columnU[x] = (2.0 * (x + 0.5) / WIDTH - 1.0) * TAN_HALF * aspect;
+		}
+		for(int y = 0; y < HEIGHT; y++) {
+			this.rowV[y] = (1.0 - 2.0 * (y + 0.5) / HEIGHT) * TAN_HALF;
+		}
+		for(int y = 0; y < HEIGHT; y++) {
+			for(int x = 0; x < WIDTH; x++) {
+				float u = this.columnU[x];
+				float v = this.rowV[y];
+				this.inverseLength[y * WIDTH + x] = RayTracer.inverseSqrt(1.0 + u * u + v * v);
+			}
+		}
+	}
+
+	/*
+		What each kind of ray does at each block. The eye's rays stop at
+		water to draw its surface, and see through the holes of leaves and
+		glass; shadow rays pass water and glass; rays in water stop where
+		they come out into air.
+	*/
+	method makeStops() : void {
+		this.primaryStops = new char[](256);
+		this.shadowStops = new char[](256);
+		this.reflectionStops = new char[](256);
+		this.waterStops = new char[](256);
+		for(int b = 1; b < Block.BLOCKS; b++) {
+			this.primaryStops[b] = HIT;
+			this.shadowStops[b] = HIT;
+			this.reflectionStops[b] = HIT;
+			this.waterStops[b] = HIT;
+		}
+		this.primaryStops[Block.WATER] = SURFACE;
+		this.waterStops[Block.AIR] = SURFACE;
+		this.waterStops[Block.WATER] = PASS;
+		this.shadowStops[Block.WATER] = PASS;
+		this.shadowStops[Block.GLASS] = PASS;
+		this.primaryStops[Block.LEAVES] = CUTOUT;
+		this.shadowStops[Block.LEAVES] = CUTOUT;
+		this.reflectionStops[Block.LEAVES] = CUTOUT;
+		this.waterStops[Block.LEAVES] = CUTOUT;
+		this.primaryStops[Block.GLASS] = CUTOUT;
+		this.reflectionStops[Block.GLASS] = CUTOUT;
+		this.waterStops[Block.GLASS] = CUTOUT;
+	}
+
+	// the sky's gradient, and the clouds: noise above a threshold, in cells, so they come out blocky
+	method makeSky() : void {
+		this.skyColors = new int[](64);
+		for(int i = 0; i < 64; i++) {
+			this.skyColors[i] = RayTracer.mix(0xc4d8ec, 0x3f74c8, Math.sqrt(i / 63.0));
+		}
+		this.clouds = new char[](64 * 64);
+		for(int z = 0; z < 64; z++) {
+			for(int x = 0; x < 64; x++) {
+				float n = Noise.tiled(x, z, 8, 8, 77) * 0.65 + Noise.tiled(x, z, 4, 16, 78) * 0.35;
+				float cover = (n - 0.56) * 12.0;
+				this.clouds[z * 64 + x] = <char>(cover <= 0.0 ? 0 : cover >= 1.0 ? 255 : <int>(cover * 255.0));
+			}
+		}
+	}
+
+	method makeFaces() : void {
+		this.faceFront = new int[](6);
+		this.faceAcrossU = new int[](6);
+		this.faceAcrossV = new int[](6);
+		this.faceSun = new float[](6);
+		this.faceSky = new float[](6);
+		this.faceFront[Block.WEST] = -World.STRIDE_X;
+		this.faceFront[Block.EAST] = World.STRIDE_X;
+		this.faceFront[Block.BOTTOM] = -1;
+		this.faceFront[Block.TOP] = 1;
+		this.faceFront[Block.NORTH] = -World.STRIDE_Z;
+		this.faceFront[Block.SOUTH] = World.STRIDE_Z;
+		for(int face = 0; face < 6; face++) {
+			int axis = face / 2;
+			// u and v of a side: z and y on the x sides, x and z on the top and bottom, x and y on the z sides
+			this.faceAcrossU[face] = axis == 0 ? World.STRIDE_Z : World.STRIDE_X;
+			this.faceAcrossV[face] = axis == 1 ? World.STRIDE_Z : 1;
+			// the sky lights the tops most, the bottoms least
+			this.faceSky[face] = axis == 1 ? (face == Block.TOP ? 1.0 : 0.5) : 0.78;
+		}
+	}
+
+	// the direction to the sun, made length 1
+	method setSun(float x, float y, float z) : void {
+		float inverse = 1.0 / Math.sqrt(x * x + y * y + z * z);
+		this.sunX = x * inverse;
+		this.sunY = y * inverse;
+		this.sunZ = z * inverse;
+		this.faceSun[Block.WEST] = -this.sunX;
+		this.faceSun[Block.EAST] = this.sunX;
+		this.faceSun[Block.BOTTOM] = -this.sunY;
+		this.faceSun[Block.TOP] = this.sunY;
+		this.faceSun[Block.NORTH] = -this.sunZ;
+		this.faceSun[Block.SOUTH] = this.sunZ;
+		// a 4 x 4 pattern of directions within about a degree of the sun
+		for(int i = 0; i < 16; i++) {
+			int order = (i & 1) << 3 | (i & 2) << 1 | (i & 4) >> 1 | (i & 8) >> 3;
+			float a = (order / 16.0 - 0.47) * 0.035;
+			float b = ((order * 7 & 15) / 16.0 - 0.47) * 0.035;
+			float jx = this.sunX + a;
+			float jy = this.sunY + b * 0.5;
+			float jz = this.sunZ + b;
+			float n = 1.0 / Math.sqrt(jx * jx + jy * jy + jz * jz);
+			this.jitterX[i] = jx * n;
+			this.jitterY[i] = jy * n;
+			this.jitterZ[i] = jz * n;
+		}
+	}
+
+	// a mixed with b, f from 0.0 (a) to 1.0 (b)
+	method mix(int a, int b, float f) : int {
+		int k = <int>(f * 256.0);
+		if(k <= 0) {
+			return a;
+		}
+		if(k >= 256) {
+			return b;
+		}
+		int j = 256 - k;
+		int r = ((a >> 16 & 255) * j + (b >> 16 & 255) * k) >> 8;
+		int g = ((a >> 8 & 255) * j + (b >> 8 & 255) * k) >> 8;
+		int bl = ((a & 255) * j + (b & 255) * k) >> 8;
+		return r << 16 | g << 8 | bl;
+	}
+
+	// 1 / sqrt(x) to about 7 digits: the bits of the float halved and two steps of Newton's method
+	method inverseSqrt(float x) : float {
+		int bits = 0x5fe6eb50c7b537a9 - ((asm("mv $0, $1", x) : int) >> 1);
+		float y = asm("mv $0, $1", bits) : float;
+		y = y * (1.5 - 0.5 * x * y * y);
+		return y * (1.5 - 0.5 * x * y * y);
+	}
+
+	/*
+		Draws the view from the eye at x, y, z, turned yaw radians from +x
+		toward +z and pitch radians up. tick moves the waves; target is the
+		index of the block to outline, -1 for none, and crack how far the
+		mining of it has got, 0 to Textures.CRACK_STAGES.
+	*/
+	method render(World world, float x, float y, float z, float yaw, float pitch, int tick, int target, int crack) : void {
+		this.world = world;
+		this.blocks = world.blocks;
+		this.texels = Textures.texels;
+		this.faceTexture = Block.faceTexture;
+		this.occluder = Block.occluder;
+		this.eyeX = x;
+		this.eyeY = y;
+		this.eyeZ = z;
+		this.wavePhase = tick * 0.045;
+		this.cloudDrift = tick * 0.03;
+		this.targetIndex = target;
+		this.crackStage = crack;
+		this.occlusionKey = -1;
+		this.underwater = world.get(<int>x, <int>y, <int>z) == Block.WATER;
+
+		float cy = Math.cos(yaw);
+		float sy = Math.sin(yaw);
+		float cp = Math.cos(pitch);
+		float sp = Math.sin(pitch);
+		float forwardX = cy * cp;
+		float forwardY = sp;
+		float forwardZ = sy * cp;
+		float rightX = -sy;
+		float rightZ = cy;
+		float upX = -cy * sp;
+		float upY = cp;
+		float upZ = -sy * sp;
+		for(int row = 0; row < HEIGHT; row++) {
+			float v = this.rowV[row];
+			this.rowX[row] = forwardX + upX * v;
+			this.rowY[row] = forwardY + upY * v;
+			this.rowZ[row] = forwardZ + upZ * v;
+		}
+		for(int column = 0; column < WIDTH; column++) {
+			float u = this.columnU[column];
+			this.columnX[column] = rightX * u;
+			this.columnZ[column] = rightZ * u;
+		}
+
+		int[] pixels = this.pixels;
+		float[] inverseLength = this.inverseLength;
+		float[] rowX = this.rowX;
+		float[] rowY = this.rowY;
+		float[] rowZ = this.rowZ;
+		float[] columnX = this.columnX;
+		float[] columnZ = this.columnZ;
+		int p = 0;
+		for(int row = 0; row < HEIGHT; row++) {
+			float ry = rowY[row];
+			float rx = rowX[row];
+			float rz = rowZ[row];
+			for(int column = 0; column < WIDTH; column++) {
+				float n = inverseLength[p];
+				this.pixel = (row & 3) << 2 | (column & 3);
+				pixels[p] = this.ray((rx + columnX[column]) * n, ry * n, (rz + columnZ[column]) * n);
+				p++;
+			}
+		}
+	}
+
+	// the color seen along a ray from the eye, direction dx, dy, dz of length 1
+	method ray(float dx, float dy, float dz) : int {
+		float ox = this.eyeX;
+		float oy = this.eyeY;
+		float oz = this.eyeZ;
+		if(this.underwater) {
+			return this.underwaterRay(ox, oy, oz, dx, dy, dz);
+		}
+		int code = this.trace(ox, oy, oz, dx, dy, dz, VIEW, this.primaryStops, Block.AIR);
+		int panes = this.glassPanes;
+		int color;
+		float distance;
+		if(code == PASS) {
+			distance = VIEW;
+			color = this.cloudySky(dx, dy, dz);
+			if(dy < 0.0 && oy > World.SEA + 1.0) {
+				// the sea beyond the edge of the world
+				float t = (World.SEA + 1.0 - oy) / dy;
+				if(t < VIEW) {
+					distance = t;
+					color = this.waterSurface(ox + dx * t, World.SEA + 1.0, oz + dz * t, dx, dy, dz, true);
+				}
+			}
+		} else {
+			distance = this.hitT;
+			if(code == SURFACE) {
+				color = this.waterSurface(ox + dx * distance, oy + dy * distance, oz + dz * distance, dx, dy, dz, this.hitAxis == 1);
+			} else {
+				color = this.shade(ox, oy, oz, dx, dy, dz, FULL);
+			}
+		}
+		if(panes > 0) {
+			color = RayTracer.mix(color, 0xd0e8ee, panes > 3 ? 0.36 : panes * 0.12);
+		}
+		return code == PASS && distance == VIEW ? color : this.fog(color, distance, dx, dy, dz);
+	}
+
+	// how cloudy the cloud layer is above x, z, 0.0 to 1.0
+	method cloudCover(float x, float z) : float {
+		int cx = <int>((x + this.cloudDrift + 65536.0) * 0.125) & 63;
+		int cz = <int>((z + 65536.0) * 0.125) & 63;
+		return this.clouds[cz << 6 | cx] / 255.0;
+	}
+
+	// the sky with the clouds seen from the eye in direction dx, dy, dz
+	method cloudySky(float dx, float dy, float dz) : int {
+		int color = this.sky(dx, dy, dz);
+		float height = CLOUD_HEIGHT - this.eyeY;
+		if(dy * height <= 0.0) {
+			return color;
+		}
+		float t = height / dy;
+		if(t > CLOUDS_TO) {
+			return color;
+		}
+		float cover = this.cloudCover(this.eyeX + dx * t, this.eyeZ + dz * t);
+		if(cover == 0.0) {
+			return color;
+		}
+		float near = t < 400.0 ? 1.0 : (CLOUDS_TO - t) / (CLOUDS_TO - 400.0);
+		return RayTracer.mix(color, height > 0.0 ? 0xf2f6fa : 0xffffff, cover * near * 0.92);
+	}
+
+	// colors fade into the sky's with distance
+	method fog(int color, float distance, float dx, float dy, float dz) : int {
+		if(distance <= FOG_START) {
+			return color;
+		}
+		float f = (distance - FOG_START) / (VIEW - FOG_START);
+		if(f >= 1.0) {
+			return this.sky(dx, dy, dz);
+		}
+		return RayTracer.mix(color, this.sky(dx, dy, dz), f * f * (3.0 - 2.0 * f));
+	}
+
+	// the sky in direction dx, dy, dz: lighter toward the horizon, the sun with a glow around it
+	method sky(float dx, float dy, float dz) : int {
+		int color = this.skyColors[dy <= 0.0 ? 0 : dy >= 1.0 ? 63 : <int>(dy * 63.0)];
+		float c = dx * this.sunX + dy * this.sunY + dz * this.sunZ;
+		if(c > 0.9993) {
+			return 0xfffdf0;
+		}
+		if(c > 0.96) {
+			float g = (c - 0.96) * 25.0;
+			color = RayTracer.mix(color, 0xfff4d6, g * g * g * 0.75);
+		}
+		return color;
+	}
+
+	/*
+		The first block from ox, oy, oz along dx, dy, dz (of length 1)
+		within maxT that stops the ray, by the stop codes for its kind of
+		ray; the ray moves through medium, air or water. Returns the code,
+		PASS if nothing stopped it, and sets hitT, hitIndex, hitAxis (0, 1,
+		2 for the x, y, z side it came in by) and hitBlock. The block the
+		ray starts in does not count.
+	*/
+	method trace(float ox, float oy, float oz, float dx, float dy, float dz, float maxT, char[] stops, int medium) : int {
+		char[] blocks = this.blocks;
+		World world = this.world;
+		int[] tileTop = world.tileTop;
+		this.glassPanes = 0;
+		float ix = dx != 0.0 ? 1.0 / dx : BIG;
+		float iy = dy != 0.0 ? 1.0 / dy : BIG;
+		float iz = dz != 0.0 ? 1.0 / dz : BIG;
+
+		// only the box of the world up to its highest block can stop the ray
+		float t0 = 0.0;
+		float t1 = maxT;
+		int axis = -1;
+		float size = World.SIZE;
+		float roof = world.maxTop;
+		float a;
+		float b;
+		if(dx != 0.0) {
+			a = (dx > 0.0 ? 0.0 - ox : size - ox) * ix;
+			b = (dx > 0.0 ? size - ox : 0.0 - ox) * ix;
+			if(a > t0) {
+				t0 = a;
+				axis = 0;
+			}
+			if(b < t1) {
+				t1 = b;
+			}
+		}
+		if(dz != 0.0) {
+			a = (dz > 0.0 ? 0.0 - oz : size - oz) * iz;
+			b = (dz > 0.0 ? size - oz : 0.0 - oz) * iz;
+			if(a > t0) {
+				t0 = a;
+				axis = 2;
+			}
+			if(b < t1) {
+				t1 = b;
+			}
+		}
+		if(dy != 0.0) {
+			a = (dy > 0.0 ? 0.0 - oy : roof - oy) * iy;
+			b = (dy > 0.0 ? roof - oy : 0.0 - oy) * iy;
+			if(a > t0) {
+				t0 = a;
+				axis = 1;
+			}
+			if(b < t1) {
+				t1 = b;
+			}
+		} else if(oy >= roof) {
+			return PASS;
+		}
+		if(t0 >= t1) {
+			return PASS;
+		}
+		// the block the ray starts in, when it starts inside
+		int skip = t0 == 0.0 ? world.index(<int>ox, <int>oy, <int>oz) : -1;
+
+		int stepX = dx > 0.0 ? 1 : -1;
+		int stepY = dy > 0.0 ? 1 : -1;
+		int stepZ = dz > 0.0 ? 1 : -1;
+		float deltaX = dx != 0.0 ? stepX * ix : BIG;
+		float deltaY = dy != 0.0 ? stepY * iy : BIG;
+		float deltaZ = dz != 0.0 ? stepZ * iz : BIG;
+		int strideX = stepX * World.STRIDE_X;
+		int strideZ = stepZ * World.STRIDE_Z;
+
+		// the walk over the tiles
+		int tx = <int>(ox + dx * t0) >> World.TILE_SHIFT;
+		int tz = <int>(oz + dz * t0) >> World.TILE_SHIFT;
+		tx = tx < 0 ? 0 : tx >= World.TILES ? World.TILES - 1 : tx;
+		tz = tz < 0 ? 0 : tz >= World.TILES ? World.TILES - 1 : tz;
+		float tileX = dx > 0.0 ? ((tx + 1 << World.TILE_SHIFT) - ox) * ix : dx < 0.0 ? ((tx << World.TILE_SHIFT) - ox) * ix : BIG;
+		float tileZ = dz > 0.0 ? ((tz + 1 << World.TILE_SHIFT) - oz) * iz : dz < 0.0 ? ((tz << World.TILE_SHIFT) - oz) * iz : BIG;
+		float tileDeltaX = deltaX * 8.0;
+		float tileDeltaZ = deltaZ * 8.0;
+		float t = t0;
+		while(t < t1) {
+			float exit = tileX < tileZ ? tileX : tileZ;
+			if(exit > t1) {
+				exit = t1;
+			}
+			int top = tileTop[tz * World.TILES + tx];
+			float ya = oy + dy * t;
+			float yb = oy + dy * exit;
+			if(ya < top || yb < top) {
+				// the ray gets below the top of this tile: walk its blocks, from where it comes down to the top
+				float at = t;
+				int entry = axis;
+				if(ya >= top) {
+					at = (top - oy) * iy;
+					entry = 1;
+				}
+				int x0 = tx << World.TILE_SHIFT;
+				int z0 = tz << World.TILE_SHIFT;
+				int x = <int>(ox + dx * at);
+				int z = <int>(oz + dz * at);
+				int y = <int>(oy + dy * at);
+				x = x < x0 ? x0 : x > x0 + 7 ? x0 + 7 : x;
+				z = z < z0 ? z0 : z > z0 + 7 ? z0 + 7 : z;
+				y = y < 0 ? 0 : y >= top ? top - 1 : y;
+				int i = World.PAD + (z << 15 | x << 7 | y);
+				float nextX = dx > 0.0 ? (x + 1 - ox) * ix : dx < 0.0 ? (x - ox) * ix : BIG;
+				float nextY = dy > 0.0 ? (y + 1 - oy) * iy : dy < 0.0 ? (y - oy) * iy : BIG;
+				float nextZ = dz > 0.0 ? (z + 1 - oz) * iz : dz < 0.0 ? (z - oz) * iz : BIG;
+				for(;;) {
+					int block = blocks[i];
+					if(block != medium) {
+						int code = stops[block];
+						if(code != PASS && i != skip) {
+							if(code != CUTOUT || !this.clear(block, i, entry, at, ox, oy, oz, dx, dy, dz)) {
+								this.hitT = at;
+								this.hitIndex = i;
+								this.hitAxis = entry;
+								this.hitBlock = block;
+								return code;
+							}
+							if(block == Block.GLASS) {
+								this.glassPanes++;
+							}
+						}
+					}
+					if(nextX < nextZ) {
+						if(nextX < nextY) {
+							if(nextX >= exit) {
+								break;
+							}
+							at = nextX;
+							nextX += deltaX;
+							i += strideX;
+							entry = 0;
+						} else {
+							if(nextY >= exit) {
+								break;
+							}
+							at = nextY;
+							nextY += deltaY;
+							i += stepY;
+							y += stepY;
+							entry = 1;
+							if(y >= top || y < 0) {
+								break;
+							}
+						}
+					} else if(nextZ < nextY) {
+						if(nextZ >= exit) {
+							break;
+						}
+						at = nextZ;
+						nextZ += deltaZ;
+						i += strideZ;
+						entry = 2;
+					} else {
+						if(nextY >= exit) {
+							break;
+						}
+						at = nextY;
+						nextY += deltaY;
+						i += stepY;
+						y += stepY;
+						entry = 1;
+						if(y >= top || y < 0) {
+							break;
+						}
+					}
+				}
+				if(y < 0) {
+					return PASS;
+				}
+			}
+			// on to the next tile
+			if(tileX < tileZ) {
+				t = tileX;
+				tileX += tileDeltaX;
+				tx += stepX;
+				axis = 0;
+				if(tx < 0 || tx >= World.TILES) {
+					return PASS;
+				}
+			} else {
+				t = tileZ;
+				tileZ += tileDeltaZ;
+				tz += stepZ;
+				axis = 2;
+				if(tz < 0 || tz >= World.TILES) {
+					return PASS;
+				}
+			}
+		}
+		return PASS;
+	}
+
+	// whether the texel of a leaves or glass block where the ray enters it at t is clear
+	method clear(int block, int i, int axis, float t, float ox, float oy, float oz, float dx, float dy, float dz) : int {
+		int face = axis * 2 + ((axis == 0 ? dx : axis == 1 ? dy : dz) > 0.0 ? 0 : 1);
+		int texel = this.texelAt(block, i, face, ox + dx * t, oy + dy * t, oz + dz * t);
+		return this.texels[texel] == Textures.CLEAR;
+	}
+
+	// the index in Textures.texels of the texel of a block's side at a point on it
+	method texelAt(int block, int i, int face, float hx, float hy, float hz) : int {
+		int local = i - World.PAD;
+		float fu;
+		float fv;
+		if(face < 2) {
+			fu = hz - (local >> 15);
+			fv = hy - (local & 127);
+		} else if(face < 4) {
+			fu = hx - (local >> 7 & 255);
+			fv = hz - (local >> 15);
+		} else {
+			fu = hx - (local >> 7 & 255);
+			fv = hy - (local & 127);
+		}
+		int u = <int>(fu * 16.0);
+		int v = <int>(fv * 16.0);
+		u = u < 0 ? 0 : u > 15 ? 15 : u;
+		v = v < 0 ? 0 : v > 15 ? 15 : v;
+		if(face < 2 || face >= 4) {
+			v = 15 - v;
+		}
+		return this.faceTexture[block * 6 + face] << 8 | v << 4 | u;
+	}
+
+	/*
+		The color of the block the last trace() hit, seen along the ray
+		from ox, oy, oz: its texel, lit by the sky with ambient occlusion
+		and by the sun with a shadow ray, as quality allows; the target
+		block is outlined and shows its cracks.
+	*/
+	method shade(float ox, float oy, float oz, float dx, float dy, float dz, int quality) : int {
+		int i = this.hitIndex;
+		int block = this.hitBlock;
+		int axis = this.hitAxis;
+		float t = this.hitT;
+		if(axis < 0) {
+			axis = 1;
+		}
+		int face = axis * 2 + ((axis == 0 ? dx : axis == 1 ? dy : dz) > 0.0 ? 0 : 1);
+		float hx = ox + dx * t;
+		float hy = oy + dy * t;
+		float hz = oz + dz * t;
+
+		int local = i - World.PAD;
+		float fu;
+		float fv;
+		if(face < 2) {
+			fu = hz - (local >> 15);
+			fv = hy - (local & 127);
+		} else if(face < 4) {
+			fu = hx - (local >> 7 & 255);
+			fv = hz - (local >> 15);
+		} else {
+			fu = hx - (local >> 7 & 255);
+			fv = hy - (local & 127);
+		}
+		fu = fu < 0.0 ? 0.0 : fu > 0.999 ? 0.999 : fu;
+		fv = fv < 0.0 ? 0.0 : fv > 0.999 ? 0.999 : fv;
+		int u = <int>(fu * 16.0);
+		int v = <int>(fv * 16.0);
+		if(face < 2 || face >= 4) {
+			v = 15 - v;
+		}
+		int texel = v << 4 | u;
+		int albedo = this.texels[this.faceTexture[block * 6 + face] << 8 | texel];
+
+		float occlusion = 1.0;
+		if(quality != PLAIN) {
+			occlusion = this.occlusion(i, face, fu, fv);
+		}
+		float sun = this.faceSun[face];
+		if(sun > 0.0) {
+			if(quality == FULL && t < SHADOWS_TO) {
+				// a shadow ray from just in front of the side to the sun
+				int front = this.faceFront[face];
+				float sx = hx + (front == World.STRIDE_X ? 0.001 : front == -World.STRIDE_X ? -0.001 : 0.0);
+				float sy = hy + (front == 1 ? 0.001 : front == -1 ? -0.001 : 0.0);
+				float sz = hz + (front == World.STRIDE_Z ? 0.001 : front == -World.STRIDE_Z ? -0.001 : 0.0);
+				int j = this.pixel;
+				if(this.trace(sx, sy, sz, this.jitterX[j], this.jitterY[j], this.jitterZ[j], SHADOW_REACH, this.shadowStops, Block.AIR) != PASS) {
+					sun = 0.0;
+				} else {
+					// the shadow of the cloud the sun shines through
+					float up = (CLOUD_HEIGHT - hy) / this.sunY;
+					sun *= 1.0 - 0.55 * this.cloudCover(hx + this.sunX * up, hz + this.sunZ * up);
+				}
+			} else if(quality == OCCLUDED) {
+				sun *= 0.6;
+			}
+		} else {
+			sun = 0.0;
+		}
+		float sky = this.faceSky[face] * (0.3 + 0.7 * occlusion);
+		sun *= 0.55 + 0.45 * occlusion;
+		float red = sky * 0.5 + sun * 0.78;
+		float green = sky * 0.56 + sun * 0.73;
+		float blue = sky * 0.67 + sun * 0.62;
+		if(i == this.targetIndex) {
+			if(fu < 0.045 || fu > 0.955 || fv < 0.045 || fv > 0.955) {
+				red *= 0.25;
+				green *= 0.25;
+				blue *= 0.25;
+			} else if(this.crackStage > 0) {
+				int crack = Textures.cracks[(15 - <int>(fv * 16.0)) << 4 | u];
+				if(crack > 0 && crack <= this.crackStage) {
+					red *= 0.35;
+					green *= 0.35;
+					blue *= 0.35;
+				}
+			}
+		}
+		int r = <int>((albedo >> 16 & 255) * red);
+		int g = <int>((albedo >> 8 & 255) * green);
+		int b = <int>((albedo & 255) * blue);
+		return (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
+	}
+
+	/*
+		Ambient occlusion at a point fu, fv of a side: each corner of the
+		side is darker for each of the two blocks beside it and the one
+		diagonal to it, in front of the side, that would keep sky light out,
+		like the smooth lighting of Minecraft; in between the corners it is
+		blended. 1.0 is open sky.
+	*/
+	method occlusion(int i, int face, float fu, float fv) : float {
+		int key = i << 3 | face;
+		if(key != this.occlusionKey) {
+			char[] blocks = this.blocks;
+			char[] occluder = this.occluder;
+			int front = i + this.faceFront[face];
+			int du = this.faceAcrossU[face];
+			int dv = this.faceAcrossV[face];
+			int u0 = occluder[blocks[front - du]];
+			int u1 = occluder[blocks[front + du]];
+			int v0 = occluder[blocks[front - dv]];
+			int v1 = occluder[blocks[front + dv]];
+			this.occlusion00 = u0 && v0 ? 0.0 : (3 - u0 - v0 - occluder[blocks[front - du - dv]]) / 3.0;
+			this.occlusion10 = u1 && v0 ? 0.0 : (3 - u1 - v0 - occluder[blocks[front + du - dv]]) / 3.0;
+			this.occlusion01 = u0 && v1 ? 0.0 : (3 - u0 - v1 - occluder[blocks[front - du + dv]]) / 3.0;
+			this.occlusion11 = u1 && v1 ? 0.0 : (3 - u1 - v1 - occluder[blocks[front + du + dv]]) / 3.0;
+			this.occlusionKey = key;
+		}
+		float bottom = this.occlusion00 + (this.occlusion10 - this.occlusion00) * fu;
+		float top = this.occlusion01 + (this.occlusion11 - this.occlusion01) * fu;
+		return bottom + (top - bottom) * fv;
+	}
+
+	/*
+		Water seen from above at hx, hy, hz along dx, dy, dz: the waves tilt
+		the surface (only the top of water, when waves), a reflected ray
+		finds the sky or the shore, a ray on into the water the bottom, faded
+		with depth, and Fresnel's law mixes them: more reflection at
+		grazing angles. Rays that miss the bottom see deep water.
+	*/
+	method waterSurface(float hx, float hy, float hz, float dx, float dy, float dz, int waves) : int {
+		float nx = 0.0;
+		float nz = 0.0;
+		if(waves) {
+			float[] sine = this.sine;
+			float phase = this.wavePhase;
+			nx = sine[<int>((hx * 1.7 + hz * 0.6 + phase) * 162.97) & 1023] * 0.045 +
+			     sine[<int>((hx * 4.1 - hz * 2.3 + phase * 1.9) * 162.97) & 1023] * 0.02;
+			nz = sine[<int>((hz * 1.9 - hx * 0.5 + phase * 1.3) * 162.97) & 1023] * 0.045 +
+			     sine[<int>((hz * 3.7 + hx * 2.9 + phase * 2.3) * 162.97) & 1023] * 0.02;
+		}
+		float ny = 1.0 - 0.5 * (nx * nx + nz * nz);
+		float cosine = -(dx * nx + dy * ny + dz * nz);
+		if(cosine < 0.02) {
+			cosine = 0.02;
+		}
+		float k = 1.0 - cosine;
+		float k2 = k * k;
+		float fresnel = 0.02 + 0.98 * k2 * k2 * k;
+
+		// the reflection
+		float rx = dx + 2.0 * cosine * nx;
+		float ry = dy + 2.0 * cosine * ny;
+		float rz = dz + 2.0 * cosine * nz;
+		if(ry < 0.02) {
+			ry = 0.02;
+		}
+		float n = this.inverseSqrt(rx * rx + ry * ry + rz * rz);
+		rx *= n;
+		ry *= n;
+		rz *= n;
+		int reflected;
+		if(hx > 0.0 && hx < World.SIZE && hz > 0.0 && hz < World.SIZE &&
+		   this.trace(hx, hy + 0.001, hz, rx, ry, rz, 64.0, this.reflectionStops, Block.AIR) != PASS) {
+			reflected = this.fog(this.shade(hx, hy + 0.001, hz, rx, ry, rz, PLAIN), this.hitT + 24.0, rx, ry, rz);
+		} else {
+			reflected = this.cloudySky(rx, ry, rz);
+		}
+
+		// the bottom, through the water, bent toward straight down
+		int below = DEEP_COLOR;
+		if(hx > 0.0 && hx < World.SIZE && hz > 0.0 && hz < World.SIZE) {
+			float bx = dx * 0.75 + nx;
+			float by = dy;
+			float bz = dz * 0.75 + nz;
+			n = this.inverseSqrt(bx * bx + by * by + bz * bz);
+			bx *= n;
+			by *= n;
+			bz *= n;
+			int code = this.trace(hx, hy - 0.001, hz, bx, by, bz, 24.0, this.waterStops, Block.WATER);
+			if(code == HIT || code == CUTOUT) {
+				float depth = this.hitT;
+				int floor = this.shade(hx, hy - 0.001, hz, bx, by, bz, OCCLUDED);
+				// light fades with the way down and back up
+				float clear = 1.0 / (1.0 + depth * 0.32 + depth * depth * 0.035);
+				below = RayTracer.mix(WATER_COLOR, RayTracer.mix(floor, WATER_COLOR, 0.25), clear);
+			}
+		}
+		return RayTracer.mix(below, reflected, fresnel);
+	}
+
+	// a ray from an eye under water: blocks fade into the water's color quickly, the surface lets the world above through
+	method underwaterRay(float ox, float oy, float oz, float dx, float dy, float dz) : int {
+		int code = this.trace(ox, oy, oz, dx, dy, dz, 40.0, this.waterStops, Block.WATER);
+		float distance = this.hitT;
+		int color = UNDERWATER_COLOR;
+		if(code == PASS) {
+			return UNDERWATER_COLOR;
+		}
+		if(code == SURFACE) {
+			// out through the surface: what is above, darker
+			float sx = ox + dx * distance;
+			float sy = oy + dy * distance;
+			float sz = oz + dz * distance;
+			if(this.trace(sx, sy, sz, dx, dy, dz, VIEW, this.primaryStops, Block.AIR) != PASS && this.hitBlock != Block.WATER) {
+				color = this.shade(sx, sy, sz, dx, dy, dz, OCCLUDED);
+			} else {
+				color = this.cloudySky(dx, dy, dz);
+			}
+			color = RayTracer.mix(color, 0x3c78a0, 0.45);
+		} else {
+			color = this.shade(ox, oy, oz, dx, dy, dz, OCCLUDED);
+		}
+		float fade = 1.0 - 1.0 / (1.0 + distance * 0.11 + distance * distance * 0.012);
+		return RayTracer.mix(color, UNDERWATER_COLOR, 0.15 + 0.85 * fade);
+	}
+}

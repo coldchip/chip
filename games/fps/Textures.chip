@@ -1,584 +1,358 @@
 import Math;
-import Palette;
-import Image;
-import Font;
+import Noise;
 
 /*
-	The wall textures, the floor and ceiling textures (flats) and the skies,
-	all generated when the game starts. Textures are 64 x 64; the wall
-	atlas holds texture t at t * 4096, column by column, and so does the
-	flat atlas.
+	The pictures on the blocks, 16 x 16 texels each, generated when the game
+	starts: there are no image files. All of them are in one int[], texture
+	t at t * 256, row by row from the top, in 0xRRGGBB; CLEAR marks the
+	holes of leaves and the clear part of glass. The cracks of a block
+	being mined are a mask on top.
 */
 class Textures {
-	const int SIZE = 64;
+	const int SIZE = 16;
+	const int CLEAR = -1;
 
-	// walls
-	const int STONE = 1;
-	const int BRICK = 2;
-	const int METAL = 3;
-	const int TECH = 4;
-	const int WOOD = 5;
-	const int ROCK = 6;
-	const int FLESH = 7;
-	const int HAZARD = 8;
-	const int PIPES = 9;
-	const int TILE = 10;
-	const int CONCRETE = 11;
-	const int MARBLE = 12;
-	const int DOOR = 13;
-	const int DOOR_RED = 14;
-	const int DOOR_BLUE = 15;
-	const int DOOR_YELLOW = 16;
-	const int JAMB = 17;
-	const int EXIT = 18;
-	const int EXIT_ON = 19;
-	const int WALLS = 20;
+	const int GRASS_TOP = 0;
+	const int GRASS_SIDE = 1;
+	const int DIRT = 2;
+	const int STONE = 3;
+	const int COBBLESTONE = 4;
+	const int SAND = 5;
+	const int GRAVEL = 6;
+	const int LOG_SIDE = 7;
+	const int LOG_TOP = 8;
+	const int LEAVES = 9;
+	const int PLANKS = 10;
+	const int GLASS = 11;
+	const int BRICK = 12;
+	const int SNOW = 13;
+	const int SNOW_SIDE = 14;
+	const int BEDROCK = 15;
+	const int WATER = 16;
+	const int APPLE = 17;
+	const int COUNT = 18;
 
-	// flats; SLIME and LAVA are the first of FRAMES frames each
-	const int FLOOR_TILE = 0;
-	const int FLOOR_GRATE = 1;
-	const int FLOOR_WOOD = 2;
-	const int FLOOR_DIRT = 3;
-	const int FLOOR_CARPET = 4;
-	const int FLOOR_CONCRETE = 5;
-	const int CEIL_PANEL = 6;
-	const int CEIL_DARK = 7;
-	const int CEIL_ROCK = 8;
-	const int CEIL_LIGHT = 9;
-	const int FLOOR_HELL = 10;
-	const int SLIME = 11;
-	const int FRAMES = 8;
-	const int LAVA = 19;
-	const int FLATS = 27;
-	// not a flat: the ceiling is open to the sky
-	const int SKY = -1;
+	// the mining cracks show in 8 steps
+	const int CRACK_STAGES = 8;
 
-	const int SKY_WIDTH = 512;
-	const int SKY_HEIGHT = 160;
-
-	static char[] walls;
-	static char[] flats;
-	static char[] sky;
-	static char[] hellSky;
+	static int[] texels;
+	// per texel, the step of mining from which it shows a crack, 0 for never
+	static char[] cracks;
 
 	method init() : void {
-		Textures.walls = new char[](WALLS * 4096);
-		for(int t = 1; t < WALLS; t++) {
-			Textures.store(Textures.walls, t, Textures.wall(t));
+		Textures.texels = new int[](COUNT * 256);
+		Textures.grass();
+		Textures.dirt(DIRT);
+		Textures.dirt(GRASS_SIDE);
+		Textures.topping(GRASS_SIDE, 0x5c9a34, 3, 11);
+		Textures.stone();
+		Textures.cobblestone();
+		Textures.speckled(SAND, 0xdbcf9f, 0.06, 0.04, 21);
+		Textures.gravel();
+		Textures.logSide();
+		Textures.logTop();
+		Textures.leaves();
+		Textures.planks();
+		Textures.glass();
+		Textures.brick();
+		Textures.speckled(SNOW, 0xf0f6fc, 0.03, 0.02, 31);
+		for(int i = 0; i < 256; i++) {
+			Textures.texels[SNOW_SIDE * 256 + i] = Textures.texels[STONE * 256 + i];
 		}
-		Textures.flats = new char[](FLATS * 4096);
-		for(int t = 0; t < FLATS; t++) {
-			Textures.store(Textures.flats, t, Textures.flat(t));
-		}
-		Textures.sky = Textures.makeSky(false);
-		Textures.hellSky = Textures.makeSky(true);
+		Textures.topping(SNOW_SIDE, 0xf0f6fc, 4, 33);
+		Textures.speckled(BEDROCK, 0x5a5a5a, 0.5, 0.25, 41);
+		Textures.speckled(WATER, 0x2c5ab4, 0.05, 0.1, 43);
+		Textures.apple();
+		Textures.makeCracks();
 	}
 
-	method store(char[] atlas, int index, Image image) : void {
-		for(int i = 0; i < 4096; i++) {
-			atlas[index * 4096 + i] = image.p[i];
+	// r, g, b from 0.0 to 255.0 in one 0xRRGGBB, clamped
+	method rgb(float r, float g, float b) : int {
+		int ri = <int>(r < 0.0 ? 0.0 : r > 255.0 ? 255.0 : r);
+		int gi = <int>(g < 0.0 ? 0.0 : g > 255.0 ? 255.0 : g);
+		int bi = <int>(b < 0.0 ? 0.0 : b > 255.0 ? 255.0 : b);
+		return ri << 16 | gi << 8 | bi;
+	}
+
+	// a color times brightness
+	method scale(int color, float brightness) : int {
+		return Textures.rgb(((color >> 16) & 255) * brightness, ((color >> 8) & 255) * brightness, (color & 255) * brightness);
+	}
+
+	method set(int texture, int u, int v, int color) : void {
+		Textures.texels[texture * 256 + (v & 15) * 16 + (u & 15)] = color;
+	}
+
+	method get(int texture, int u, int v) : int {
+		return Textures.texels[texture * 256 + (v & 15) * 16 + (u & 15)];
+	}
+
+	// white noise for one texel and smooth noise that tiles every 16 texels
+	method grain(int u, int v, int seed) : float {
+		return Noise.value(u, v, seed);
+	}
+
+	method blotch(int u, int v, int cell, int seed) : float {
+		return Noise.tiled(u, v, cell, 16 / cell, seed);
+	}
+
+	// one color, brighter and darker per texel by up to fine, and in patches by up to coarse
+	method speckled(int texture, int color, float fine, float coarse, int seed) : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float b = 1.0 + (Textures.grain(u, v, seed) - 0.5) * 2.0 * fine + (Textures.blotch(u, v, 4, seed + 1) - 0.5) * 2.0 * coarse;
+				Textures.set(texture, u, v, Textures.scale(color, b));
+			}
 		}
 	}
 
-	method wall(int t) : Image {
-		switch(t) {
-			case STONE:
-				return Textures.blocks(Palette.GRAY, 0.55, 32, 16, 1, 11);
-			case BRICK:
-				return Textures.blocks(Palette.RED, 0.5, 16, 8, 1, 12);
-			case METAL:
-				return Textures.metal(Palette.STEEL, 0.5, 13);
-			case TECH:
-				return Textures.tech();
-			case WOOD:
-				return Textures.planks(Palette.BROWN, 0.55, true, 15);
-			case ROCK:
-				return Textures.rock(Palette.BROWN, 0.45, 16);
-			case FLESH:
-				return Textures.flesh();
-			case HAZARD:
-				return Textures.hazard();
-			case PIPES:
-				return Textures.pipes();
-			case TILE:
-				return Textures.tiles(Palette.BLUE, 0.55, 16, 20);
-			case CONCRETE:
-				return Textures.concrete(Palette.GRAY, 0.6, 21);
-			case MARBLE:
-				return Textures.marble();
-			case DOOR:
-				return Textures.door(-1);
-			case DOOR_RED:
-				return Textures.door(Palette.RED);
-			case DOOR_BLUE:
-				return Textures.door(Palette.BLUE);
-			case DOOR_YELLOW:
-				return Textures.door(Palette.GOLD);
-			case JAMB:
-				return Textures.jamb();
-			case EXIT:
-				return Textures.exit(false);
-			case EXIT_ON:
-				return Textures.exit(true);
+	method grass() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float n = Textures.grain(u, v, 1);
+				float b = 0.82 + n * 0.3 + (Textures.blotch(u, v, 4, 2) - 0.5) * 0.16;
+				int color = n > 0.93 ? 0x79c04a : 0x5c9a34;
+				Textures.set(GRASS_TOP, u, v, Textures.scale(color, b));
+			}
 		}
-		return new Image(64, 64);
 	}
 
-	method flat(int t) : Image {
-		if(t >= SLIME && t < SLIME + FRAMES) {
-			return Textures.liquid(Palette.SLIME, t - SLIME, 31);
+	method dirt(int texture) : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float n = Textures.grain(u, v, 5);
+				float b = 0.84 + n * 0.26 + (Textures.blotch(u, v, 4, 6) - 0.5) * 0.2;
+				int color = n < 0.1 ? 0x6b4a32 : n > 0.94 ? 0x9a7656 : 0x86603f;
+				Textures.set(texture, u, v, Textures.scale(color, b));
+			}
 		}
-		if(t >= LAVA && t < LAVA + FRAMES) {
-			return Textures.liquid(Palette.FIRE, t - LAVA, 32);
-		}
-		switch(t) {
-			case FLOOR_TILE:
-				return Textures.tiles(Palette.TAN, 0.5, 32, 33);
-			case FLOOR_GRATE:
-				return Textures.grate();
-			case FLOOR_WOOD:
-				return Textures.planks(Palette.BROWN, 0.45, false, 34);
-			case FLOOR_DIRT:
-				return Textures.rock(Palette.OLIVE, 0.35, 35);
-			case FLOOR_CARPET:
-				return Textures.carpet();
-			case FLOOR_CONCRETE:
-				return Textures.concrete(Palette.GRAY, 0.45, 36);
-			case CEIL_PANEL:
-				return Textures.ceilingPanel();
-			case CEIL_DARK:
-				return Textures.concrete(Palette.STEEL, 0.25, 37);
-			case CEIL_ROCK:
-				return Textures.rock(Palette.GRAY, 0.3, 38);
-			case CEIL_LIGHT:
-				return Textures.ceilingLight();
-			case FLOOR_HELL:
-				return Textures.blocks(Palette.RED, 0.3, 32, 32, 2, 39);
-		}
-		return new Image(64, 64);
 	}
 
-	// noise from 0.0 to 1.0, tiling every 64 pixels
-	method noise(int x, int y, int cell, int seed) : float {
-		return Noise.fractal(x, y, cell, 64, seed);
+	// grass or snow over the top of a side of dirt, depth texels or a little more, ragged
+	method topping(int texture, int color, int depth, int seed) : void {
+		for(int u = 0; u < 16; u++) {
+			int reach = depth + (Textures.grain(u, 0, seed) > 0.5 ? 1 : 0) + (Textures.grain(u, 1, seed) > 0.8 ? 1 : 0);
+			for(int v = 0; v < reach; v++) {
+				float b = 0.82 + Textures.grain(u, v, seed + 1) * 0.28 - v * 0.03;
+				Textures.set(texture, u, v, Textures.scale(color, b));
+			}
+		}
 	}
 
-	// blocks of w x h in rows, every other row shifted by half a block, with mortar
-	method blocks(int ramp, float bright, int bw, int bh, int mortar, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int y = 0; y < 64; y++) {
-			int row = y / bh;
-			int shift = (row & 1) * (bw / 2);
-			for(int x = 0; x < 64; x++) {
-				int bx = (x + shift) % 64;
-				int column = bx / bw;
-				int lx = bx % bw;
-				int ly = y % bh;
-				float n = Textures.noise(x, y, 16, seed);
-				float tint = Noise.value(column, row, seed) * 0.3;
-				float b = bright * (0.7 + tint + (n - 0.5) * 0.6);
-				if(lx < mortar || ly < mortar) {
-					image.set(x, y, Palette.color(Palette.GRAY, 0.2 + n * 0.1));
-				} else {
-					if(lx == mortar || ly == mortar) {
-						b *= 1.3;
-					} else if(lx == bw - 1 || ly == bh - 1) {
-						b *= 0.7;
+	method stone() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float b = 0.78 + Textures.blotch(u, v, 4, 7) * 0.24 + Textures.grain(u, v, 8) * 0.1;
+				if(Textures.blotch(u, v, 2, 9) > 0.78) {
+					b *= 0.82;
+				}
+				Textures.set(STONE, u, v, Textures.scale(0x7f7f7f, b));
+			}
+		}
+	}
+
+	/*
+		Stones around random points, mortar where two are about as near:
+		a Voronoi diagram that wraps around, so the texture tiles.
+	*/
+	method cobblestone() : void {
+		int points = 9;
+		float[] px = new float[](points);
+		float[] py = new float[](points);
+		for(int i = 0; i < points; i++) {
+			px[i] = (i % 3) * 5.33 + Textures.grain(i, 0, 12) * 4.0;
+			py[i] = (i / 3) * 5.33 + Textures.grain(i, 1, 12) * 4.0;
+		}
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float nearest = 1000.0;
+				float second = 1000.0;
+				int which = 0;
+				for(int i = 0; i < points; i++) {
+					float dx = Math.abs(u + 0.5 - px[i]);
+					float dy = Math.abs(v + 0.5 - py[i]);
+					dx = Math.min(dx, 16.0 - dx);
+					dy = Math.min(dy, 16.0 - dy);
+					float d = Math.sqrt(dx * dx + dy * dy);
+					if(d < nearest) {
+						second = nearest;
+						nearest = d;
+						which = i;
+					} else if(d < second) {
+						second = d;
 					}
-					image.set(x, y, Palette.color(ramp, b));
 				}
+				int color;
+				if(second - nearest < 1.1) {
+					color = Textures.scale(0x4a4a4a, 0.85 + Textures.grain(u, v, 13) * 0.2);
+				} else {
+					float b = 0.8 + Textures.grain(which, 7, 14) * 0.3 + Textures.grain(u, v, 15) * 0.12 - nearest * 0.03;
+					color = Textures.scale(0x8c8c8c, b);
+				}
+				Textures.set(COBBLESTONE, u, v, color);
 			}
 		}
-		return image;
 	}
 
-	method metal(int ramp, float bright, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Textures.noise(x, y, 8, seed);
-				float scratch = Noise.value(x, y / 3, seed) > 0.93 ? 0.15 : 0.0;
-				image.set(x, y, Palette.color(ramp, bright * (0.8 + n * 0.4) + scratch));
+	method gravel() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float pebble = Textures.blotch(u, v, 2, 17);
+				float n = Textures.grain(u, v, 18);
+				int color = pebble > 0.62 ? 0x9a9690 : pebble < 0.32 ? 0x6e655c : 0x82807a;
+				Textures.set(GRAVEL, u, v, Textures.scale(color, 0.85 + n * 0.3));
 			}
 		}
-		// panel seams and rivets
-		for(int i = 0; i < 64; i++) {
-			image.set(i, 0, Palette.color(ramp, 0.15));
-			image.set(i, 31, Palette.color(ramp, 0.2));
-			image.set(i, 32, Palette.color(ramp, 0.75));
-			image.set(0, i, Palette.color(ramp, 0.15));
-			image.set(32, i, Palette.color(ramp, 0.2));
-			image.set(33, i, Palette.color(ramp, 0.7));
-		}
-		for(int px = 0; px < 2; px++) {
-			for(int py = 0; py < 2; py++) {
-				for(int r = 0; r < 4; r++) {
-					int rx = px * 32 + (r & 1) * 22 + 5;
-					int ry = py * 32 + (r >> 1) * 22 + 5;
-					image.ball(rx + 0.5, ry + 0.5, 1.8, 1.8, ramp, 0.9);
-				}
-			}
-		}
-		return image;
 	}
 
-	method tech() : Image {
-		Image image = Textures.metal(Palette.STEEL, 0.3, 17);
-		// a screen with lines of text
-		image.rect(8, 8, 48, 22, Palette.color(Palette.GRAY, 0.08));
-		for(int line = 0; line < 4; line++) {
-			int length = 10 + <int>(Noise.value(line, 3, 17) * 30);
-			for(int x = 0; x < length; x += 1) {
-				if(Noise.value(x, line, 18) > 0.3) {
-					image.set(11 + x, 11 + line * 5, Palette.color(Palette.PLASMA, 0.55));
-					image.set(11 + x, 12 + line * 5, Palette.color(Palette.PLASMA, 0.35));
-				}
-			}
-		}
-		// buttons and lights
-		for(int i = 0; i < 6; i++) {
-			int ramp = i % 3 == 0 ? Palette.FIRE : i % 3 == 1 ? Palette.SLIME : Palette.LIGHT;
-			image.ellipse(11 + i * 8, 40, 2.2, 2.2, Palette.color(ramp, 0.7));
-			image.set(10 + i * 8, 39, Palette.color(ramp, 1.0));
-		}
-		// vents
-		for(int y = 47; y < 60; y += 3) {
-			image.rect(8, y, 48, 1, Palette.color(Palette.GRAY, 0.06));
-		}
-		return image;
-	}
-
-	method planks(int ramp, float bright, int vertical, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				int across = vertical ? x : y;
-				int along = vertical ? y : x;
-				int plank = across / 16;
-				float grain = Noise.smooth(across * 4.0 + plank * 17.0, along * 0.25, 4, 256, seed);
-				float b = bright * (0.75 + grain * 0.5 + Noise.value(plank, 1, seed) * 0.2);
-				if(across % 16 == 0) {
-					b = 0.12;
-				} else if(across % 16 == 1) {
-					b *= 1.2;
-				}
-				// knots and nails
-				int ends = (along + plank * 23) % 64;
-				if(ends == 0) {
-					b = 0.15;
-				}
-				if((ends == 3 || ends == 60) && (across % 16 == 4 || across % 16 == 12)) {
-					image.set(x, y, Palette.color(Palette.STEEL, 0.6));
-					continue;
-				}
-				image.set(x, y, Palette.color(ramp, b));
-			}
-		}
-		return image;
-	}
-
-	method rock(int ramp, float bright, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Textures.noise(x, y, 32, seed);
-				float m = Textures.noise(x, y, 8, seed + 7);
-				float b = bright * (0.5 + n * 0.9);
-				// cracks where the noise crosses the middle
-				if(Math.abs(m - 0.5) < 0.025) {
-					b *= 0.45;
-				}
-				image.set(x, y, Palette.color(n > 0.62 ? Palette.GRAY : ramp, b));
-			}
-		}
-		return image;
-	}
-
-	method flesh() : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Textures.noise(x, y, 16, 22);
-				float vein = Math.abs(Textures.noise(x, y, 32, 23) - 0.5);
-				int ramp = Palette.RED;
-				float b = 0.3 + n * 0.45;
-				if(vein < 0.03) {
-					ramp = Palette.PURPLE;
-					b = 0.35;
-				} else if(n > 0.66) {
-					ramp = Palette.SKIN;
-					b = n * 0.6;
-				}
-				image.set(x, y, Palette.color(ramp, b));
-			}
-		}
-		// an eye
-		image.ball(40.0, 22.0, 6.0, 4.0, Palette.TAN, 0.9);
-		image.ellipse(40.0, 22.0, 2.0, 2.5, Palette.color(Palette.FIRE, 0.6));
-		image.ellipse(40.0, 22.0, 0.8, 1.6, Palette.color(Palette.GRAY, 0.02));
-		return image;
-	}
-
-	method hazard() : Image {
-		Image image = Textures.metal(Palette.STEEL, 0.4, 24);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 40; y < 58; y++) {
-				int stripe = ((x + y) / 8) & 1;
-				image.set(x, y, stripe ? Palette.color(Palette.GOLD, 0.8) : Palette.color(Palette.GRAY, 0.12));
-			}
-			image.set(x, 39, Palette.color(Palette.GRAY, 0.05));
-			image.set(x, 58, Palette.color(Palette.GRAY, 0.05));
-		}
-		return image;
-	}
-
-	method pipes() : Image {
-		Image image = new Image(64, 64);
-		image.fill(Palette.color(Palette.GRAY, 0.12));
-		int[] widths = new int[](4);
-		widths[0] = 12;
-		widths[1] = 8;
-		widths[2] = 14;
-		widths[3] = 10;
-		int x = 2;
-		for(int i = 0; i < 4; i++) {
-			int ramp = i == 2 ? Palette.OLIVE : Palette.STEEL;
-			image.tube(x, 0, widths[i], 64, ramp, 0.75);
-			// brackets
-			for(int y = 10; y < 64; y += 26) {
-				image.tube(x - 1, y + i * 3, widths[i] + 2, 4, Palette.GRAY, 0.5);
-			}
-			x += widths[i] + 4;
-		}
-		return image;
-	}
-
-	method tiles(int ramp, float bright, int size, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				int lx = x % size;
-				int ly = y % size;
-				float n = Textures.noise(x, y, 8, seed);
-				float b = bright * (0.85 + n * 0.3 + Noise.value(x / size, y / size, seed) * 0.15);
-				if(lx == 0 || ly == 0) {
-					image.set(x, y, Palette.color(Palette.GRAY, 0.3));
-					continue;
-				}
-				if(lx == 1 || ly == 1) {
-					b *= 1.25;
-				} else if(lx == size - 1 || ly == size - 1) {
+	// bark in streaks along the log
+	method logSide() : void {
+		for(int u = 0; u < 16; u++) {
+			float streak = Textures.grain(u, 0, 19);
+			for(int v = 0; v < 16; v++) {
+				float n = Textures.grain(u, v / 3, 20) * 0.5 + streak * 0.5;
+				float b = 0.7 + n * 0.45;
+				if(n < 0.3) {
 					b *= 0.75;
 				}
-				image.set(x, y, Palette.color(ramp, b));
+				Textures.set(LOG_SIDE, u, v, Textures.scale(0x6b5033, b));
 			}
 		}
-		return image;
 	}
 
-	method concrete(int ramp, float bright, int seed) : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Textures.noise(x, y, 16, seed);
-				float stain = Textures.noise(x, y, 32, seed + 5);
-				float b = bright * (0.75 + n * 0.4) - (stain > 0.65 ? 0.12 : 0.0);
-				if(Noise.value(x, y, seed) > 0.97) {
-					b *= 0.6;
+	// the rings of a cut log, bark around them
+	method logTop() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float dx = u - 7.5;
+				float dy = v - 7.5;
+				float r = Math.sqrt(dx * dx + dy * dy);
+				int color;
+				if(r > 6.9 || u == 0 || v == 0 || u == 15 || v == 15) {
+					color = Textures.scale(0x6b5033, 0.8 + Textures.grain(u, v, 22) * 0.3);
+				} else {
+					int ring = <int>(r * 1.25 + Textures.grain(u, v, 23) * 0.6) % 2;
+					color = Textures.scale(ring == 0 ? 0xb8955c : 0x9c7a48, 0.92 + Textures.grain(u, v, 24) * 0.12);
 				}
-				image.set(x, y, Palette.color(ramp, b));
+				Textures.set(LOG_TOP, u, v, color);
 			}
 		}
-		return image;
 	}
 
-	method marble() : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Textures.noise(x, y, 16, 25);
-				float vein = Math.abs(Math.sin((x + y * 0.5 + n * 40.0) * 0.2));
-				int ramp = vein < 0.15 ? Palette.OLIVE : Palette.GREEN;
-				image.set(x, y, Palette.color(ramp, vein < 0.15 ? 0.25 : 0.3 + n * 0.25));
-			}
-		}
-		for(int i = 0; i < 64; i++) {
-			image.set(i, 0, Palette.color(Palette.GOLD, 0.5));
-			image.set(i, 1, Palette.color(Palette.GOLD, 0.8));
-			image.set(i, 62, Palette.color(Palette.GOLD, 0.8));
-			image.set(i, 63, Palette.color(Palette.GOLD, 0.4));
-		}
-		return image;
-	}
-
-	// a door; key doors have a band of the key's color
-	method door(int key) : Image {
-		Image image = Textures.metal(Palette.STEEL, 0.45, 26);
-		for(int y = 0; y < 64; y++) {
-			for(int x = 0; x < 64; x++) {
-				if(y % 16 == 0) {
-					image.set(x, y, Palette.color(Palette.STEEL, 0.2));
-				} else if(y % 16 == 1) {
-					image.set(x, y, Palette.color(Palette.STEEL, 0.7));
+	// leaves with holes the light and the view go through
+	method leaves() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float n = Textures.grain(u, v, 25);
+				float clump = Textures.blotch(u, v, 4, 26);
+				if(n < 0.16 + (1.0 - clump) * 0.2) {
+					Textures.set(LEAVES, u, v, CLEAR);
+				} else {
+					float b = 0.7 + clump * 0.35 + Textures.grain(u, v, 27) * 0.2;
+					Textures.set(LEAVES, u, v, Textures.scale(0x3d7a26, b));
 				}
 			}
 		}
-		// the handle side
-		image.box(52, 4, 9, 56, Palette.STEEL, 0.55);
-		image.box(54, 26, 5, 12, Palette.GRAY, 0.3);
-		if(key >= 0) {
-			image.box(4, 24, 44, 16, key, 0.7);
-			// a key card symbol
-			image.box(18, 27, 16, 10, Palette.GRAY, 0.85);
-			image.rect(20, 29, 6, 6, Palette.color(key, 0.6));
-		} else {
-			image.box(8, 26, 36, 12, Palette.STEEL, 0.3);
-		}
-		return image;
 	}
 
-	method jamb() : Image {
-		Image image = Textures.metal(Palette.STEEL, 0.35, 27);
-		for(int x = 20; x < 44; x++) {
-			for(int y = 0; y < 64; y++) {
-				int stripe = ((x + y) / 6) & 1;
-				image.set(x, y, stripe ? Palette.color(Palette.GOLD, 0.7) : Palette.color(Palette.GRAY, 0.1));
+	// four boards with grain, each with a joint somewhere along it
+	method planks() : void {
+		for(int v = 0; v < 16; v++) {
+			int board = v / 4;
+			int joint = <int>(Textures.grain(board, 0, 28) * 16.0);
+			for(int u = 0; u < 16; u++) {
+				float b = 0.9 + Textures.grain(board, u / 4, 29) * 0.12 + (Textures.grain(u, v, 30) - 0.5) * 0.12;
+				if(v % 4 == 3) {
+					b *= 0.66;
+				} else if(u == joint) {
+					b *= 0.72;
+				} else if(v % 4 == 0) {
+					b *= 1.07;
+				}
+				Textures.set(PLANKS, u, v, Textures.scale(0xa8844e, b));
 			}
 		}
-		return image;
 	}
 
-	method exit(int on) : Image {
-		Image image = Textures.metal(Palette.STEEL, 0.35, 28);
-		image.rect(10, 6, 44, 14, Palette.color(Palette.GRAY, 0.06));
-		Textures.letters(image, 20, 9, "EXIT", on ? Palette.SLIME : Palette.FIRE);
-		// the switch
-		image.box(24, 28, 16, 28, Palette.GRAY, 0.4);
-		image.box(28, on ? 32 : 42, 8, 10, Palette.STEEL, 0.8);
-		image.ellipse(32.0, 59.0, 2.5, 2.5, Palette.color(on ? Palette.SLIME : Palette.FIRE, 0.8));
-		return image;
+	// a light frame, clear inside but for a few streaks of reflection
+	method glass() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				int color = CLEAR;
+				if(u == 0 || v == 0 || u == 15 || v == 15) {
+					color = (u + v) % 15 == 0 ? 0xb4c8cc : 0xdceef2;
+				} else if((u == v + 3 && u < 8) || (u == v + 4 && u < 7) || (u + 2 == v && u > 9)) {
+					color = 0xf4fcff;
+				}
+				Textures.set(GLASS, u, v, color);
+			}
+		}
 	}
 
-	// text in an image, in the 5 x 7 font
-	method letters(Image image, int x, int y, char[] text, int ramp) : void {
-		for(int i = 0; i < text.count; i++) {
-			int glyph = (text[i] - 32) * Font.HEIGHT;
-			for(int row = 0; row < Font.HEIGHT; row++) {
-				for(int column = 0; column < 5; column++) {
-					if((Font.rows[glyph + row] >> (4 - column)) & 1) {
-						image.set(x + i * Font.WIDTH + column, y + row, Palette.color(ramp, 0.9 - row * 0.05));
+	// bricks of 8 x 4 in rows shifted by half a brick, in light mortar
+	method brick() : void {
+		for(int v = 0; v < 16; v++) {
+			int row = v / 4;
+			int shift = (row & 1) * 4;
+			for(int u = 0; u < 16; u++) {
+				int column = ((u + shift) & 15) / 8;
+				int color;
+				if(v % 4 == 3 || (u + shift) % 8 == 7) {
+					color = Textures.scale(0xb4aca0, 0.9 + Textures.grain(u, v, 34) * 0.15);
+				} else {
+					float b = 0.82 + Textures.grain(column, row, 35) * 0.25 + Textures.grain(u, v, 36) * 0.12;
+					color = Textures.scale(0x96483a, b);
+				}
+				Textures.set(BRICK, u, v, color);
+			}
+		}
+	}
+
+	// an apple for the inventory: shaded red, a stem and a leaf
+	method apple() : void {
+		for(int v = 0; v < 16; v++) {
+			for(int u = 0; u < 16; u++) {
+				float dx = (u + 0.5 - 8.0) / 5.6;
+				float dy = (v + 0.5 - 9.5) / 5.2;
+				int color = CLEAR;
+				if(dx * dx + dy * dy <= 1.0) {
+					float light = 1.05 - (dx + dy) * 0.3;
+					if((dx + 0.35) * (dx + 0.35) + (dy + 0.45) * (dy + 0.45) < 0.05) {
+						light = 1.6;
 					}
+					color = Textures.scale(0xc81e1e, light);
+				}
+				Textures.set(APPLE, u, v, color);
+			}
+		}
+		Textures.set(APPLE, 8, 2, 0x5a3c1e);
+		Textures.set(APPLE, 8, 3, 0x5a3c1e);
+		Textures.set(APPLE, 7, 4, 0x5a3c1e);
+		Textures.set(APPLE, 9, 2, 0x4c9a2c);
+		Textures.set(APPLE, 10, 2, 0x4c9a2c);
+		Textures.set(APPLE, 10, 1, 0x62b438);
+	}
+
+	// cracks spreading from the middle: the farther out a texel, the later it cracks
+	method makeCracks() : void {
+		Textures.cracks = new char[](256);
+		for(int line = 0; line < 7; line++) {
+			float angle = line * 0.9 + Textures.grain(line, 0, 37) * 0.8;
+			float x = 7.5;
+			float y = 7.5;
+			for(int step = 0; step < 12; step++) {
+				angle += (Textures.grain(line, step, 38) - 0.5) * 1.2;
+				x += Math.cos(angle) * 0.9;
+				y += Math.sin(angle) * 0.9;
+				if(x < 0.0 || y < 0.0 || x >= 16.0 || y >= 16.0) {
+					break;
+				}
+				int at = <int>y * 16 + <int>x;
+				int stage = 1 + step * CRACK_STAGES / 12;
+				if(Textures.cracks[at] == 0 || Textures.cracks[at] > stage) {
+					Textures.cracks[at] = <char>stage;
 				}
 			}
 		}
-	}
-
-	method grate() : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				int lx = x % 8;
-				int ly = y % 8;
-				float n = Textures.noise(x, y, 8, 29);
-				if(lx < 2 || ly < 2) {
-					image.set(x, y, Palette.color(Palette.STEEL, 0.4 + n * 0.25 + (lx == 0 || ly == 0 ? 0.1 : 0.0)));
-				} else {
-					image.set(x, y, Palette.color(Palette.GRAY, 0.06 + n * 0.06));
-				}
-			}
-		}
-		return image;
-	}
-
-	method carpet() : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float n = Noise.value(x, y, 30);
-				int dx = x < 32 ? x : 63 - x;
-				int dy = y < 32 ? y : 63 - y;
-				int edge = dx < dy ? dx : dy;
-				int ramp = Palette.RED;
-				float b = 0.35 + n * 0.1;
-				if(edge >= 3 && edge <= 5) {
-					ramp = Palette.GOLD;
-					b = 0.55 + n * 0.1;
-				} else if((dx + dy) % 12 == 0 && edge > 8) {
-					ramp = Palette.GOLD;
-					b = 0.4;
-				}
-				image.set(x, y, Palette.color(ramp, b));
-			}
-		}
-		return image;
-	}
-
-	method ceilingPanel() : Image {
-		Image image = Textures.tiles(Palette.STEEL, 0.35, 32, 40);
-		// a light in one of the four panels
-		image.rect(38, 38, 20, 20, Palette.color(Palette.LIGHT, 0.85));
-		image.rect(40, 40, 16, 16, Palette.color(Palette.LIGHT, 1.0));
-		return image;
-	}
-
-	method ceilingLight() : Image {
-		Image image = new Image(64, 64);
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				int dx = x < 32 ? x : 63 - x;
-				int dy = y < 32 ? y : 63 - y;
-				int edge = dx < dy ? dx : dy;
-				if(edge < 4) {
-					image.set(x, y, Palette.color(Palette.STEEL, 0.3 + edge * 0.08));
-				} else {
-					image.set(x, y, Palette.color(Palette.LIGHT, 0.75 + (edge % 8 == 0 ? -0.2 : 0.2)));
-				}
-			}
-		}
-		return image;
-	}
-
-	// slime or lava, frame f of FRAMES, flowing slowly
-	method liquid(int ramp, int f, int seed) : Image {
-		Image image = new Image(64, 64);
-		float phase = f * 6.2831853 / FRAMES;
-		for(int x = 0; x < 64; x++) {
-			for(int y = 0; y < 64; y++) {
-				float wx = x + Math.sin(phase + y * 0.19) * 3.0;
-				float wy = y + Math.cos(phase + x * 0.17) * 3.0;
-				float n = Noise.fractal(wx + 64.0, wy + 64.0, 16, 64, seed);
-				image.set(x, y, Palette.color(ramp, 0.18 + n * 0.55));
-			}
-		}
-		return image;
-	}
-
-	// a sky all around: SKY_WIDTH columns of SKY_HEIGHT pixels, the horizon at the bottom
-	method makeSky(int hell) : char[] {
-		char[] sky = new char[](SKY_WIDTH * SKY_HEIGHT);
-		for(int x = 0; x < SKY_WIDTH; x++) {
-			float ridge = 0.0;
-			for(int cell = 64; cell >= 8; cell /= 2) {
-				ridge += Noise.smooth(x, 0.0, cell, SKY_WIDTH, 41 + cell) * cell / 64.0;
-			}
-			int mountain = SKY_HEIGHT - 10 - <int>(ridge * 24.0);
-			for(int y = 0; y < SKY_HEIGHT; y++) {
-				float t = <float>y / SKY_HEIGHT;
-				int c;
-				if(y >= mountain) {
-					float n = Noise.value(x, y, 44);
-					c = Palette.color(hell ? Palette.RED : Palette.BLUE, 0.1 + (y - mountain) * 0.004 + n * 0.04);
-				} else if(hell) {
-					float cloud = Noise.fractal(x * 0.5, y, 32, SKY_WIDTH / 2, 45);
-					c = Palette.color(t > 0.6 || cloud > 0.6 ? Palette.FIRE : Palette.RED, 0.15 + t * 0.4 + cloud * 0.25);
-				} else {
-					float cloud = Noise.fractal(x * 0.5, y * 1.5, 32, SKY_WIDTH / 2, 46);
-					int ramp = t > 0.72 ? Palette.ORANGE : t > 0.5 ? Palette.PURPLE : Palette.BLUE;
-					c = Palette.color(ramp, 0.15 + t * 0.45 + (cloud > 0.58 ? 0.15 : 0.0));
-				}
-				sky[x * SKY_HEIGHT + y] = <char>c;
-			}
-		}
-		return sky;
 	}
 }
