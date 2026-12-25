@@ -59,7 +59,7 @@ typedef struct frame_t {
 } frame_t;
 
 static bool is_register(char letter) {
-	return letter == 'd' || letter == 'r' || letter == 'b' || letter == 'o';
+	return letter == 'd' || letter == 'r' || letter == 'b';
 }
 
 static bool translate(chip_program_t *program, uint32_t m, vm_method_t *out) {
@@ -389,21 +389,6 @@ dispatch:
 			/* objects and arrays */
 			CASE(OP_NEW)
 				chip_rt_new(program->classes[insn->b].nfields, insn->b, &R(insn->a));
-			NEXT;
-			CASE(OP_NEWLOCAL) {
-				/* the header takes the last 8 bytes of register c and register c + 1, the fields follow */
-				uint32_t  nfields = program->classes[insn->b].nfields;
-				object_t *object  = (object_t *)((char *)&R(insn->c) + 8);
-				R(insn->c).i  = 0;
-				object->next  = NULL;
-				object->count = nfields;
-				object->kind  = RT_KIND_OBJECT;
-				object->marked = 0;
-				object->class = insn->b;
-				memset(object->slots, 0, sizeof(slot_t) * nfields);
-				R(insn->a).ref    = object;
-				R(insn->a).is_ref = 1;
-			}
 			NEXT;
 			CASE(OP_GETFIELD) {
 				slot_t *object = &R(insn->b);

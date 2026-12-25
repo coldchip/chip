@@ -15,7 +15,6 @@ import String;
 	    s   static field            y   syscall number
 	    a   array kind              t   a switch's table of targets
 	    b   the first register of a call's arguments, where its result comes back
-	    o   the first of the registers that hold an object in the frame
 */
 class Opcode {
 	// constants and moves
@@ -71,26 +70,22 @@ class Opcode {
 	const int RET = 46;
 	// objects and arrays
 	const int NEW = 47;
-	const int NEWLOCAL = 48;
-	const int GETFIELD = 49;
-	const int PUTFIELD = 50;
-	const int GETSTATIC = 51;
-	const int PUTSTATIC = 52;
-	const int NEWARRAY = 53;
-	const int ALOAD = 54;
-	const int ASTORE = 55;
-	const int BALOAD = 56;
-	const int BASTORE = 57;
-	const int ALEN = 58;
-	const int INSTANCEOF = 59;
-	const int CHECKCAST = 60;
-	const int COUNT = 61;
+	const int GETFIELD = 48;
+	const int PUTFIELD = 49;
+	const int GETSTATIC = 50;
+	const int PUTSTATIC = 51;
+	const int NEWARRAY = 52;
+	const int ALOAD = 53;
+	const int ASTORE = 54;
+	const int BALOAD = 55;
+	const int BASTORE = 56;
+	const int ALEN = 57;
+	const int INSTANCEOF = 58;
+	const int CHECKCAST = 59;
+	const int COUNT = 60;
 
 	const int ARRAY_BYTES = 0;
 	const int ARRAY_SLOTS = 1;
-
-	// registers of an object that newlocal keeps in the frame, before its fields
-	const int LOCAL_HEADER = 2;
 
 	method format(int op) : char[] {
 		switch(op) {
@@ -120,8 +115,6 @@ class Opcode {
 				return "r";
 			case NEW:
 				return "dc";
-			case NEWLOCAL:
-				return "dco";
 			case GETFIELD:
 				return "drf";
 			case INSTANCEOF:
@@ -144,7 +137,7 @@ class Opcode {
 
 	// the mnemonics in opcode order
 	method mnemonics() : char[] {
-		return "li mv ldstr add sub mul div rem and or xor sll sra addi andi ori xori slli srai neg seq sne slt sle fadd fsub fmul fdiv frem fneg feq flt fle i2f f2i j beq bne blt bge beqz bnez switch call callvirt syscall ret new newlocal getfield putfield getstatic putstatic newarray aload astore baload bastore alen instanceof checkcast";
+		return "li mv ldstr add sub mul div rem and or xor sll sra addi andi ori xori slli srai neg seq sne slt sle fadd fsub fmul fdiv frem fneg feq flt fle i2f f2i j beq bne blt bge beqz bnez switch call callvirt syscall ret new getfield putfield getstatic putstatic newarray aload astore baload bastore alen instanceof checkcast";
 	}
 
 	// the instruction with that mnemonic, -1 if there is none

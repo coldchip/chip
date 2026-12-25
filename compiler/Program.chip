@@ -28,7 +28,7 @@ class ProgramClass {
 	are little-endian u32s, instruction operands signed LEB128.
 */
 class Program {
-	const int VERSION = 4;
+	const int VERSION = 5;
 	const int NONE = 0xffffffff;
 
 	Vector<ProgramMethod> methods;    // the first is the entry, Main.main()

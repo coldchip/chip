@@ -24,7 +24,6 @@
 	    a   array kind (ARRAY_BYTES or ARRAY_SLOTS)
 	    b   the first register of a call's arguments: 'this' and the
 	        parameters in b, b + 1, ...; the result comes back in b
-	    o   the first of the registers that hold an object in the frame
 	    t   a jump table: a count n, the default target, then n targets
 
 	A call makes the callee's frame start at register b of the caller's,
@@ -70,7 +69,7 @@
 
 #define CHIP_MAGIC        "\x7f" "CHIP\0\0\0"
 #define CHIP_MAGIC_SIZE   8
-#define CHIP_VERSION      4
+#define CHIP_VERSION      5
 
 #define CHIP_MAX_REGS     65535
 #define CHIP_MAX_FIELDS   65535
@@ -145,7 +144,6 @@
 	DEFINE_OP(OP_RET,        "ret",        "r") \
 	/* objects and arrays */ \
 	DEFINE_OP(OP_NEW,        "new",        "dc") \
-	DEFINE_OP(OP_NEWLOCAL,   "newlocal",   "dco")   /* d = a new object of class c kept in this frame, from register o on */ \
 	DEFINE_OP(OP_GETFIELD,   "getfield",   "drf")   /* d = r.f */ \
 	DEFINE_OP(OP_PUTFIELD,   "putfield",   "rrf")   /* r2.f = r1 */ \
 	DEFINE_OP(OP_GETSTATIC,  "getstatic",  "ds") \
@@ -173,12 +171,6 @@ typedef enum {
 */
 #define ARRAY_BYTES 0
 #define ARRAY_SLOTS 1
-
-/*
-	An object that newlocal puts in the frame takes 2 registers for its
-	header, then one per field.
-*/
-#define CHIP_LOCAL_HEADER 2
 
 /*
 	DEFINE_SYSCALL(number, name, argument count, runtime function). The
@@ -302,7 +294,6 @@ typedef struct chip_registers_t {
 	int64_t   writes[CHIP_MAX_OPERANDS];   /* the 'd' operands, a call's b */
 	int       nwrites;
 	int64_t   args, nargs;                 /* a call's arguments: registers args .. args + nargs - 1 */
-	int64_t   object, nobject;             /* newlocal: the registers of the object */
 	int64_t   clobbered;                   /* a call: the registers from here on are overwritten, else -1 */
 } chip_registers_t;
 

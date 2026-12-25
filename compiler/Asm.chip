@@ -193,8 +193,6 @@ class Asm {
 				return "a field";
 			case 's':
 				return "a static field";
-			case 'o':
-				return "the registers of an object";
 		}
 		return "a jump table";
 	}

@@ -10,9 +10,6 @@
 #                                first line: // expect: <text>
 #   tests/errors/runtime/*.chip  must compile, then stop with the message in the
 #                                first line, on the interpreter and natively
-#   tests/escape                 the methods named local... keep their objects in the
-#                                frame (newlocal), those named heap... have one on the
-#                                heap (new)
 #   tests/math/Reference.java    prints tests/math/expected.txt from Java's StrictMath,
 #                                which libchip/Math.chip must match bit for bit
 #   tests/minicraft/script.txt   games/minicraft plays it without a window and must
@@ -199,24 +196,6 @@ if $CHIPC games/fps/Main.chip -o "$BUILD/fps.bin" > "$BUILD/compile.txt" 2>&1; t
 else
 	fail "fps" "does not compile"
 	sed 's/^/        /' "$BUILD/compile.txt" | head -5
-fi
-
-echo "escape analysis"
-if $CHIPC tests/escape/Main.chip -o "$BUILD/escape.bin" > /dev/null 2>&1 && $CHIP disasm "$BUILD/escape.bin" > "$BUILD/escape.txt"; then
-	# each method's name, then its allocations: "Main.localLoop(int) newlocal"
-	awk '/^(entry )?method/ { name = $0; sub(/^.*method #[0-9]+ /, "", name); sub(/  \(params.*/, "", name) }
-	     / new  | newlocal / { print name, $2 }' "$BUILD/escape.txt" > "$BUILD/allocations.txt"
-	wrong=$(grep '^Main\.local.* new$' "$BUILD/allocations.txt" | cut -d' ' -f1)
-	for method in $(grep -o '^Main\.heap[^ ]*' "$BUILD/allocations.txt" | sort -u); do
-		grep -qF "$method new" "$BUILD/allocations.txt" || wrong="$wrong $method"
-	done
-	if [ -n "$(grep -o '^Main\.local[^ ]*' "$BUILD/allocations.txt")" ] && [ -z "$wrong" ]; then
-		pass "objects that cannot escape are kept in the frame"
-	else
-		fail "objects that cannot escape are kept in the frame" "wrong for $wrong"
-	fi
-else
-	fail "escape analysis" "tests/escape does not compile"
 fi
 
 echo "unoptimized"

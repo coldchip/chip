@@ -93,11 +93,6 @@ class Flow {
 					if(instruction.op != Opcode.SYSCALL) {
 						this.clobbers[i] = r + 1;
 					}
-				case 'o':
-					int size = Opcode.LOCAL_HEADER + this.classes.get(instruction.args[1]).nfields;
-					for(int a = 0; a < size; a++) {
-						write(r + a);
-					}
 			}
 		}
 	}

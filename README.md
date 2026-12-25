@@ -448,7 +448,7 @@ A["Lexer (Lexer.chip)"]
 B["Parser (Parser.chip, Loader.chip)"]
 C["Checker (Checker.chip, Type.chip, Scope.chip)"]
 D["Code Generation (CodeGen.chip)"]
-E["Code Optimizer (Optimizer.chip, Inliner.chip, Escape.chip)"]
+E["Code Optimizer (Optimizer.chip, Inliner.chip)"]
 F["Bytecode file (Program.chip)"]
 V["Verifier (bytecode.c)"]
 I["Interpreter (interpreter.c)"]
@@ -470,7 +470,6 @@ The compiler is in `compiler/`, written in Chip; the rest is in `src/`, written 
 - **Checker**: resolves names, types and overloads, checks every expression, gives each variable a register of its method's frame and inserts the implicit conversions.
 - **Code generation**: walks the tree and emits instructions with symbolic labels. Conditions compile to jumps (`&&`, `||` and `!` need no 0/1 values). Only methods reachable from `Main.main()` are generated.
 - **Code optimizer**: jump threading, removal of unreachable code and of jumps to the next instruction, branches over a jump turned into the opposite branch, inlining of methods of up to 4 instructions, copy propagation and removal of instructions whose result nothing reads. Methods that inlining leaves without a call are dropped. A runtime error in inlined code names the method it was inlined into.
-- **Escape analysis**: an object that cannot outlive the method creating it is kept in the method's frame instead of on the heap (`newlocal` instead of `new`), see below.
 - **Verifier**: before a program runs or is compiled natively, every method is checked: operands are in range, jumps land on instructions, calls have their arguments inside the frame, and every register is written before it is read on every path.
 - **Interpreter**: runs the verified bytecode.
 - **Native compiler**: translates each method to x86-64 assembly (see below).
@@ -478,7 +477,7 @@ The compiler is in `compiler/`, written in Chip; the rest is in `src/`, written 
 
 ## Bytecode
 
-The bytecode is for a register machine, modeled on RISC-V and kept as small: 61 instructions. Arithmetic takes registers or a register and an immediate (`add d, a, b`, `addi d, a, 5`), branches compare two registers (`blt a, b, L`) or one with zero (`beqz a, L`), and only loads and stores touch objects. There is no zero register and no separate float registers: a register holds an int, a float or a reference, like a local variable.
+The bytecode is for a register machine, modeled on RISC-V and kept as small: 60 instructions. Arithmetic takes registers or a register and an immediate (`add d, a, b`, `addi d, a, 5`), branches compare two registers (`blt a, b, L`) or one with zero (`beqz a, L`), and only loads and stores touch objects. There is no zero register and no separate float registers: a register holds an int, a float or a reference, like a local variable.
 
 An instruction is an opcode byte followed by its operands, each a signed LEB128 number, so small operands take one byte and there is no limit on register numbers or immediates. Jump targets are byte offsets in the method. The file holds a method table (name, code range, parameter count, frame size in registers, virtual slot), the string constants, the class table, then the code; `src/bytecode.h` describes the layout and every instruction.
 
@@ -491,7 +490,7 @@ Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag tell
 | comparisons | `seq sne slt sle d, a, b` (1 or 0; `a > b` is `slt d, b, a`) |
 | floats | `fadd fsub fmul fdiv frem d, a, b`, `fneg d, a`, `feq flt fle d, a, b`, `i2f`, `f2i` |
 | control | `j L`, `beq bne blt bge a, b, L`, `beqz bnez a, L`, `switch a, table`, `call b, method`, `callvirt b, method`, `syscall b, n`, `ret a` |
-| objects | `new d, class`, `newlocal d, class, first`, `getfield d, o, n`, `putfield v, o, n`, `getstatic d, n`, `putstatic v, n`, `instanceof d, o, class`, `checkcast o, class` |
+| objects | `new d, class`, `getfield d, o, n`, `putfield v, o, n`, `getstatic d, n`, `putstatic v, n`, `instanceof d, o, class`, `checkcast o, class` |
 | arrays | `newarray d, length, kind`, `aload d, a, i`, `astore v, a, i`, `baload`, `bastore` (char[]), `alen d, a` |
 
 Conversions that need no instruction of their own are immediates: `andi d, a, 255` makes a char, `xori d, a, -1` is `~a` and `addi d, a, 0` turns a reference into its address.
@@ -499,14 +498,6 @@ Conversions that need no instruction of their own are immediates: `andi d, a, 25
 The class table lists every class with its parent, field count and vtable, depth first, so the classes extending a class come right after it and `instanceof` is one range check of the object's class index. Methods that a subclass overrides get a slot in the vtable; `callvirt` calls the method in the slot of the object's class, other calls are direct. Static fields are slots of their own, roots for the garbage collector.
 
 The garbage collector scans every slot below the highest frame end so far, which each method raises when it starts. So a register is a root from the moment it is first written, and frames never have to be cleared: a dead register still holds a value the collector kept alive.
-
-## Escape analysis
-
-`new` allocates an object on the heap, for the garbage collector to free. When the optimizer can prove that an object cannot outlive the method that creates it, the method keeps it in its own frame instead: `newlocal d, class, o` puts the object's header in registers `o` and `o + 1` and its fields in the registers after them, and `d` refers to it like to any object. That costs no allocation and no collection, and the collector scans the fields like any other register.
-
-The registers go right after the local variables, below every call's arguments, so calls leave them alone. An object escapes when a register that may hold it is stored in a field, an array element or a static field, returned by a method that is not void, or passed to a virtual call, a syscall or a parameter that escapes; whether a parameter escapes is found the same way in the method it belongs to, when an object first reaches it. Moves copy the object to other registers, and anything else that reads it, like `getfield`, a comparison or a branch, leaves it in place. A `new` in a loop reuses its registers in every round, so it only stays in the frame if the object of the round before is dead by then.
-
-Inlining helps: a small constructor and getters inlined into the method that makes the object are no calls the object has to be passed to. `tests/escape` checks both outcomes. In the games, most objects live on in fields and lists, so it is mainly the strings built for messages that stay in frames: 351 of the 3,155 objects the fps game makes in 2,000 ticks of its autopilot (`--test "1G 2000A"`). In `chipc`, 137 of the 307 `new` sites become `newlocal`.
 
 ## Native compiler
 
@@ -563,7 +554,7 @@ Against the stack machine Chip had before (commit 76c96dc), the games run less t
 | `Asm.chip` | the instructions of `asm` expressions |
 | `Code.chip` | instructions with symbolic labels, the code of a method |
 | `CodeGen.chip` | bytecode generation |
-| `Optimizer.chip`, `Flow.chip`, `Inliner.chip`, `Escape.chip` | the optimizer, liveness, inlining, escape analysis |
+| `Optimizer.chip`, `Flow.chip`, `Inliner.chip` | the optimizer, liveness, inlining |
 | `Program.chip`, `Opcode.chip` | assembly, the file format, the instruction set |
 
 It is written in ordinary Chip with the standard library: `Vector<T>` and `Map<T>` for lists and tables, constants for node kinds and opcodes, `switch` for dispatching on them. Files, arguments and the environment come from `File` and `System`.

@@ -252,9 +252,6 @@ static void find_live_registers(void) {
 			for(int n = 0; n < use.nwrites; n++) {
 				put_in_set(in, use.writes[n], false);
 			}
-			for(int64_t r = use.object; r < use.object + use.nobject; r++) {
-				put_in_set(in, r, false);
-			}
 			for(int n = 0; n < use.nreads; n++) {
 				put_in_set(in, use.reads[n], true);
 			}
@@ -279,7 +276,6 @@ static bool writes_reference(const chip_insn_t *insn) {
 			return !int_regs[insn->arg[1]];
 		case OP_LDSTR:
 		case OP_NEW:
-		case OP_NEWLOCAL:
 		case OP_NEWARRAY:
 		case OP_GETFIELD:
 		case OP_GETSTATIC:
@@ -326,10 +322,6 @@ static bool find_int_registers(void) {
 					changed = true;
 				}
 				references = references || reference;
-			}
-			for(int64_t r = use.object; r < use.object + use.nobject; r++) {
-				int_regs[r] = false;
-				references = true;
 			}
 		}
 	}
@@ -837,22 +829,6 @@ static void call(int64_t base, const char *target) {
 	emit("popq %%rbx");
 }
 
-/* an object kept in the frame: its header in registers o and o + 1, then its fields */
-static void new_local(int64_t d, int64_t class, int64_t o) {
-	uint32_t nfields = program->classes[class].nfields;
-	emit("xorps %%xmm0, %%xmm0");
-	emit("movups %%xmm0, %s", value_of(o));
-	emit("movq $%u, %s", nfields, value_of(o + 1));
-	emit("movl $0, %" PRId64 "(%%rbx)", offset_of(o + 1) + 8);
-	emit("movl $%" PRId64 ", %" PRId64 "(%%rbx)", class, offset_of(o + 1) + 12);
-	for(uint32_t f = 0; f < nfields; f++) {
-		emit("movups %%xmm0, %s", value_of(o + CHIP_LOCAL_HEADER + f));
-	}
-	emit("leaq %" PRId64 "(%%rbx), %%rax", offset_of(o) + 8);
-	emit("movq %%rax, %s", value_of(d));
-	emit("movb $1, %s", tag_of(d));
-}
-
 static void compile_insn(chip_insn_t *insn) {
 	opcode_t op = insn->op;
 	int64_t  a  = insn->arg[0];
@@ -977,9 +953,6 @@ static void compile_insn(chip_insn_t *insn) {
 			load_imm(b, "%rsi", "%esi");
 			emit("leaq %s, %%rdx", value_of(a));
 			emit("call chip_rt_new");
-		break;
-		case OP_NEWLOCAL:
-			new_local(a, b, c);
 		break;
 		/*
 			Field and array accesses go through the pointer without a null
@@ -1123,7 +1096,7 @@ static void describe(chip_insn_t *insn) {
 	for(int n = 0; format[n]; n++) {
 		fputs(n ? ", " : " ", out);
 		switch(format[n]) {
-			case 'd': case 'r': case 'b': case 'o': fprintf(out, "r%" PRId64, insn->arg[n]); break;
+			case 'd': case 'r': case 'b': fprintf(out, "r%" PRId64, insn->arg[n]); break;
 			case 'l': fprintf(out, "L%04x", code.insns[insn->target].addr); break;
 			case 't': fprintf(out, "%u targets", insn->ntable - 1); break;
 			default:  fprintf(out, "%" PRId64, insn->arg[n]); break;

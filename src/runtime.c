@@ -211,12 +211,8 @@ void chip_rt_string(const char *data, int64_t length, slot_t *dest) {
 	mark & sweep garbage collector
 
 	The roots are the static fields and the slots in [stack base, stack
-	top): every frame's registers. The header of an object that newlocal
-	keeps in a frame has a 0 where its registers' tags are, so it never
-	looks like a reference. Such a local object is not marked: its fields
-	are slots of the stack, which are roots anyway, and a register of a
-	frame that has returned can still point to where it was. Marking uses
-	an explicit stack so long linked lists can not overflow the C stack.
+	top): every frame's registers. Marking uses an explicit stack so long
+	linked lists can not overflow the C stack.
 */
 
 static object_t **mark_stack          = NULL;
@@ -245,8 +241,7 @@ static void mark_push(object_t *object) {
 
 static void mark_slots(slot_t *begin, slot_t *end) {
 	for(slot_t *slot = begin; slot < end; slot++) {
-		if(slot->is_ref && slot->ref &&
-		   ((slot_t *)slot->ref < chip_rt_stack_base || (slot_t *)slot->ref >= chip_rt_stack_limit)) {
+		if(slot->is_ref && slot->ref) {
 			mark_push(slot->ref);
 		}
 	}

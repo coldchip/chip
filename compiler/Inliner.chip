@@ -51,7 +51,7 @@ class Inliner {
 		Instruction copied = new Instruction(instruction.op, instruction.args[0], instruction.args[1], instruction.args[2]);
 		char[] format = Opcode.format(instruction.op);
 		for(int n = 0; n < format.count; n++) {
-			if(format[n] == 'd' || format[n] == 'r' || format[n] == 'b' || format[n] == 'o') {
+			if(format[n] == 'd' || format[n] == 'r' || format[n] == 'b') {
 				copied.args[n] += shift;
 			}
 		}

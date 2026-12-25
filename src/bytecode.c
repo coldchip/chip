@@ -97,11 +97,6 @@ void chip_insn_registers(const chip_program_t *program, const chip_insn_t *insn,
 				}
 			}
 			break;
-			case 'o': {
-				use->object  = insn->arg[n];
-				use->nobject = CHIP_LOCAL_HEADER + program->classes[insn->arg[1]].nfields;
-			}
-			break;
 			default:
 			break;
 		}
@@ -152,9 +147,6 @@ static const char *check_initialized(const chip_program_t *program, const chip_m
 		}
 		for(int w = 0; w < use.nwrites; w++) {
 			set_bit(out, use.writes[w], true);
-		}
-		for(int64_t r = use.object; r < use.object + use.nobject; r++) {
-			set_bit(out, r, true);
 		}
 
 		/* the successors: the next instruction, the jump target, the table */
@@ -359,17 +351,11 @@ bool chip_method_decode(chip_program_t *program, uint32_t index, chip_code_t *ou
 			}
 		}
 
-		/* the operands that depend on others: the registers of a call, the frame space of a local object */
+		/* the registers a call uses depend on the method or syscall it calls */
 		/* a call's frame starts above the caller's, which the checks for stack overflow need */
 		if(!problem && (insn->op == OP_CALL || insn->op == OP_CALLVIRT || insn->op == OP_SYSCALL)) {
 			if(insn->arg[0] < (insn->op == OP_SYSCALL ? 0 : 1) || insn->arg[0] + call_registers(program, insn) > nregs) {
 				problem = "call arguments outside the frame";
-			}
-		}
-		if(!problem && insn->op == OP_NEWLOCAL) {
-			int64_t first = insn->arg[2];
-			if(first < method->nparams || first + CHIP_LOCAL_HEADER + program->classes[insn->arg[1]].nfields > nregs) {
-				problem = "local object outside the frame";
 			}
 		}
 		if(problem) {
@@ -664,7 +650,7 @@ static void print_insn(FILE *out, chip_program_t *program, chip_code_t *code, ch
 		}
 		int64_t value = insn->arg[n++];
 		switch(*f) {
-			case 'd': case 'r': case 'b': case 'o':
+			case 'd': case 'r': case 'b':
 				fprintf(out, "r%" PRId64, value);
 			break;
 			case 'l':
