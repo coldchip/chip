@@ -72,6 +72,48 @@ class Main {
 			kept += link.payload[199];
 		}
 		Console.writeln(kept);
+		Console.writeln(keep(make(42)));
 		Console.writeln("done");
+	}
+
+	method make(int value) : Link {
+		Link link = new Link();
+		link.value = value;
+		return link;
+	}
+
+	/*
+		The casts read link as a number, and it is passed on as a
+		reference: native code has to keep it one for the collector while
+		it lives across the calls.
+	*/
+	method keep(Link link) : int {
+		int sum = 0;
+		for(int i = 0; i < 3; i++) {
+			for(int j = 0; j < 100; j++) {
+				sum += <int>link - <int>link;
+			}
+			churn();
+			sum += valueOf(link);
+		}
+		return sum;
+	}
+
+	method valueOf(Link link) : int {
+		churn();
+		int value = link.value;
+		if(value < 0) {
+			value = -value;
+		}
+		return value;
+	}
+
+	// collects, then makes Links that would take the place of one freed too early
+	method churn() : void {
+		GC.collect();
+		for(int i = 0; i < 1000; i++) {
+			Link other = new Link();
+			other.value = 7;
+		}
 	}
 }
