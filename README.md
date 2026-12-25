@@ -448,7 +448,7 @@ A["Lexer (Lexer.chip)"]
 B["Parser (Parser.chip, Loader.chip)"]
 C["Checker (Checker.chip, Type.chip, Scope.chip)"]
 D["Code Generation (CodeGen.chip)"]
-E["Code Optimizer (Optimizer.chip)"]
+E["Code Optimizer (Optimizer.chip, Inliner.chip, Escape.chip)"]
 F["Bytecode file (Program.chip)"]
 V["Verifier (bytecode.c)"]
 I["Interpreter (interpreter.c)"]
@@ -467,7 +467,7 @@ The compiler is in `compiler/`, written in Chip; the rest is in `src/`, written 
 
 - **Lexer**: turns the source into tokens and decodes escapes.
 - **Parser**: recursive descent, one method per precedence level. Imports are parsed into the same tree.
-- **Checker**: resolves names, types and overloads, checks every expression, gives each variable a slot in its method's frame and inserts the implicit conversions.
+- **Checker**: resolves names, types and overloads, checks every expression, gives each variable a register of its method's frame and inserts the implicit conversions.
 - **Code generation**: walks the tree and emits instructions with symbolic labels. Conditions compile to jumps (`&&`, `||` and `!` need no 0/1 values). Only methods reachable from `Main.main()` are generated.
 - **Code optimizer**: jump threading, removal of unreachable code and of jumps to the next instruction, branches over a jump turned into the opposite branch, inlining of methods of up to 4 instructions, copy propagation and removal of instructions whose result nothing reads. Methods that inlining leaves without a call are dropped. A runtime error in inlined code names the method it was inlined into.
 - **Escape analysis**: an object that cannot outlive the method creating it is kept in the method's frame instead of on the heap (`newlocal` instead of `new`), see below.
@@ -491,7 +491,7 @@ Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag tell
 | comparisons | `seq sne slt sle d, a, b` (1 or 0; `a > b` is `slt d, b, a`) |
 | floats | `fadd fsub fmul fdiv frem d, a, b`, `fneg d, a`, `feq flt fle d, a, b`, `i2f`, `f2i` |
 | control | `j L`, `beq bne blt bge a, b, L`, `beqz bnez a, L`, `switch a, table`, `call b, method`, `callvirt b, method`, `syscall b, n`, `ret a` |
-| objects | `new d, class`, `getfield d, o, n`, `putfield v, o, n`, `getstatic d, n`, `putstatic v, n`, `instanceof d, o, class`, `checkcast o, class` |
+| objects | `new d, class`, `newlocal d, class, first`, `getfield d, o, n`, `putfield v, o, n`, `getstatic d, n`, `putstatic v, n`, `instanceof d, o, class`, `checkcast o, class` |
 | arrays | `newarray d, length, kind`, `aload d, a, i`, `astore v, a, i`, `baload`, `bastore` (char[]), `alen d, a` |
 
 Conversions that need no instruction of their own are immediates: `andi d, a, 255` makes a char, `xori d, a, -1` is `~a` and `addi d, a, 0` turns a reference into its address.
@@ -521,37 +521,36 @@ The output is small: the runtime is compiled for size with each function in its 
 | Program | Bytecode | Executable |
 |---|---|---|
 | `tests/fib` | 1.3 KB | 9 KB |
-| `tests/objects` | 3.4 KB | 12.8 KB |
-| `tests/md5` | 7.1 KB | 23.6 KB |
-| `games/minicraft` | 94 KB | 206 KB |
+| `tests/objects` | 3.1 KB | 12.9 KB |
+| `tests/md5` | 6.9 KB | 23.4 KB |
+| `games/minicraft` | 91 KB | 206 KB |
+| `games/fps` | 115 KB | 266 KB |
 
 A C "hello world" linked the same way is 5 KB.
 
 ## Performance
 
-Against the stack machine Chip had before, the register machine runs about half as many instructions, and programs run faster on the interpreter and natively (best of three runs, in seconds):
+Against the stack machine Chip had before (commit 76c96dc), the games run less than half as many instructions on the register machine with the optimizer, and they run faster on the interpreter and natively. Best of five runs, in seconds:
 
 | | stack | registers |
 |---|---|---|
-| `tests/fps` script, interpreter | 4.08 | 2.37 |
-| `tests/fps` script, native | 0.75 | 0.56 |
-| `tests/minicraft` script, interpreter | 3.13 | 1.97 |
+| `tests/fps` script, interpreter | 4.05 | 2.11 |
+| `tests/fps` script, native | 0.74 | 0.52 |
+| `tests/minicraft` script, interpreter | 3.13 | 1.91 |
 | `tests/minicraft` script, native | 0.61 | 0.51 |
-| `chipc` compiling itself, interpreter | 0.28 | 0.22 |
-| `chipc` compiling itself, native | 0.12 | 0.11 |
 
 | Instructions executed | stack | registers |
 |---|---|---|
-| `chipc` compiling itself | 101.5 M | 61.0 M |
-| `games/fps --test "1G 2000A"` | 1,720.9 M | 867.7 M |
-| `tests/minicraft` script | 2,197.4 M | 1,134.6 M |
-| `tests/math` | 120.1 M | 65.8 M |
+| `games/fps --test "1G 2000A"` | 1,720.9 M | 750.9 M |
+| `tests/minicraft` script | 2,197.4 M | 1,098.0 M |
+| `tests/math` | 120.1 M | 17.1 M |
+| `chipc` compiling the compiler of 76c96dc | 101.5 M | 86.0 M, 51.2 M with `-O0` |
 
-Register code takes more bytes than stack code, about 20% for the games, as most instructions name three registers.
+`tests/math` mostly gains from `Math.bits` and `Math.fromBits`, which are one `asm` instruction each now. `chipc` itself does more work than before, as it optimizes: compiling the compiler of 76c96dc takes it 0.29 s on the interpreter instead of 0.25 s (0.19 s with `-O0`). Register code takes about 20% more bytes than stack code, as most instructions name three registers, but the native executables of the games are smaller.
 
 # Self-hosting
 
-`compiler/` is the compiler, `chipc`: about 4,400 lines of Chip.
+`compiler/` is the compiler, `chipc`: about 6,100 lines of Chip.
 
 | File | |
 |---|---|
@@ -578,7 +577,7 @@ chip run chipc.bin compiler/Main.chip -o stage3.bin                   and again:
 chip-native chipc.bin -o chipc                                        natively
 ```
 
-Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.22 s on the interpreter and 0.11 s natively.
+Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.37 s on the interpreter and 0.19 s natively.
 
 `chipc` does not print bytecode; use `chip disasm` on its output. It does not verify its output either, the interpreter and `chip-native` do that when they load it.
 
