@@ -9,9 +9,7 @@ RTFLAGS  = -Os -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-parameter \
            -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables \
            -fno-unwind-tables -fno-stack-protector -fno-ident -fno-plt
 
-COMPILER_SRC = src/main.c src/chip.c src/list.c src/tokenize.c src/parse.c src/parse_expr.c \
-               src/type.c src/varscope.c src/semantic.c src/codegen.c src/optimize.c \
-               src/bytecode.c src/interpreter.c src/runtime.c src/runtime_math.c src/runtime_window.c
+VM_SRC       = src/main.c src/chip.c src/bytecode.c src/interpreter.c src/runtime.c src/runtime_math.c src/runtime_window.c
 NATIVE_SRC   = src/native.c src/chip.c src/bytecode.c
 RUNTIME_SRC  = src/runtime.c src/runtime_math.c src/runtime_window.c src/runtime_native.c
 
@@ -22,9 +20,9 @@ FPS_SOURCES  = $(wildcard games/fps/*.chip) $(wildcard libchip/*.chip)
 
 all: chip chip-native libchiprt.a chipc
 
-# compiler and interpreter
-chip: $(COMPILER_SRC) $(HEADERS)
-	$(CC) $(CFLAGS) $(COMPILER_SRC) -o $@ $(LDLIBS)
+# the virtual machine: interpreter and disassembler
+chip: $(VM_SRC) $(HEADERS)
+	$(CC) $(CFLAGS) $(VM_SRC) -o $@ $(LDLIBS)
 
 # bytecode to x86-64 native compiler
 chip-native: $(NATIVE_SRC) $(HEADERS)
@@ -39,25 +37,34 @@ libchiprt.a: $(patsubst src/%.c,build/rt/%.o,$(RUNTIME_SRC))
 	rm -f $@
 	$(AR) rcs $@ $^
 
-# chipc, the compiler written in Chip: built by the C compiler, then natively
-chipc.bin: chip $(CHIP_SOURCES)
-	./chip compile compiler/Main.chip -o $@
+# chipc, the compiler, written in Chip. The seed, bootstrap/chipc.bin, is
+# chipc as an earlier version compiled it: it compiles the sources to
+# stage 1, which compiles them again to chipc.bin, compiled by itself.
+build/stage1.bin: chip bootstrap/chipc.bin $(CHIP_SOURCES)
+	@mkdir -p build
+	./chip run bootstrap/chipc.bin compiler/Main.chip -o $@
+
+chipc.bin: build/stage1.bin
+	./chip run build/stage1.bin compiler/Main.chip -o $@
 
 chipc: chipc.bin chip-native libchiprt.a
 	./chip-native chipc.bin -o $@
 
-# chipc compiles itself twice, every stage must produce the same bytecode
+# chipc compiled by itself compiles itself to the same bytecode
 bootstrap: chipc.bin
 	@mkdir -p build/bootstrap
-	./chip run chipc.bin compiler/Main.chip -o build/bootstrap/stage2.bin
-	./chip run build/bootstrap/stage2.bin compiler/Main.chip -o build/bootstrap/stage3.bin
-	cmp chipc.bin build/bootstrap/stage2.bin
-	cmp build/bootstrap/stage2.bin build/bootstrap/stage3.bin
-	@echo "bootstrap ok: chipc compiles itself to the same bytecode as chip compile"
+	./chip run chipc.bin compiler/Main.chip -o build/bootstrap/stage3.bin
+	cmp chipc.bin build/bootstrap/stage3.bin
+	@echo "bootstrap ok: chipc compiles itself to the same bytecode"
+
+# makes the current chipc the seed, for when the compiler starts using a
+# language feature the seed does not know or the bytecode format changes
+seed: bootstrap
+	cp chipc.bin bootstrap/chipc.bin
 
 # Minicraft, ported from Java: make minicraft, then run games/minicraft/minicraft
-games/minicraft/minicraft.bin: chip $(GAME_SOURCES)
-	./chip compile games/minicraft/Main.chip -o $@
+games/minicraft/minicraft.bin: chipc $(GAME_SOURCES)
+	./chipc games/minicraft/Main.chip -o $@
 
 games/minicraft/minicraft: games/minicraft/minicraft.bin chip-native libchiprt.a
 	./chip-native games/minicraft/minicraft.bin -o $@
@@ -65,8 +72,8 @@ games/minicraft/minicraft: games/minicraft/minicraft.bin chip-native libchiprt.a
 minicraft: games/minicraft/minicraft
 
 # Outpost 9, a first person shooter: make fps, then run games/fps/fps
-games/fps/fps.bin: chip $(FPS_SOURCES)
-	./chip compile games/fps/Main.chip -o $@
+games/fps/fps.bin: chipc $(FPS_SOURCES)
+	./chipc games/fps/Main.chip -o $@
 
 games/fps/fps: games/fps/fps.bin chip-native libchiprt.a
 	./chip-native games/fps/fps.bin -o $@
@@ -80,4 +87,4 @@ clean:
 	rm -rf chip chip-native libchiprt.a chipc chipc.bin build a.out a.native games/minicraft/minicraft games/minicraft/minicraft.bin \
 	      games/fps/fps games/fps/fps.bin
 
-.PHONY: all bootstrap minicraft fps test clean
+.PHONY: all bootstrap seed minicraft fps test clean

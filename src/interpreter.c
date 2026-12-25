@@ -45,7 +45,7 @@ typedef struct decoded_t {
 		} \
 	} while(0)
 
-int interpreter_run(chip_program_t *program, int argc, char **argv) {
+static int run(chip_program_t *program, int argc, char **argv) {
 	decoded_t *decoded = xcalloc(program->nmethods, sizeof(decoded_t));
 
 	for(uint32_t m = 0; m < program->nmethods; m++) {
@@ -451,7 +451,7 @@ int interpreter(const char *path, int argc, char **argv) {
 		return 1;
 	}
 
-	int status = interpreter_run(&program, argc, argv);
+	int status = run(&program, argc, argv);
 	chip_program_free(&program);
 	return status;
 }

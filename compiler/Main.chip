@@ -10,13 +10,11 @@ import Type;
 import Errors;
 
 /*
-	chipc, the Chip compiler written in Chip.
+	chipc, the Chip compiler, written in Chip. It compiles itself, starting
+	from the seed in bootstrap/ (see the Makefile):
 
-	It compiles a program to the same bytecode as "chip compile", byte for
-	byte, so it can compile itself:
-
-	    chip compile compiler/Main.chip -o chipc.bin      the C compiler builds chipc
-	    chip run chipc.bin compiler/Main.chip -o chipc2   chipc builds itself
+	    chip run bootstrap/chipc.bin compiler/Main.chip -o stage1.bin
+	    chip run stage1.bin compiler/Main.chip -o chipc.bin
 */
 class Main {
 	method usage() : void {

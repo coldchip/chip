@@ -38,44 +38,10 @@ char *xstrdup(const char *s) {
 	return memcpy(xmalloc(length), s, length);
 }
 
-char *read_file(const char *path) {
-	FILE *fp = fopen(path, "rb");
-	if(!fp) {
-		return NULL;
-	}
-
-	size_t  capacity = 4096;
-	size_t  length   = 0;
-	char   *data     = xmalloc(capacity);
-	size_t  n;
-
-	while((n = fread(data + length, 1, capacity - length - 1, fp)) > 0) {
-		length += n;
-		if(capacity - length - 1 == 0) {
-			capacity *= 2;
-			data = xrealloc(data, capacity);
-		}
-	}
-
-	bool failed = ferror(fp);
-	fclose(fp);
-
-	if(failed) {
-		free(data);
-		return NULL;
-	}
-
-	data[length] = '\0';
-	return data;
-}
-
-void chip_error(const char *file, int line, const char *format, ...) {
+void chip_error(const char *format, ...) {
 	va_list args;
 
 	fflush(stdout);
-	if(file) {
-		fprintf(stderr, "%s:%d: ", file, line);
-	}
 	fprintf(stderr, "error: ");
 
 	va_start(args, format);

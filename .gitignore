@@ -1,9 +1,9 @@
-chip
-chip-native
-chipc
-chipc.bin
-libchiprt.a
-build/
+/chip
+/chip-native
+/chipc
+/chipc.bin
+/libchiprt.a
+/build/
 a.out
 a.native
 *.o

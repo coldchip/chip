@@ -3,10 +3,7 @@
 
 #include "bytecode.h"
 
-/* runs a verified program with the given arguments, returns the process exit status */
-int               interpreter_run(chip_program_t *program, int argc, char **argv);
-
-/* loads, verifies and runs a program file */
+/* loads, verifies and runs a program file with the given arguments, returns the process exit status */
 int               interpreter(const char *path, int argc, char **argv);
 
 #endif

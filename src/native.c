@@ -32,7 +32,7 @@
 	Null references, division by zero and stack overflow are not tested by
 	the generated code; the resulting hardware faults are turned into Chip
 	runtime errors by runtime_native.c. Like a C compiler, chip-native
-	trusts that its input was produced by 'chip compile': it does not check
+	trusts that its input was produced by chipc: it does not check
 	types again the way the interpreter does.
 
 	The assembly is written in AT&T syntax and handed to cc, which
@@ -1099,7 +1099,7 @@ static void compile_insn(chip_insn_t *insn) {
 		break;
 
 		default:
-			chip_error(NULL, 0, "internal error: no translation for opcode %d", (int)insn->op);
+			chip_error("internal error: no translation for opcode %d", (int)insn->op);
 	}
 }
 
@@ -1289,7 +1289,7 @@ static void compile_method(uint32_t m) {
 		}
 
 		if(vdepth != insn->depth) {
-			chip_error(NULL, 0, "internal error: stack depth mismatch in %s", method->name);
+			chip_error("internal error: stack depth mismatch in %s", method->name);
 		}
 
 		fprintf(out, "\t# %04x %s\n", insn->addr, chip_opcodes[insn->op].mnemonic);
@@ -1454,7 +1454,7 @@ static void usage(const char *name) {
 	fprintf(stderr,
 		"usage: %s <program> [-o <executable>] [-S] [-g]\n"
 		"\n"
-		"  Compiles a Chip bytecode program (made by 'chip compile') to a\n"
+		"  Compiles a Chip bytecode program (made by chipc) to a\n"
 		"  native x86-64 Linux executable.\n"
 		"\n"
 		"  -o <file> output executable (default a.native)\n"
@@ -1549,13 +1549,13 @@ int main(int argc, char *argv[]) {
 		out = fd < 0 ? NULL : fdopen(fd, "w");
 	}
 	if(!out) {
-		chip_error(NULL, 0, "cannot write %s", asm_path);
+		chip_error("cannot write %s", asm_path);
 	}
 
 	compile_program();
 
 	if(fclose(out) != 0) {
-		chip_error(NULL, 0, "cannot write %s", asm_path);
+		chip_error("cannot write %s", asm_path);
 	}
 
 	if(assembly) {
