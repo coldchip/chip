@@ -22,19 +22,22 @@
 	register's values are split into webs, the definitions that reach the
 	same reads, and a linear scan gives the webs used most, weighted by
 	loop depth, one of 11 general or 14 xmm registers for their live range
-	(allocate_registers()). A number then lives only in its machine
-	register; a web that can hold a reference also keeps its slot up to
-	date whenever it lives across a call or is copied as a whole slot, so
-	the collector still finds every reference in the frame. Arguments and
-	results still pass through the slots, and the frame layout is the
-	interpreter's.
+	(allocate_registers()). A web that only ever gets numbers then lives
+	only in its machine register; any other web, parameters included,
+	also keeps its slot up to date whenever it lives across a call or is
+	copied as a whole slot, so the collector still finds every reference
+	in the frame. After a call, which clobbers the machine registers, the
+	webs that live across it wait in their slots until an instruction
+	needs them in a register (park()). Arguments and results still pass
+	through the slots, and the frame layout is the interpreter's.
 
 	The other webs live in their slots: an instruction loads them, computes
-	in %rax or %xmm0 and stores the result back. A result that only the
-	next instruction reads is handed to it instead, in a machine register,
-	as a constant, or as a condition in the flags. So
-	"li t, 10; blt i, t, L" becomes "cmpq $10, i; jl L", and a field that
-	is loaded to be added is never stored.
+	in %rax or %xmm0 and stores the result back, a number and its tag in
+	one 16-byte store (store_number()). A result that only the next
+	instruction reads is handed to it instead, in a machine register, as a
+	constant, or as a condition in the flags. So "li t, 10; blt i, t, L"
+	becomes "cmpq $10, i; jl L", and a field that is loaded to be added is
+	never stored.
 
 	Null references, division by zero and stack overflow are not tested by
 	the generated code; the resulting hardware faults are turned into Chip
@@ -1103,12 +1106,94 @@ static void before_call(uint32_t i, bool chip_call) {
 	}
 }
 
+/*
+	After a call, the webs it clobbered have their values in their slots:
+	a number was saved before the call, and the slot of a web that can be
+	a reference is always up to date. Instead of loading them all again
+	right away, the code goes on with the slots, as if the webs had no
+	machine register, until a jump, a branch or a label, where they are
+	loaded, so that every path reaches an instruction with them in the
+	same place. A call before that has nothing to save or load for them.
+*/
+static int     *parked_location;   /* per web: its machine register while it waits in its slot */
+static int64_t *parked;
+static int64_t  nparked;
+
+static void park(int64_t w) {
+	parked_location[w] = location[w];
+	location[w] = IN_MEMORY;
+	parked[nparked++] = w;
+}
+
+/* the parked webs back to their machine registers, loading those in 'live' (NULL for none) and those instruction 'reader' reads (-1 for none) */
+static void unpark(const uint64_t *live_set, int64_t reader) {
+	int64_t *reads  = scratch_reads;
+	int      nreads = reader >= 0 ? web_reads((uint32_t)reader, reads) : 0;
+	for(int64_t k = 0; k < nparked; k++) {
+		int64_t w    = parked[k];
+		bool    read = false;
+		for(int n = 0; n < nreads; n++) {
+			read = read || reads[n] == w;
+		}
+		location[w] = parked_location[w];
+		if(read || (live_set && in_set(live_set, w))) {
+			load_register(w);
+		}
+	}
+	nparked = 0;
+}
+
+/* one parked web back to its machine register, loaded unless the instruction about to run only writes it */
+static void unpark_one(int64_t w, bool load) {
+	for(int64_t k = 0; k < nparked; k++) {
+		if(parked[k] == w) {
+			parked[k] = parked[--nparked];
+			location[w] = parked_location[w];
+			if(load) {
+				load_register(w);
+			}
+			return;
+		}
+	}
+}
+
+static bool is_parked(int64_t w) {
+	for(int64_t k = 0; k < nparked; k++) {
+		if(parked[k] == w) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+	Before instruction i: a parked web it reads as a number or an object
+	is loaded first, and one it writes gets its register back, unless i
+	is a call, which writes the slot. Reads of a whole slot, like the
+	arguments of a call, take the slot.
+*/
+static void unpark_for(uint32_t i) {
+	chip_insn_t *insn   = &code.insns[i];
+	const char  *format = chip_opcodes[insn->op].format;
+	for(int k = 0; format[k] && format[k] != 't' && nparked > 0; k++) {
+		if(format[k] == 'r' && operand_use(insn, k) != USE_SLOT && is_parked(insn->arg[k])) {
+			unpark_one(insn->arg[k], true);
+		}
+	}
+	int64_t write = web_write(i);
+	if(write >= 0 && nparked > 0 && !calls_chip(insn->op) && !calls_c(insn->op) && is_parked(write)) {
+		unpark_one(write, false);
+	}
+}
+
 /* result_in_slot: the call wrote its result to the slot of the web it writes (all but fmod, which returns it in %xmm0) */
 static void after_call(uint32_t i, bool chip_call, bool result_in_slot) {
 	int64_t write = web_write(i);
 	for(int64_t w = 0; w < nwebs; w++) {
-		if(allocated(w) && (w == write ? result_in_slot : is_live_after(i, w) && clobbered_by(w, chip_call))) {
+		if(allocated(w) && w == write && result_in_slot) {
 			load_register(w);
+		} else if(allocated(w) && w != write && is_live_after(i, w) && clobbered_by(w, chip_call)) {
+			park(w);
 		}
 	}
 }
@@ -2257,18 +2342,33 @@ static void compile_method(uint32_t m) {
 		}
 	}
 
+	parked_location = xrealloc(parked_location, sizeof(int) * (nwebs + 1));
+	parked          = xrealloc(parked, sizeof(int64_t) * (nwebs + 1));
+	nparked         = 0;
+
 	given.place = HANDED_NONE;
 	for(uint32_t i = 0; i < code.count; i++) {
+		chip_insn_t *insn = &code.insns[i];
 		if(targeted[i]) {
+			/* the path that falls through to a label loads the parked webs; the others did before they jumped */
+			unpark(i > 0 ? live + words * (i - 1) : NULL, -1);
 			fprintf(out, "%s:\n", label_of((int32_t)i));
 		}
 		describe(i);
+		if(insn->op == OP_J || insn->op == OP_SWITCH || insn->target >= 0) {
+			unpark(live + words * i, i);
+		} else if(nparked > 0) {
+			unpark_for(i);
+		}
 
 		current_insn  = i;
 		next_use      = hand_over(i);
 		handing.place = HANDED_NONE;
-		compile_insn(&code.insns[i]);
+		compile_insn(insn);
 		given = handing;
+		if(insn->op == OP_RET) {
+			unpark(NULL, -1);
+		}
 	}
 
 	/* out of line failure paths, the return address tells the runtime which method failed */
