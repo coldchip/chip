@@ -29,6 +29,8 @@ class Flow {
 	int[] writeFrom;
 	IntVector writes;
 	int[] clobbers;
+	int[] nextFrom;           // the successors of instruction i: next[nextFrom[i]] up to next[nextFrom[i + 1]]
+	IntVector next;
 
 	int[] live;               // after liveness(): the registers live after instruction i, at words * i
 
@@ -53,6 +55,14 @@ class Flow {
 		this.readFrom[this.count] = this.reads.size();
 		this.writeFrom[this.count] = this.writes.size();
 		this.words = this.nregs / 64 + 1;
+
+		this.nextFrom = new int[](this.count + 1);
+		this.next = new IntVector();
+		for(int i = 0; i < this.count; i++) {
+			this.nextFrom[i] = this.next.size();
+			addSuccessors(i);
+		}
+		this.nextFrom[this.count] = this.next.size();
 	}
 
 	method read(int r) : void {
@@ -103,19 +113,17 @@ class Flow {
 	}
 
 	// the instructions execution can go on to after instruction i
-	method successors(int i) : IntVector {
+	method addSuccessors(int i) : void {
 		Instruction instruction = this.code.get(i);
-		IntVector next = new IntVector();
 		if(Opcode.fallsThrough(instruction.op) && i + 1 < this.count) {
-			next.add(i + 1);
+			this.next.add(i + 1);
 		}
 		if(instruction.label >= 0) {
-			next.add(this.code.target(instruction.label));
+			this.next.add(this.code.target(instruction.label));
 		}
 		for(int t = 0; instruction.table != null && t < instruction.table.size(); t++) {
-			next.add(this.code.target(instruction.table.get(t)));
+			this.next.add(this.code.target(instruction.table.get(t)));
 		}
-		return next;
 	}
 
 	/*
@@ -179,19 +187,14 @@ class Flow {
 		int words = this.words;
 		int[] before = new int[](words * (this.count + 1));
 		int[] set = new int[](words);
-		Vector<IntVector> next = new Vector<IntVector>();
-		for(int i = 0; i < this.count; i++) {
-			next.add(successors(i));
-		}
 		this.live = new int[](words * (this.count + 1));
 
 		int changed = 1;
 		while(changed) {
 			changed = 0;
 			for(int i = this.count - 1; i >= 0; i--) {
-				IntVector successors = next.get(i);
-				for(int s = 0; s < successors.size(); s++) {
-					merge(this.live, words * i, before, words * successors.get(s));
+				for(int s = this.nextFrom[i]; s < this.nextFrom[i + 1]; s++) {
+					merge(this.live, words * i, before, words * this.next.get(s));
 				}
 				copy(set, 0, this.live, words * i);
 				liveBefore(i, set, 0);

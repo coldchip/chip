@@ -1,0 +1,228 @@
+import Vector;
+import Opcode;
+import Code;
+import Type;
+import Flow;
+
+/*
+	Escape analysis: an object that cannot outlive the method creating
+	it is kept in that method's frame instead of on the heap, which costs
+	no allocation and no garbage collection. "new d, c" becomes
+	"newlocal d, c, o", and the object takes the registers from o on:
+	two for its header, then one per field. Those registers go right after
+	the local variables, below every call's arguments, so calls leave them
+	alone, and the collector scans the fields like any other register.
+
+	An object escapes when a register that can hold it is stored in a
+	field, an array element or a static field, is returned by a method
+	that is not void (a void method returns register 0, which nobody
+	reads), or is passed to a virtual call, a syscall or a parameter that
+	escapes. Moves copy the object to other registers, writes and calls
+	overwriting them end that, and everything else that reads it, like
+	getfield, a comparison or a branch, leaves it where it is.
+
+	Whether a parameter escapes is worked out the same way, the first
+	time an object reaches it. A parameter that is asked about while it
+	is being worked out, through recursion, counts as escaping.
+
+	A new in a loop also reuses its registers in the next round, so an
+	object only stays in the frame if no register still holding the one
+	from the round before is live when the new runs again.
+*/
+class Escape {
+	const int UNKNOWN = -1;
+	const int WORKING = 2;
+
+	Vector<Method> methods;
+	Vector<MethodCode> codes;
+	Vector<Type> classes;
+	Vector<Flow> flows;           // of every method, made when first needed
+	Vector<IntVector> escaping;   // for every method, whether each parameter escapes: 0, 1, UNKNOWN or WORKING
+
+	method constructor(Vector<Method> methods, Vector<MethodCode> codes, Vector<Type> classes) : void {
+		this.methods = methods;
+		this.codes = codes;
+		this.classes = classes;
+		this.flows = new Vector<Flow>();
+		this.escaping = new Vector<IntVector>();
+		for(int m = 0; m < codes.size(); m++) {
+			this.flows.add(null);
+			IntVector parameters = new IntVector();
+			for(int p = 0; p < codes.get(m).nparams; p++) {
+				parameters.add(UNKNOWN);
+			}
+			this.escaping.add(parameters);
+		}
+	}
+
+	method keepObjectsInFrames() : void {
+		for(int m = 0; m < this.codes.size(); m++) {
+			keepInFrame(m);
+		}
+	}
+
+	method flow(int m) : Flow {
+		if(this.flows.get(m) == null) {
+			this.flows.set(m, new Flow(this.methods, this.classes, this.codes.get(m)));
+		}
+		return this.flows.get(m);
+	}
+
+	// whether parameter p of method m, 0 for this, can let an object out
+	method parameterEscapes(int m, int p) : int {
+		IntVector parameters = this.escaping.get(m);
+		if(parameters.get(p) == UNKNOWN) {
+			parameters.set(p, WORKING);
+			Method called = this.methods.get(m);
+			int reference = p == 0 || called.params.get(p - 1).isReference();
+			parameters.set(p, reference && escapes(m, -1, p));
+		}
+		return parameters.get(p) != 0;
+	}
+
+	/*
+		Whether the object that instruction site of method m creates in
+		register r can escape, or with site -1, the object in register r
+		when the method starts. holding[i] is the set of registers that can
+		hold it before instruction i, found forwards from the start.
+	*/
+	method escapes(int m, int site, int r) : int {
+		MethodCode code = this.codes.get(m);
+		Flow flow = flow(m);
+		int returnsValue = this.methods.get(m).type.kind != Type.VOID;
+		int words = flow.words;
+		int[] holding = new int[](words * (code.size() + 1));
+		int[] after = new int[](words);
+		int[] queued = new int[](code.size() + 1);
+		IntVector worklist = new IntVector();
+
+		int start = site >= 0 ? site : 0;
+		if(site < 0) {
+			flow.add(holding, 0, r);
+		}
+		worklist.add(start);
+		queued[start] = 1;
+
+		while(worklist.size() > 0) {
+			int i = worklist.pop();
+			queued[i] = 0;
+			if(escapesAt(code.get(i), flow, i, holding, words * i, returnsValue)) {
+				return 1;
+			}
+
+			flow.copy(after, 0, holding, words * i);
+			holdAfter(code.get(i), flow, i, after, i == site);
+
+			for(int s = flow.nextFrom[i]; s < flow.nextFrom[i + 1]; s++) {
+				int j = flow.next.get(s);
+				if(flow.merge(holding, words * j, after, 0) && !queued[j]) {
+					queued[j] = 1;
+					worklist.add(j);
+				}
+			}
+		}
+
+		if(site < 0) {
+			return 0;
+		}
+		// the registers holding the object from the round before must not be read after the new runs again
+		if(flow.live == null) {
+			flow.liveness();
+		}
+		int[] live = new int[](words);
+		flow.copy(live, 0, flow.live, words * site);
+		flow.liveBefore(site, live, 0);
+		for(int w = 0; w < words; w++) {
+			if((holding[words * site + w] & live[w]) != 0) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	// the registers that can hold the object after instruction i, from those that can before it
+	method holdAfter(Instruction instruction, Flow flow, int i, int[] set, int creates) : void {
+		int copies = instruction.op == Opcode.MV && flow.has(set, 0, instruction.args[1]);
+		if(flow.clobbers[i] >= 0) {
+			flow.removeFrom(set, 0, flow.clobbers[i]);
+		}
+		for(int w = flow.writeFrom[i]; w < flow.writeFrom[i + 1]; w++) {
+			flow.remove(set, 0, flow.writes.get(w));
+		}
+		if(copies || creates) {
+			flow.add(set, 0, instruction.args[0]);
+		}
+	}
+
+	// whether instruction i lets the object out, when the registers in holding at 'at' can hold it
+	method escapesAt(Instruction instruction, Flow flow, int i, int[] holding, int at, int returnsValue) : int {
+		int[] args = instruction.args;
+		switch(instruction.op) {
+			case Opcode.PUTFIELD, Opcode.PUTSTATIC, Opcode.ASTORE, Opcode.BASTORE:
+				// the value stored
+				return flow.has(holding, at, args[0]);
+			case Opcode.RET:
+				return returnsValue && flow.has(holding, at, args[0]);
+			case Opcode.CALLVIRT, Opcode.SYSCALL:
+				for(int r = flow.readFrom[i]; r < flow.readFrom[i + 1]; r++) {
+					if(flow.has(holding, at, flow.reads.get(r))) {
+						return 1;
+					}
+				}
+			case Opcode.CALL:
+				for(int p = 0; p < this.codes.get(args[1]).nparams; p++) {
+					if(flow.has(holding, at, args[0] + p) && parameterEscapes(args[1], p)) {
+						return 1;
+					}
+				}
+		}
+		return 0;
+	}
+
+	/*
+		Turns the news of method m whose object cannot escape into
+		newlocals, with their registers after the local variables; the
+		temporaries move up past them.
+	*/
+	method keepInFrame(int m) : void {
+		MethodCode code = this.codes.get(m);
+		IntVector sites = new IntVector();
+		for(int i = 0; i < code.size(); i++) {
+			Instruction instruction = code.get(i);
+			if(instruction.op == Opcode.NEW && !escapes(m, i, instruction.args[0])) {
+				sites.add(i);
+			}
+		}
+		if(sites.size() == 0) {
+			return;
+		}
+
+		int size = 0;
+		for(int s = 0; s < sites.size(); s++) {
+			size += Opcode.LOCAL_HEADER + this.classes.get(code.get(sites.get(s)).args[1]).nfields;
+		}
+		for(int i = 0; i < code.size(); i++) {
+			moveTemporaries(code.get(i), code.nlocals, size);
+		}
+
+		int first = code.nlocals;
+		for(int s = 0; s < sites.size(); s++) {
+			Instruction instruction = code.get(sites.get(s));
+			instruction.op = Opcode.NEWLOCAL;
+			instruction.args[2] = first;
+			first += Opcode.LOCAL_HEADER + this.classes.get(instruction.args[1]).nfields;
+		}
+		// the flow of this method no longer fits its code
+		this.flows.set(m, null);
+	}
+
+	// the registers from the first temporary on move up by size
+	method moveTemporaries(Instruction instruction, int firstTemporary, int size) : void {
+		char[] format = Opcode.format(instruction.op);
+		for(int n = 0; n < format.count; n++) {
+			if((format[n] == 'd' || format[n] == 'r' || format[n] == 'b') && instruction.args[n] >= firstTemporary) {
+				instruction.args[n] += size;
+			}
+		}
+	}
+}

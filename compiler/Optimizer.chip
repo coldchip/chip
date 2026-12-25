@@ -4,6 +4,7 @@ import Code;
 import Type;
 import Flow;
 import Inliner;
+import Escape;
 
 /*
 	The optimizer, on the code of every method at once:
@@ -16,6 +17,8 @@ import Inliner;
 	  read d read s, while neither changes
 	- dead code: instructions that only compute a value nothing reads
 	- methods that are no longer called after inlining are dropped
+	- objects that cannot outlive the method creating them are kept in its
+	  frame (Escape.chip)
 */
 class Optimizer {
 	Vector<Method> methods;
@@ -35,17 +38,18 @@ class Optimizer {
 		Inliner inliner = new Inliner();
 		inliner.inline(codes);
 
+		// inlined code ends with a jump to after it
 		for(int m = 0; m < codes.size(); m++) {
 			MethodCode code = codes.get(m);
-			int before = code.size();
 			propagateCopies(code);
 			removeDeadCode(code);
-			if(code.size() != before) {
-				simplifyJumps(code);
-			}
+			simplifyJumps(code);
 		}
 
 		dropUnusedMethods();
+
+		Escape escape = new Escape(methods, codes, classes);
+		escape.keepObjectsInFrames();
 	}
 
 	/*
