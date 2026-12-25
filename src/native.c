@@ -244,6 +244,29 @@ static void clear_tag(int64_t w) {
 	}
 }
 
+/*
+	Writes a number and the tag 0 to the slot 'to' as one 16-byte store,
+	through the xmm register 'scratch' ('from' may be it). A load of the
+	slot soon after, of the value or of the whole slot, then takes its
+	data straight from the store. A 16-byte load cannot take it from an
+	8-byte store of the value and a 1-byte store of the tag: it waits
+	until both reach the cache, which stalls a callee copying an argument
+	the caller has just written, or a caller copying a result.
+*/
+static void store_number(const char *from, const char *to, const char *scratch) {
+	emit("movq %s, %s", from, scratch);    /* clears the upper half, the tag */
+	emit("movups %s, %s", scratch, to);
+}
+
+/* the number in 'from' to web w's slot: also its tag, unless that is always 0 */
+static void store_to_slot(int64_t w, const char *from) {
+	if(int_regs[home[w]]) {
+		emit(from[1] == 'x' ? "movsd %s, %s" : "movq %s, %s", from, value_of(w));
+	} else {
+		store_number(from, value_of(w), "%xmm0");
+	}
+}
+
 static const char *inverse(const char *cc) {
 	static const char *pairs[][2] = {
 		{ "e", "ne" }, { "l", "ge" }, { "le", "g" }, { "a", "be" }, { "ae", "b" },
@@ -1043,14 +1066,9 @@ static bool clobbered_by(int64_t r, bool chip_call) {
 	return allocated(r) && (chip_call || location[r] >= GPR_PRESERVED);
 }
 
-/* r's machine register to its slot, with the tag of a number */
+/* r's machine register to its slot, with the tag of a number; %xmm0 can hold an operand of the call (fmod) */
 static void save_register(int64_t r) {
-	if(in_gpr(r)) {
-		emit("movq %s, %s", gpr_of(r), value_of(r));
-	} else {
-		emit("movsd %s, %s", xmm_of(r), value_of(r));
-	}
-	clear_tag(r);
+	store_number(in_gpr(r) ? gpr_of(r) : xmm_of(r), value_of(r), "%xmm1");
 }
 
 static void load_register(int64_t r) {
@@ -1260,6 +1278,15 @@ static void copy_to(int64_t r, const char *value, const char *tag) {
 		return;
 	}
 	if(is_given(r)) {
+		if(tag && given.place != HANDED_IMM) {
+			store_number(given.place == HANDED_RAX ? "%rax" : "%xmm0", value, "%xmm0");
+			return;
+		}
+		if(tag && given.imm == 0) {
+			emit("xorps %%xmm0, %%xmm0");
+			emit("movups %%xmm0, %s", value);
+			return;
+		}
 		if(given.place == HANDED_XMM0) {
 			emit("movsd %%xmm0, %s", value);
 		} else if(given.place == HANDED_RAX) {
@@ -1277,17 +1304,16 @@ static void copy_to(int64_t r, const char *value, const char *tag) {
 		if(!noref[r]) {
 			chip_error("internal error: web %" PRId64 " is read as a slot without one", r);
 		}
-		if(in_gpr(r)) {
-			emit("movq %s, %s", gpr_of(r), value);
-		} else {
-			emit("movsd %s, %s", xmm_of(r), value);
-		}
+		const char *from = in_gpr(r) ? gpr_of(r) : xmm_of(r);
 		if(tag) {
-			emit("movb $0, %s", tag);
+			store_number(from, value, "%xmm0");
+		} else {
+			emit(in_gpr(r) ? "movq %s, %s" : "movsd %s, %s", from, value);
 		}
 		return;
 	}
-	emit("movups %s, %%xmm0", value_of(r));
+	/* a number is copied with an 8-byte load, which gets its data from a store of the value even when the tag was stored apart */
+	emit(noref[r] ? "movq %s, %%xmm0" : "movups %s, %%xmm0", value_of(r));
 	emit("movups %%xmm0, %s", value);
 }
 
@@ -1323,8 +1349,7 @@ static void define_int(int64_t d, const char *from) {
 		emit("movq %s, %s", from, xmm_of(d));
 	}
 	if(!allocated(d) || in_slot[d]) {
-		emit("movq %s, %s", from, value_of(d));
-		clear_tag(d);
+		store_to_slot(d, from);
 	}
 }
 
@@ -1338,8 +1363,7 @@ static void define_float(int64_t d, const char *from) {
 		emit("movq %s, %s", from, gpr_of(d));
 	}
 	if(!allocated(d) || in_slot[d]) {
-		emit("movsd %s, %s", from, value_of(d));
-		clear_tag(d);
+		store_to_slot(d, from);
 	}
 }
 
@@ -1386,7 +1410,14 @@ static void imm_result(int64_t d, int64_t imm) {
 			emit("movq %%rax, %s", xmm_of(d));
 		}
 	}
-	if(!allocated(d) || in_slot[d]) {
+	if((!allocated(d) || in_slot[d]) && !int_regs[home[d]] && (imm == 0 || allocated(d))) {
+		if(imm == 0) {
+			emit("xorps %%xmm0, %%xmm0");
+			emit("movups %%xmm0, %s", value_of(d));
+		} else {
+			store_number(in_gpr(d) ? gpr_of(d) : xmm_of(d), value_of(d), "%xmm0");
+		}
+	} else if(!allocated(d) || in_slot[d]) {
 		store_imm(value_of(d), imm);
 		clear_tag(d);
 	}
@@ -1495,15 +1526,13 @@ static bool result_in_gpr(int64_t d) {
 /* after computing a result in d's general register: a register that can hold references keeps its slot up to date */
 static void wrote_gpr(int64_t d) {
 	if(in_slot[d]) {
-		emit("movq %s, %s", gpr_of(d), value_of(d));
-		clear_tag(d);
+		store_to_slot(d, gpr_of(d));
 	}
 }
 
 static void wrote_xmm(int64_t d) {
 	if(in_slot[d]) {
-		emit("movsd %s, %s", xmm_of(d), value_of(d));
-		clear_tag(d);
+		store_to_slot(d, xmm_of(d));
 	}
 }
 
@@ -1595,10 +1624,7 @@ static void int_immediate(opcode_t op, int64_t d, int64_t x, int64_t imm) {
 			if(!nothing) {
 				immediate_operation(op, imm, gpr_of(d));
 			}
-			if(in_slot[d]) {
-				emit("movq %s, %s", gpr_of(d), value_of(d));
-				clear_tag(d);
-			}
+			wrote_gpr(d);
 			return;
 		}
 		if(!nothing) {
@@ -1913,10 +1939,7 @@ static void compile_insn(chip_insn_t *insn) {
 		case OP_NEG:
 			if(a == b && next_use < 0 && !is_given(b) && in_gpr(a)) {
 				emit("negq %s", gpr_of(a));
-				if(in_slot[a]) {
-					emit("movq %s, %s", gpr_of(a), value_of(a));
-					clear_tag(a);
-				}
+				wrote_gpr(a);
 				break;
 			}
 			if(a == b && next_use < 0 && !is_given(b) && !allocated(a)) {
@@ -2081,20 +2104,18 @@ static void compile_insn(chip_insn_t *insn) {
 			const char *tag   = element(RT_SLOT_SIZE, RT_SLOT_TAG);
 			if(given_in(a, HANDED_SLOT)) {
 				emit("movups %%xmm0, %s", value);
+			} else if(given_in(a, HANDED_XMM0) || given_in(a, HANDED_RAX)) {
+				store_number(given.place == HANDED_RAX ? "%rdx" : "%xmm0", value, "%xmm0");
+			} else if(given_in(a, HANDED_IMM) && given.imm == 0) {
+				emit("xorps %%xmm0, %%xmm0");
+				emit("movups %%xmm0, %s", value);
 			} else if(is_given(a)) {
-				if(given.place == HANDED_XMM0) {
-					emit("movsd %%xmm0, %s", value);
-				} else if(given.place == HANDED_RAX) {
-					emit("movq %%rdx, %s", value);
-				} else {
-					store_imm(value, given.imm);
-				}
+				store_imm(value, given.imm);
 				emit("movb $0, %s", tag);
 			} else if(allocated(a) && !in_slot[a]) {
-				emit(in_gpr(a) ? "movq %s, %s" : "movsd %s, %s", in_gpr(a) ? gpr_of(a) : xmm_of(a), value);
-				emit("movb $0, %s", tag);
+				store_number(in_gpr(a) ? gpr_of(a) : xmm_of(a), value, "%xmm0");
 			} else {
-				emit("movups %s, %%xmm0", value_of(a));
+				emit(noref[a] ? "movq %s, %%xmm0" : "movups %s, %%xmm0", value_of(a));
 				emit("movups %%xmm0, %s", value);
 			}
 		}
