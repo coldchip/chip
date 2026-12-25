@@ -469,7 +469,7 @@ The compiler is in `compiler/`, written in Chip; the rest is in `src/`, written 
 - **Parser**: recursive descent, one method per precedence level. Imports are parsed into the same tree.
 - **Checker**: resolves names, types and overloads, checks every expression, gives each variable a slot in its method's frame and inserts the implicit conversions.
 - **Code generation**: walks the tree and emits instructions with symbolic labels. Conditions compile to jumps (`&&`, `||` and `!` need no 0/1 values). Only methods reachable from `Main.main()` are generated.
-- **Code optimizer**: jump threading, removal of unreachable code and of jumps to the next instruction, and branches over a jump turned into the opposite branch.
+- **Code optimizer**: jump threading, removal of unreachable code and of jumps to the next instruction, branches over a jump turned into the opposite branch, inlining of methods of up to 4 instructions, copy propagation and removal of instructions whose result nothing reads. Methods that inlining leaves without a call are dropped. A runtime error in inlined code names the method it was inlined into.
 - **Verifier**: before a program runs or is compiled natively, every method is checked: operands are in range, jumps land on instructions, calls have their arguments inside the frame, and every register is written before it is read on every path.
 - **Interpreter**: runs the verified bytecode.
 - **Native compiler**: translates each method to x86-64 assembly (see below).
@@ -555,7 +555,7 @@ Register code takes more bytes than stack code, about 20% for the games, as most
 | `Asm.chip` | the instructions of `asm` expressions |
 | `Code.chip` | instructions with symbolic labels, the code of a method |
 | `CodeGen.chip` | bytecode generation |
-| `Optimizer.chip` | the peephole optimizer |
+| `Optimizer.chip`, `Flow.chip`, `Inliner.chip` | the optimizer, liveness, inlining |
 | `Program.chip`, `Opcode.chip` | assembly, the file format, the instruction set |
 
 It is written in ordinary Chip with the standard library: `Vector<T>` and `Map<T>` for lists and tables, constants for node kinds and opcodes, `switch` for dispatching on them. Files, arguments and the environment come from `File` and `System`.

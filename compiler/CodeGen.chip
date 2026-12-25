@@ -6,6 +6,7 @@ import Type;
 import Opcode;
 import Code;
 import Asm;
+import Flow;
 import Optimizer;
 import Program;
 import Errors;
@@ -60,15 +61,14 @@ class CodeGen {
 
 		if(optimize) {
 			Optimizer optimizer = new Optimizer();
-			for(int i = 0; i < this.codes.size(); i++) {
-				optimizer.optimize(this.codes.get(i));
-			}
+			optimizer.optimize(this.methods, this.codes, classes);
 		}
 
 		for(int i = 0; i < this.methods.size(); i++) {
 			Method generated = this.methods.get(i);
 			MethodCode code = this.codes.get(i);
-			this.program.addMethod(generated.signature, code, generated.nparams() + 1, frameSize(code), generated.vslot);
+			Flow flow = new Flow(this.methods, classes, code);
+			this.program.addMethod(generated.signature, code, generated.nparams() + 1, flow.nregs, generated.vslot);
 		}
 
 		this.program.entry = entry.index;
@@ -98,35 +98,6 @@ class CodeGen {
 		// falling off the end returns 0, 0.0 or null; a void method returns register 0, which nothing reads
 		emit(Opcode.RET, generated.type.kind == Type.VOID ? 0 : constant(-1, 0), 0, 0);
 		return this.code;
-	}
-
-	// the registers a method uses: its parameters, its operands, the arguments of calls and the objects in its frame
-	method frameSize(MethodCode code) : int {
-		int nregs = code.nparams;
-		for(int i = 0; i < code.size(); i++) {
-			Instruction instruction = code.get(i);
-			char[] format = Opcode.format(instruction.op);
-			for(int n = 0; n < format.count; n++) {
-				int first = instruction.args[n];
-				switch(format[n]) {
-					case 'd', 'r':
-						nregs = Math.max(nregs, first + 1);
-					case 'b':
-						nregs = Math.max(nregs, first + callRegisters(instruction));
-					case 'o':
-						nregs = Math.max(nregs, first + Opcode.LOCAL_HEADER + this.classes.get(instruction.args[1]).nfields);
-				}
-			}
-		}
-		return nregs;
-	}
-
-	// the registers of a call from its first argument on: 'this' and the parameters, or the syscall's arguments and result
-	method callRegisters(Instruction call) : int {
-		if(call.op == Opcode.SYSCALL) {
-			return Math.max(Opcode.syscallArgs(call.args[1]), 1);
-		}
-		return this.methods.get(call.args[1]).nparams() + 1;
 	}
 
 	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
@@ -813,15 +784,19 @@ class CodeGen {
 			case Node.CALL:
 				return callExpression(node, dest);
 			case Node.NEW:
-				// Vector<String> objects are Vector objects; the constructor gets a copy as 'this'
+				// Vector<String> objects are Vector objects
+				if(node.function == null) {
+					int d = into(dest);
+					emit(Opcode.NEW, d, node.ty.base().id, 0);
+					return d;
+				}
+				// the constructor gets a copy as 'this', in the register after the object
 				int object = callBase(dest);
 				emit(Opcode.NEW, object, node.ty.base().id, 0);
-				if(node.function != null) {
-					int b = temp();
-					emit(Opcode.MV, b, object, 0);
-					arguments(node.args);
-					emit(Opcode.CALL, b, methodIndex(node.function), 0);
-				}
+				int b = temp();
+				emit(Opcode.MV, b, object, 0);
+				arguments(node.args);
+				emit(Opcode.CALL, b, methodIndex(node.function), 0);
 				return moveTo(dest, object);
 			case Node.NEWARRAY:
 				return unary(Opcode.NEWARRAY, node.args, isByteArray(node.ty) ? Opcode.ARRAY_BYTES : Opcode.ARRAY_SLOTS, dest);

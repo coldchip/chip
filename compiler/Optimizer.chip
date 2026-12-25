@@ -1,21 +1,59 @@
 import Vector;
 import Opcode;
 import Code;
+import Type;
+import Flow;
+import Inliner;
 
 /*
-	Peephole optimizer for one method:
+	The optimizer, on the code of every method at once:
 
-	- a jump to a j goes straight to the j's target
-	- unreachable instructions are removed
-	- a branch over a j becomes the opposite branch to the j's target
-	- jumps to the next instruction are removed
+	- jumps: a jump to a j goes straight to the j's target, unreachable
+	  instructions go, a branch over a j becomes the opposite branch to
+	  the j's target, and jumps to the next instruction go
+	- small methods are inlined (Inliner.chip)
+	- copies: after "mv d, s" the instructions of the basic block that
+	  read d read s, while neither changes
+	- dead code: instructions that only compute a value nothing reads
+	- methods that are no longer called after inlining are dropped
 */
 class Optimizer {
-	MethodCode code;
+	Vector<Method> methods;
+	Vector<MethodCode> codes;
+	Vector<Type> classes;
+	MethodCode code;          // the method being optimized
 
-	method optimize(MethodCode code) : void {
+	method optimize(Vector<Method> methods, Vector<MethodCode> codes, Vector<Type> classes) : void {
+		this.methods = methods;
+		this.codes = codes;
+		this.classes = classes;
+
+		for(int m = 0; m < codes.size(); m++) {
+			simplifyJumps(codes.get(m));
+		}
+
+		Inliner inliner = new Inliner();
+		inliner.inline(codes);
+
+		for(int m = 0; m < codes.size(); m++) {
+			MethodCode code = codes.get(m);
+			int before = code.size();
+			propagateCopies(code);
+			removeDeadCode(code);
+			if(code.size() != before) {
+				simplifyJumps(code);
+			}
+		}
+
+		dropUnusedMethods();
+	}
+
+	/*
+		jumps
+	*/
+
+	method simplifyJumps(MethodCode code) : void {
 		this.code = code;
-
 		int changed = 1;
 		for(int round = 0; changed && round < 8; round++) {
 			changed = 0;
@@ -136,5 +174,192 @@ class Optimizer {
 			this.code.compact(keep);
 		}
 		return changed;
+	}
+
+	/*
+		copies and dead code
+	*/
+
+	/*
+		In a basic block, after "mv d, s" an instruction that reads d can
+		read s instead, until d or s changes. The mv then often has no
+		reader left, and a mv of a register to itself does nothing.
+	*/
+	method propagateCopies(MethodCode code) : void {
+		Flow flow = new Flow(this.methods, this.classes, code);
+		int[] targeted = code.targets();
+		int[] keep = new int[](code.size() + 1);
+		int[] copyOf = new int[](flow.nregs);   // the register a register is a copy of, -1 for none
+		IntVector copies = new IntVector();     // the registers that are copies
+
+		for(int r = 0; r < flow.nregs; r++) {
+			copyOf[r] = -1;
+		}
+
+		for(int i = 0; i < code.size(); i++) {
+			Instruction instruction = code.get(i);
+			keep[i] = 1;
+
+			if(targeted[i]) {
+				forgetCopies(copyOf, copies, null, i);
+			}
+
+			char[] format = Opcode.format(instruction.op);
+			for(int n = 0; n < format.count; n++) {
+				if(format[n] == 'r' && copyOf[instruction.args[n]] >= 0) {
+					instruction.args[n] = copyOf[instruction.args[n]];
+				}
+			}
+
+			if(instruction.op == Opcode.MV && instruction.args[0] == instruction.args[1]) {
+				keep[i] = 0;
+				continue;
+			}
+
+			forgetCopies(copyOf, copies, flow, i);
+			if(instruction.op == Opcode.MV) {
+				copyOf[instruction.args[0]] = instruction.args[1];
+				copies.add(instruction.args[0]);
+			}
+			if(!Opcode.fallsThrough(instruction.op)) {
+				forgetCopies(copyOf, copies, null, i);
+			}
+		}
+
+		code.compact(keep);
+	}
+
+	/*
+		Forgets the copies that instruction i ends by writing either of
+		their registers, or as a call by overwriting the registers after its
+		first argument. With flow null, forgets every copy.
+	*/
+	method forgetCopies(int[] copyOf, IntVector copies, Flow flow, int i) : void {
+		int kept = 0;
+		for(int c = 0; c < copies.size(); c++) {
+			int r = copies.get(c);
+			int s = copyOf[r];
+			int ends = flow == null || flow.writesTo(i, r) || flow.writesTo(i, s);
+			if(!ends && flow.clobbers[i] >= 0) {
+				ends = r >= flow.clobbers[i] || s >= flow.clobbers[i];
+			}
+			if(ends) {
+				copyOf[r] = -1;
+			} else {
+				copies.set(kept++, r);
+			}
+		}
+		while(copies.size() > kept) {
+			copies.pop();
+		}
+	}
+
+	// instructions that do nothing but write their result: removing them when nothing reads it changes nothing
+	method isPure(int op) : int {
+		switch(op) {
+			case Opcode.LI, Opcode.MV, Opcode.LDSTR, Opcode.ADD, Opcode.SUB, Opcode.MUL, Opcode.AND, Opcode.OR, Opcode.XOR,
+			     Opcode.SLL, Opcode.SRA, Opcode.ADDI, Opcode.ANDI, Opcode.ORI, Opcode.XORI, Opcode.SLLI, Opcode.SRAI, Opcode.NEG,
+			     Opcode.SEQ, Opcode.SNE, Opcode.SLT, Opcode.SLE, Opcode.FADD, Opcode.FSUB, Opcode.FMUL, Opcode.FDIV, Opcode.FREM,
+			     Opcode.FNEG, Opcode.FEQ, Opcode.FLT, Opcode.FLE, Opcode.I2F, Opcode.F2I, Opcode.NEW, Opcode.GETSTATIC, Opcode.INSTANCEOF:
+				return 1;
+		}
+		return 0;
+	}
+
+	/*
+		Removes the pure instructions whose result nothing reads. Each basic
+		block is walked backwards with the registers live there, so that a
+		value that only dead code reads is dead too; one that only dead code
+		in a later block reads goes in the second round.
+	*/
+	method removeDeadCode(MethodCode code) : void {
+		for(int round = 0; round < 2; round++) {
+			Flow flow = new Flow(this.methods, this.classes, code);
+			flow.liveness();
+			int[] targeted = code.targets();
+			int[] keep = new int[](code.size() + 1);
+			int[] live = new int[](flow.words);
+			int removed = 0;
+
+			for(int i = code.size() - 1; i >= 0; i--) {
+				Instruction instruction = code.get(i);
+				// at the end of a block, what is live is what the analysis found
+				if(i == code.size() - 1 || targeted[i + 1] || !Opcode.fallsThrough(instruction.op) || instruction.label >= 0) {
+					flow.copy(live, 0, flow.live, flow.words * i);
+				}
+				keep[i] = !isPure(instruction.op) || flow.has(live, 0, instruction.args[0]);
+				if(keep[i]) {
+					flow.liveBefore(i, live, 0);
+				}
+				removed |= !keep[i];
+			}
+			if(!removed) {
+				return;
+			}
+			code.compact(keep);
+		}
+	}
+
+	/*
+		methods
+	*/
+
+	/*
+		Methods that inlining left without a call are dropped and the others
+		renumbered. The entry and virtual methods stay, as vtables can call
+		those.
+	*/
+	method dropUnusedMethods() : void {
+		int count = this.methods.size();
+		int[] used = new int[](count);
+		used[0] = 1;
+		for(int m = 0; m < count; m++) {
+			used[m] |= this.methods.get(m).vslot >= 0;
+		}
+
+		// what used methods call is used, until nothing changes
+		IntVector worklist = new IntVector();
+		for(int m = 0; m < count; m++) {
+			if(used[m]) {
+				worklist.add(m);
+			}
+		}
+		while(worklist.size() > 0) {
+			MethodCode code = this.codes.get(worklist.pop());
+			for(int i = 0; i < code.size(); i++) {
+				Instruction instruction = code.get(i);
+				if((instruction.op == Opcode.CALL || instruction.op == Opcode.CALLVIRT) && !used[instruction.args[1]]) {
+					used[instruction.args[1]] = 1;
+					worklist.add(instruction.args[1]);
+				}
+			}
+		}
+
+		int[] renumbered = new int[](count);
+		Vector<Method> keptMethods = new Vector<Method>();
+		Vector<MethodCode> keptCodes = new Vector<MethodCode>();
+		for(int m = 0; m < count; m++) {
+			Method kept = this.methods.get(m);
+			renumbered[m] = used[m] ? keptMethods.size() : -1;
+			kept.index = renumbered[m];
+			if(used[m]) {
+				keptMethods.add(kept);
+				keptCodes.add(this.codes.get(m));
+			}
+		}
+		for(int m = 0; m < keptCodes.size(); m++) {
+			MethodCode code = keptCodes.get(m);
+			for(int i = 0; i < code.size(); i++) {
+				Instruction instruction = code.get(i);
+				if(instruction.op == Opcode.CALL || instruction.op == Opcode.CALLVIRT) {
+					instruction.args[1] = renumbered[instruction.args[1]];
+				}
+			}
+		}
+
+		this.methods.clear();
+		this.methods.addAll(keptMethods);
+		this.codes.clear();
+		this.codes.addAll(keptCodes);
 	}
 }

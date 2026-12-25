@@ -118,17 +118,15 @@ class Vector<T> {
 	}
 }
 
-// a growable array of ints
+// a growable array of ints; the storage is made by the first add
 class IntVector {
 	int[] items;
 	int count;
 
-	method constructor() : void {
-		this.items = new int[](8);
-	}
-
 	method add(int item) : void {
-		if(this.count == this.items.count) {
+		if(this.items == null) {
+			this.items = new int[](8);
+		} else if(this.count == this.items.count) {
 			int[] bigger = new int[](this.count * 2);
 			for(int i = 0; i < this.count; i++) {
 				bigger[i] = this.items[i];
