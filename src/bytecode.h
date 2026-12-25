@@ -206,6 +206,7 @@ typedef enum {
 	DEFINE_SYSCALL(83, SYS_WINDOW_CLOSE, 0, window_close) /* close the window */ \
 	DEFINE_SYSCALL(84, SYS_WINDOW_MOUSE, 1, window_mouse) /* (int[] state): pointer x, y and motion dx, dy since the last call */ \
 	DEFINE_SYSCALL(85, SYS_WINDOW_GRAB, 1, window_grab) /* (int on): hide the pointer and keep it in the window, 1 if grabbed */ \
+	DEFINE_SYSCALL(86, SYS_WINDOW_FULLSCREEN, 1, window_fullscreen) /* (int on): show the window on the whole screen or as it was, 1 if asked */ \
 	DEFINE_SYSCALL(8000, SYS_ARRAY_COPY, 5, array_copy) /* (dst, dst offset, src, src offset, length) */ \
 	DEFINE_SYSCALL(34555, SYS_GC, 0, gc) /* run the garbage collector */ \
 	DEFINE_SYSCALL(34569, SYS_READ_LINE, 2, read_line) /* (char[] buffer, size): read a line from stdin, length without newline */ \

@@ -1,6 +1,8 @@
 /*
 	Window syscalls: one window showing a framebuffer of 0xRRGGBB ints,
-	scaled up, and the keyboard and mouse events it receives.
+	scaled up, and the keyboard and mouse events it receives. The window
+	can be resized and made full screen: the framebuffer is scaled to the
+	largest size that fits, its shape kept, with black bars around it.
 
 	The window is an X11 window. libX11 is loaded with dlopen when a
 	program opens a window, so neither the chip binaries nor native
@@ -93,6 +95,19 @@ typedef struct x_client_message_event_t {
 	long           data[5];
 } x_client_message_event_t;
 
+typedef struct x_configure_event_t {
+	int            type;
+	unsigned long  serial;
+	int            send_event;
+	x_display_t   *display;
+	x_id_t         event, window;
+	int            x, y;
+	int            width, height;
+	int            border_width;
+	x_id_t         above;
+	int            override_redirect;
+} x_configure_event_t;
+
 typedef struct x_focus_change_event_t {
 	int            type;
 	unsigned long  serial;
@@ -109,6 +124,7 @@ typedef union x_event_t {
 	x_button_event_t          button;
 	x_motion_event_t          motion;
 	x_focus_change_event_t    focus;
+	x_configure_event_t       configure;
 	x_client_message_event_t  client;
 	long                      pad[24];
 } x_event_t;
@@ -132,6 +148,7 @@ enum {
 	X_FOCUS_IN         = 9,
 	X_FOCUS_OUT        = 10,
 	X_EXPOSE           = 12,
+	X_CONFIGURE_NOTIFY = 22,
 	X_CLIENT_MESSAGE   = 33,
 
 	X_KEY_PRESS_MASK   = 1 << 0,
@@ -140,7 +157,14 @@ enum {
 	X_ENTER_MASK       = 1 << 4,
 	X_MOTION_MASK      = 1 << 6,
 	X_EXPOSURE_MASK    = 1 << 15,
+	X_STRUCTURE_MASK   = 1 << 17,
+	X_SUBSTRUCTURE_NOTIFY_MASK   = 1 << 19,
+	X_SUBSTRUCTURE_REDIRECT_MASK = 1 << 20,
 	X_FOCUS_MASK       = 1 << 21,
+
+	X_ATOM_ATOM        = 4,     /* XA_ATOM */
+	X_ATOM_WINDOW      = 33,    /* XA_WINDOW */
+	X_PROP_REPLACE     = 0,
 
 	X_NOTIFY_GRAB      = 1,
 	X_NOTIFY_UNGRAB    = 2,
@@ -152,8 +176,7 @@ enum {
 
 	X_Z_PIXMAP         = 2,
 	X_LSB_FIRST        = 0,
-	X_MIN_SIZE         = 1 << 4,
-	X_MAX_SIZE         = 1 << 5
+	X_MIN_SIZE         = 1 << 4
 };
 
 /* the Xlib functions, looked up in libX11 */
@@ -186,6 +209,14 @@ enum {
 	X_FUNCTION(x_id_t, XCreatePixmapCursor, (x_display_t *, x_id_t, x_id_t, x_color_t *, x_color_t *, unsigned, unsigned)) \
 	X_FUNCTION(int, XFreePixmap, (x_display_t *, x_id_t)) \
 	X_FUNCTION(int, XDestroyWindow, (x_display_t *, x_id_t)) \
+	X_FUNCTION(int, XDestroyImage, (x_image_t *)) \
+	X_FUNCTION(int, XMoveResizeWindow, (x_display_t *, x_id_t, int, int, unsigned, unsigned)) \
+	X_FUNCTION(int, XDisplayWidth, (x_display_t *, int)) \
+	X_FUNCTION(int, XDisplayHeight, (x_display_t *, int)) \
+	X_FUNCTION(int, XSendEvent, (x_display_t *, x_id_t, int, long, x_event_t *)) \
+	X_FUNCTION(int, XChangeProperty, (x_display_t *, x_id_t, x_id_t, x_id_t, int, int, const unsigned char *, int)) \
+	X_FUNCTION(int, XGetWindowProperty, (x_display_t *, x_id_t, x_id_t, long, long, int, x_id_t, x_id_t *, int *, unsigned long *, unsigned long *, unsigned char **)) \
+	X_FUNCTION(int, XFree, (void *)) \
 	X_FUNCTION(int, XCloseDisplay, (x_display_t *))
 
 #define X_FUNCTION(type, name, params) static type (*x_##name) params;
@@ -193,12 +224,29 @@ X_FUNCTIONS
 #undef X_FUNCTION
 
 static x_display_t *display;
-static x_id_t       window;
+static int          screen;
+static x_id_t       root, window;
+static x_visual_t  *visual;
+static int          depth;
 static x_gc_t      *gc;
-static x_image_t   *image;
-static int          width, height, scale;
 static x_id_t       delete_atom;
 static int          shifts[3], bits[3];     /* red, green and blue in a pixel of the window's visual */
+
+/*
+	The framebuffer is width x height. The window is window_w x window_h,
+	and image as large; the framebuffer shows in it at view_x, view_y,
+	view_w x view_h, column x of the view being columns[x] of the
+	framebuffer. row holds a row of the framebuffer in the window's pixels.
+*/
+static int          width, height, scale;
+static int          window_x, window_y, window_w, window_h;
+static x_image_t   *image;
+static int          view_x, view_y, view_w, view_h;
+static int         *columns;
+static uint32_t    *row;
+
+/* full screen, and where the window was before, for doing it without a window manager */
+static int          fullscreen, saved_x, saved_y, saved_w, saved_h;
 
 /* the pointer, in window pixels, and how far it moved since window_mouse last asked */
 static int          pointer_known, pointer_x, pointer_y;
@@ -261,7 +309,9 @@ static void channel(unsigned long mask, int index) {
 	}
 }
 
-/* (char[] title, int width, int height, int scale): 1 if the window opened */
+static int make_image(void);
+
+/* (char[] title, int width, int height, int scale): 1 if the window opened, width * height * scale * scale pixels large */
 void chip_sys_window_open(slot_t *args) {
 	object_t *title = args[0].is_ref ? args[0].ref : NULL;
 
@@ -288,35 +338,38 @@ void chip_sys_window_open(slot_t *args) {
 		return;
 	}
 
-	int         screen = x_XDefaultScreen(display);
-	x_visual_t *visual = x_XDefaultVisual(display, screen);
-	int         depth  = x_XDefaultDepth(display, screen);
-	int         w = width * scale, h = height * scale;
+	screen = x_XDefaultScreen(display);
+	root   = x_XRootWindow(display, screen);
+	visual = x_XDefaultVisual(display, screen);
+	depth  = x_XDefaultDepth(display, screen);
+	window_x = window_y = 0;
+	window_w = width * scale;
+	window_h = height * scale;
 
 	channel(visual->red_mask, 0);
 	channel(visual->green_mask, 1);
 	channel(visual->blue_mask, 2);
 
-	char *pixels = calloc((size_t)w * h, 4);
-	image = pixels ? x_XCreateImage(display, visual, (unsigned)depth, X_Z_PIXMAP, 0, pixels, (unsigned)w, (unsigned)h, 32, 0) : NULL;
-	if(!image || (image->bits_per_pixel != 32 && image->bits_per_pixel != 16)) {
+	row = malloc((size_t)width * sizeof(uint32_t));
+	if(!row || !make_image()) {
 		dprintf(2, "chip: cannot open a window: the display has an unsupported pixel format\n");
+		free(row);
+		row = NULL;
 		x_XCloseDisplay(display);
 		display = NULL;
 		return;
 	}
-	image->byte_order = X_LSB_FIRST;
 
-	window = x_XCreateSimpleWindow(display, x_XRootWindow(display, screen), 0, 0, (unsigned)w, (unsigned)h, 0,
+	window = x_XCreateSimpleWindow(display, root, 0, 0, (unsigned)window_w, (unsigned)window_h, 0,
 	                               x_XBlackPixel(display, screen), x_XBlackPixel(display, screen));
 	gc = x_XDefaultGC(display, screen);
 
-	/* a fixed size, the window manager's close button sends WM_DELETE_WINDOW */
+	/* any size from the framebuffer's up; the window manager's close button sends WM_DELETE_WINDOW */
 	x_size_hints_t hints;
 	memset(&hints, 0, sizeof(hints));
-	hints.flags      = X_MIN_SIZE | X_MAX_SIZE;
-	hints.min_width  = hints.max_width  = w;
-	hints.min_height = hints.max_height = h;
+	hints.flags      = X_MIN_SIZE;
+	hints.min_width  = width;
+	hints.min_height = height;
 	x_XSetWMNormalHints(display, window, &hints);
 	delete_atom = x_XInternAtom(display, "WM_DELETE_WINDOW", 0);
 	x_XSetWMProtocols(display, window, &delete_atom, 1);
@@ -326,7 +379,7 @@ void chip_sys_window_open(slot_t *args) {
 	free(name);
 
 	x_XSelectInput(display, window, X_KEY_PRESS_MASK | X_KEY_RELEASE_MASK | X_BUTTON_MASKS | X_ENTER_MASK | X_MOTION_MASK |
-	                                X_EXPOSURE_MASK | X_FOCUS_MASK);
+	                                X_EXPOSURE_MASK | X_STRUCTURE_MASK | X_FOCUS_MASK);
 	/* held keys repeat as presses only, without releases in between */
 	int supported;
 	x_XkbSetDetectableAutoRepeat(display, 1, &supported);
@@ -334,15 +387,66 @@ void chip_sys_window_open(slot_t *args) {
 	x_XSync(display, 0);
 
 	pointer_known = 0;
-	pointer_x     = w / 2;
-	pointer_y     = h / 2;
+	pointer_x     = window_w / 2;
+	pointer_y     = window_h / 2;
 	motion_x      = motion_y = 0;
 	grab_wanted   = grabbed = warping = 0;
+	fullscreen    = 0;
 	result(args, 1);
 }
 
-static void put_image(void) {
-	x_XPutImage(display, window, gc, image, 0, 0, 0, 0, (unsigned)(width * scale), (unsigned)(height * scale));
+/*
+	A black image as large as the window, and where the framebuffer goes in
+	it: as large as fits with its shape kept, in the middle. 0 if the
+	display's pixels are not 16 or 32 bits.
+*/
+static int make_image(void) {
+	char      *pixels = calloc((size_t)window_w * window_h, 4);
+	x_image_t *made   = pixels ? x_XCreateImage(display, visual, (unsigned)depth, X_Z_PIXMAP, 0, pixels,
+	                                            (unsigned)window_w, (unsigned)window_h, 32, 0) : NULL;
+	int       *view   = NULL;
+	if(made && (made->bits_per_pixel == 32 || made->bits_per_pixel == 16)) {
+		if((int64_t)window_w * height <= (int64_t)window_h * width) {
+			view_w = window_w;
+			view_h = (int)((int64_t)window_w * height / width);
+		} else {
+			view_w = (int)((int64_t)window_h * width / height);
+			view_h = window_h;
+		}
+		view_w = view_w < 1 ? 1 : view_w;
+		view_h = view_h < 1 ? 1 : view_h;
+		view = malloc((size_t)view_w * sizeof(int));
+	}
+	if(!view) {
+		if(made) {
+			x_XDestroyImage(made);   /* frees pixels too */
+		} else {
+			free(pixels);
+		}
+		return 0;
+	}
+	made->byte_order = X_LSB_FIRST;
+	if(image) {
+		x_XDestroyImage(image);
+	}
+	image = made;
+	free(columns);
+	columns = view;
+	view_x = (window_w - view_w) / 2;
+	view_y = (window_h - view_h) / 2;
+	for(int x = 0; x < view_w; x++) {
+		columns[x] = (int)((int64_t)x * width / view_w);
+	}
+	return 1;
+}
+
+/* the whole image, after the window was covered or resized, or only the framebuffer in it */
+static void put_image(int whole) {
+	if(whole) {
+		x_XPutImage(display, window, gc, image, 0, 0, 0, 0, (unsigned)image->width, (unsigned)image->height);
+	} else {
+		x_XPutImage(display, window, gc, image, view_x, view_y, view_x, view_y, (unsigned)view_w, (unsigned)view_h);
+	}
 }
 
 static uint32_t channel_value(int64_t rgb, int index) {
@@ -362,27 +466,48 @@ void chip_sys_window_draw(slot_t *args) {
 		return;
 	}
 
-	int line = image->bytes_per_line;
-	for(int y = 0; y < height; y++) {
-		for(int x = 0; x < width; x++) {
-			int64_t  rgb   = pixels->slots[y * width + x].i;
-			uint32_t value = channel_value(rgb, 0) | channel_value(rgb, 1) | channel_value(rgb, 2);
-			for(int sy = 0; sy < scale; sy++) {
-				char *row = image->data + (size_t)(y * scale + sy) * line;
-				for(int sx = 0; sx < scale; sx++) {
-					int px = x * scale + sx;
-					if(image->bits_per_pixel == 32) {
-						memcpy(row + px * 4, &value, 4);
-					} else {
-						uint16_t short_value = (uint16_t)value;
-						memcpy(row + px * 2, &short_value, 2);
-					}
-				}
-			}
+	/* a new image when the window changed size, the old one's bars are gone with it */
+	int whole = 0;
+	if(image->width != window_w || image->height != window_h) {
+		if(!make_image()) {
+			chip_rt_fail(NULL, -1, "window_draw: out of memory for a %d x %d window", window_w, window_h);
 		}
+		whole = 1;
 	}
 
-	put_image();
+	/* each row of the framebuffer turned into the window's pixels once, then spread over the rows of the view it covers */
+	int   line = image->bytes_per_line;
+	int   wide = image->bits_per_pixel == 32;
+	int   last = -1;
+	char *previous = NULL;
+	for(int y = 0; y < view_h; y++) {
+		int   source = (int)((int64_t)y * height / view_h);
+		char *out    = image->data + (size_t)(view_y + y) * line + (size_t)view_x * (wide ? 4 : 2);
+		if(source == last) {
+			memcpy(out, previous, (size_t)view_w * (wide ? 4 : 2));
+		} else {
+			const slot_t *in = &pixels->slots[(int64_t)source * width];
+			for(int x = 0; x < width; x++) {
+				int64_t rgb = in[x].i;
+				row[x] = channel_value(rgb, 0) | channel_value(rgb, 1) | channel_value(rgb, 2);
+			}
+			if(wide) {
+				uint32_t *pixel = (uint32_t *)out;
+				for(int x = 0; x < view_w; x++) {
+					pixel[x] = row[columns[x]];
+				}
+			} else {
+				uint16_t *pixel = (uint16_t *)out;
+				for(int x = 0; x < view_w; x++) {
+					pixel[x] = (uint16_t)row[columns[x]];
+				}
+			}
+			last = source;
+		}
+		previous = out;
+	}
+
+	put_image(whole);
 	/* waits until the server has drawn it, so frames do not pile up */
 	x_XSync(display, 0);
 	result(args, 1);
@@ -461,7 +586,7 @@ static void ungrab_pointer(void) {
 
 /* a grabbed pointer goes back to the middle of the window once the events are read */
 static void center_pointer(void) {
-	int center_x = width * scale / 2, center_y = height * scale / 2;
+	int center_x = window_w / 2, center_y = window_h / 2;
 	if(warping > 0) {
 		warping--;
 	}
@@ -472,7 +597,7 @@ static void center_pointer(void) {
 }
 
 static void pointer_moved(int x, int y) {
-	if(warping && x == width * scale / 2 && y == height * scale / 2) {
+	if(warping && x == window_w / 2 && y == window_h / 2) {
 		/* the event of the warp, not a motion */
 		warping = 0;
 	} else if(pointer_known) {
@@ -551,7 +676,18 @@ void chip_sys_window_event(slot_t *args) {
 			}
 			break;
 			case X_EXPOSE:
-				put_image();
+				/* a resized window gets its new image with the next frame */
+				if(image->width == window_w && image->height == window_h) {
+					put_image(1);
+				}
+			break;
+			case X_CONFIGURE_NOTIFY:
+				if(event.configure.window == window) {
+					window_x = event.configure.x;
+					window_y = event.configure.y;
+					window_w = event.configure.width > 0 ? event.configure.width : 1;
+					window_h = event.configure.height > 0 ? event.configure.height : 1;
+				}
 			break;
 			case X_CLIENT_MESSAGE:
 				if((x_id_t)event.client.data[0] == delete_atom) {
@@ -566,6 +702,12 @@ void chip_sys_window_event(slot_t *args) {
 	}
 }
 
+/* a position in the window to one in the framebuffer, rounding down; outside it on the bars around it */
+static int64_t to_framebuffer(int position, int start, int size, int frame) {
+	int64_t scaled = (int64_t)(position - start) * frame;
+	return scaled >= 0 ? scaled / size : -((-scaled + size - 1) / size);
+}
+
 /*
 	(int[] state): state[0] and state[1] become the pointer's position in
 	framebuffer pixels, state[2] and state[3] how far it moved in window
@@ -577,7 +719,11 @@ void chip_sys_window_mouse(slot_t *args) {
 	if(!state || state->kind != RT_KIND_SLOTS || state->count < 4) {
 		chip_rt_fail(NULL, -1, "window_mouse: the state must be an int[] of at least 4 values");
 	}
-	int64_t values[4] = { pointer_x / (scale ? scale : 1), pointer_y / (scale ? scale : 1), motion_x, motion_y };
+	int64_t values[4] = { 0, 0, motion_x, motion_y };
+	if(display) {
+		values[0] = to_framebuffer(pointer_x, view_x, view_w, width);
+		values[1] = to_framebuffer(pointer_y, view_y, view_h, height);
+	}
 	for(int i = 0; i < 4; i++) {
 		state->slots[i].i      = values[i];
 		state->slots[i].is_ref = 0;
@@ -606,14 +752,79 @@ void chip_sys_window_grab(slot_t *args) {
 	result(args, grabbed);
 }
 
+/* whether a window manager that knows the EWMH, and so _NET_WM_STATE_FULLSCREEN, runs */
+static int ewmh_window_manager(void) {
+	x_id_t check = x_XInternAtom(display, "_NET_SUPPORTING_WM_CHECK", 1);
+	if(!check) {
+		return 0;
+	}
+	x_id_t         type;
+	int            format;
+	unsigned long  count, after;
+	unsigned char *data = NULL;
+	int found = x_XGetWindowProperty(display, root, check, 0, 1, 0, X_ATOM_WINDOW, &type, &format, &count, &after, &data) == 0 &&
+	            data && count == 1;
+	if(data) {
+		x_XFree(data);
+	}
+	return found;
+}
+
+/*
+	(int on): 1 shows the window on the whole screen, 0 as it was; returns
+	1 if it asked for it. A window manager does it when it gets the EWMH
+	request; without one the window covers the screen itself.
+*/
+void chip_sys_window_fullscreen(slot_t *args) {
+	int on = args[0].i != 0;
+	result(args, 0);
+	if(!display) {
+		return;
+	}
+	if(ewmh_window_manager()) {
+		x_id_t state = x_XInternAtom(display, "_NET_WM_STATE", 0);
+		x_id_t full  = x_XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", 0);
+		/* the property for a window manager that has not taken the window yet, the message for one that has */
+		x_XChangeProperty(display, window, state, X_ATOM_ATOM, 32, X_PROP_REPLACE, (const unsigned char *)&full, on ? 1 : 0);
+		x_event_t event;
+		memset(&event, 0, sizeof(event));
+		event.client.type         = X_CLIENT_MESSAGE;
+		event.client.display      = display;
+		event.client.window       = window;
+		event.client.message_type = state;
+		event.client.format       = 32;
+		event.client.data[0]      = on;    /* _NET_WM_STATE_ADD or _NET_WM_STATE_REMOVE */
+		event.client.data[1]      = (long)full;
+		event.client.data[3]      = 1;     /* from a normal application */
+		x_XSendEvent(display, root, 0, X_SUBSTRUCTURE_REDIRECT_MASK | X_SUBSTRUCTURE_NOTIFY_MASK, &event);
+	} else if(on && !fullscreen) {
+		saved_x = window_x;
+		saved_y = window_y;
+		saved_w = window_w;
+		saved_h = window_h;
+		x_XMoveResizeWindow(display, window, 0, 0, (unsigned)x_XDisplayWidth(display, screen), (unsigned)x_XDisplayHeight(display, screen));
+	} else if(!on && fullscreen) {
+		x_XMoveResizeWindow(display, window, saved_x, saved_y, (unsigned)saved_w, (unsigned)saved_h);
+	}
+	fullscreen = on;
+	x_XSync(display, 0);
+	result(args, 1);
+}
+
 /* (): closes the window */
 void chip_sys_window_close(slot_t *args) {
 	if(display) {
 		ungrab_pointer();
 		invisible_cursor = 0;
+		x_XDestroyImage(image);
+		image = NULL;
 		x_XDestroyWindow(display, window);
 		x_XCloseDisplay(display);
 		display = NULL;
+		free(columns);
+		free(row);
+		columns = NULL;
+		row = NULL;
 	}
 	result(args, 0);
 }

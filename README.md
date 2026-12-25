@@ -371,7 +371,7 @@ Operands can be registers, immediates (decimal or `0x` hexadecimal), labels, sys
 | `System` | `argc`, `arg`, `getenv`, `nanoTime`, `sleep`, `exit`, `panic` |
 | `Math` | written in Chip without syscalls: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10` and `pow` are ports of fdlibm and give the same results as Java's `StrictMath` (`tests/math` compares them); `sqrt` is correctly rounded; `floor`, `ceil`, `round`, `min`, `max`, `abs`, `isNaN`, `isInfinite`; `bits` and `fromBits` between a float and its IEEE 754 bits; `PI`, `E` |
 | `Random` | `Random.integer()` and `Random.string(length)` from the runtime's generator; `new Random(seed)` is a generator that gives the numbers of Java's `java.util.Random`: `nextInt`, `nextFloat`, `nextDouble`, `nextBoolean`, `nextGaussian` |
-| `Window` | a window showing a framebuffer of `0xRRGGBB` pixels, scaled up: `open`, `draw`, `event` for keys and mouse buttons, `mouse` for the pointer's position and motion, `grab` to hide the pointer and keep it in the window for turning with the mouse, `close`; `Key` names the keys and buttons. It uses X11 through libX11, loaded when the window opens |
+| `Window` | a window showing a framebuffer of `0xRRGGBB` pixels, scaled up: `open`, `draw`, `event` for keys and mouse buttons, `mouse` for the pointer's position and motion, `grab` to hide the pointer and keep it in the window for turning with the mouse, `fullscreen` to show it on the whole screen, `close`; `Key` names the keys and buttons. The window can be resized, and the framebuffer is scaled to the largest size that fits, keeping its shape. It uses X11 through libX11, loaded when the window opens |
 | `Png` | `Png.read(path)` decodes a PNG file to an `Image` of `0xAARRGGBB` pixels, with its own inflate |
 | `Socket` | TCP server sockets, `Client`, HTTP `Header` |
 | `GC` | `collect()` |
@@ -516,7 +516,7 @@ The output is small: the runtime is compiled for size with each function in its 
 | `tests/fib` | 1.3 KB | 9 KB |
 | `tests/objects` | 3.1 KB | 12.5 KB |
 | `tests/md5` | 6.9 KB | 23.1 KB |
-| `games/minicraft` | 91 KB | 203 KB |
+| `games/minicraft` | 91 KB | 206 KB |
 | `games/fps` | 115 KB | 263 KB |
 
 A C "hello world" linked the same way is 5 KB.
