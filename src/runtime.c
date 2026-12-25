@@ -144,19 +144,78 @@ void chip_rt_init(void) {
 
 /*
 	allocation
+
+	Most objects are small: strings, short arrays, objects with a few
+	fields. Those, up to SMALL_LIMIT bytes, come from a free list per size
+	in steps of SMALL_STEP bytes, and new ones are cut from chunks of
+	CHUNK_SIZE bytes; the collector puts freed ones back on their list.
+	That is a few instructions instead of calloc and free, which glibc
+	spends most of its time on for small blocks. Bigger objects come from
+	calloc.
 */
 
-static object_t *allocate(object_kind_t kind, uint32_t class, int64_t count, size_t data_size) {
-	size_t size = sizeof(object_t) + data_size;
+#define SMALL_STEP  16
+#define SMALL_LIMIT 512
+#define CHUNK_SIZE  (256u << 10)
+
+typedef struct free_block_t {
+	struct free_block_t *next;
+} free_block_t;
+
+static free_block_t *free_lists[SMALL_LIMIT / SMALL_STEP + 1];
+static char         *chunk_next = NULL;
+static char         *chunk_end  = NULL;
+
+/* the bytes an object takes, rounded up to SMALL_STEP for small ones */
+static size_t object_size(object_kind_t kind, int64_t count) {
+	size_t size = sizeof(object_t) + (kind == RT_KIND_BYTES ? (size_t)count + 1 : (size_t)count * sizeof(slot_t));
+	return size <= SMALL_LIMIT ? (size + SMALL_STEP - 1) / SMALL_STEP * SMALL_STEP : size;
+}
+
+/* zeroed memory for a small object, NULL if there is none */
+static void *small_allocate(size_t size) {
+	free_block_t **list = &free_lists[size / SMALL_STEP];
+	if(*list) {
+		free_block_t *block = *list;
+		*list = block->next;
+		memset(block, 0, size);
+		return block;
+	}
+	if((size_t)(chunk_end - chunk_next) < size) {
+		chunk_next = calloc(1, CHUNK_SIZE);
+		if(!chunk_next) {
+			chunk_end = NULL;
+			return NULL;
+		}
+		chunk_end = chunk_next + CHUNK_SIZE;
+	}
+	void *block = chunk_next;
+	chunk_next += size;
+	return block;
+}
+
+static void release(object_t *object) {
+	size_t size = object_size(object->kind, object->count);
+	if(size > SMALL_LIMIT) {
+		free(object);
+		return;
+	}
+	free_block_t *block = (free_block_t *)object;
+	block->next = free_lists[size / SMALL_STEP];
+	free_lists[size / SMALL_STEP] = block;
+}
+
+static object_t *allocate(object_kind_t kind, uint32_t class, int64_t count) {
+	size_t size = object_size(kind, count);
 
 	if(allocated_bytes + size > gc_threshold) {
 		chip_rt_gc();
 	}
 
-	object_t *object = calloc(1, size);
+	object_t *object = size <= SMALL_LIMIT ? small_allocate(size) : calloc(1, size);
 	if(!object) {
 		chip_rt_gc();
-		object = calloc(1, size);
+		object = size <= SMALL_LIMIT ? small_allocate(size) : calloc(1, size);
 		if(!object) {
 			fatal("out of memory");
 		}
@@ -179,7 +238,7 @@ static void set_ref(slot_t *slot, object_t *object) {
 }
 
 void chip_rt_new(int64_t nfields, int64_t class, slot_t *dest) {
-	set_ref(dest, allocate(RT_KIND_OBJECT, (uint32_t)class, nfields, (size_t)nfields * sizeof(slot_t)));
+	set_ref(dest, allocate(RT_KIND_OBJECT, (uint32_t)class, nfields));
 }
 
 static object_t *new_array(int64_t count, int64_t kind) {
@@ -190,11 +249,8 @@ static object_t *new_array(int64_t count, int64_t kind) {
 		fatal("array of %lld elements is too large", (long long)count);
 	}
 
-	if(kind == ARRAY_BYTES) {
-		/* one extra zero byte so the contents can be handed to C as a string */
-		return allocate(RT_KIND_BYTES, CHIP_NONE, count, (size_t)count + 1);
-	}
-	return allocate(RT_KIND_SLOTS, CHIP_NONE, count, (size_t)count * sizeof(slot_t));
+	/* char[] has one extra zero byte, so the contents can be handed to C as a string */
+	return allocate(kind == ARRAY_BYTES ? RT_KIND_BYTES : RT_KIND_SLOTS, CHIP_NONE, count);
 }
 
 void chip_rt_newarray(int64_t length, int64_t kind, slot_t *dest) {
@@ -263,11 +319,11 @@ void chip_rt_gc(void) {
 		object_t *object = *link;
 		if(object->marked) {
 			object->marked = 0;
-			live_bytes += sizeof(object_t) + (object->kind == RT_KIND_BYTES ? (size_t)object->count + 1 : (size_t)object->count * sizeof(slot_t));
+			live_bytes += object_size(object->kind, object->count);
 			link = &object->next;
 		} else {
 			*link = object->next;
-			free(object);
+			release(object);
 		}
 	}
 
