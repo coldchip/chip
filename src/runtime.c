@@ -25,6 +25,7 @@
 
 slot_t          *chip_rt_stack_base    = NULL;
 slot_t          *chip_rt_stack_limit   = NULL;
+slot_t          *chip_rt_stack_top     = NULL;
 char            *chip_rt_guard_end     = NULL;
 
 static object_t *objects         = NULL;
@@ -127,7 +128,7 @@ void chip_rt_init(void) {
 	*/
 	size_t page  = 4096;
 	size_t size  = (slots * sizeof(slot_t) + page - 1) / page * page;
-	size_t guard = (2 * (size_t)(CHIP_MAX_LOCALS + CHIP_MAX_STACK + 1) * sizeof(slot_t) + page - 1) / page * page;
+	size_t guard = (2 * (size_t)(CHIP_MAX_REGS + 1) * sizeof(slot_t) + page - 1) / page * page;
 
 	char *stack = mmap(NULL, size + guard, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if(stack == MAP_FAILED ||
@@ -137,6 +138,7 @@ void chip_rt_init(void) {
 
 	chip_rt_stack_base  = (slot_t *)stack;
 	chip_rt_stack_limit = (slot_t *)(stack + size);
+	chip_rt_stack_top   = chip_rt_stack_base;
 	chip_rt_guard_end   = stack + size + guard;
 }
 
@@ -144,16 +146,16 @@ void chip_rt_init(void) {
 	allocation
 */
 
-static object_t *allocate(object_kind_t kind, uint32_t class, int64_t count, size_t data_size, slot_t *top) {
+static object_t *allocate(object_kind_t kind, uint32_t class, int64_t count, size_t data_size) {
 	size_t size = sizeof(object_t) + data_size;
 
 	if(allocated_bytes + size > gc_threshold) {
-		chip_rt_gc(top);
+		chip_rt_gc();
 	}
 
 	object_t *object = calloc(1, size);
 	if(!object) {
-		chip_rt_gc(top);
+		chip_rt_gc();
 		object = calloc(1, size);
 		if(!object) {
 			fatal("out of memory");
@@ -177,10 +179,10 @@ static void set_ref(slot_t *slot, object_t *object) {
 }
 
 void chip_rt_new(int64_t nfields, int64_t class, slot_t *dest) {
-	set_ref(dest, allocate(RT_KIND_OBJECT, (uint32_t)class, nfields, (size_t)nfields * sizeof(slot_t), dest));
+	set_ref(dest, allocate(RT_KIND_OBJECT, (uint32_t)class, nfields, (size_t)nfields * sizeof(slot_t)));
 }
 
-static object_t *new_array(int64_t count, int64_t kind, slot_t *top) {
+static object_t *new_array(int64_t count, int64_t kind) {
 	if(count < 0) {
 		fatal("negative array size %lld", (long long)count);
 	}
@@ -190,17 +192,17 @@ static object_t *new_array(int64_t count, int64_t kind, slot_t *top) {
 
 	if(kind == ARRAY_BYTES) {
 		/* one extra zero byte so the contents can be handed to C as a string */
-		return allocate(RT_KIND_BYTES, CHIP_NONE, count, (size_t)count + 1, top);
+		return allocate(RT_KIND_BYTES, CHIP_NONE, count, (size_t)count + 1);
 	}
-	return allocate(RT_KIND_SLOTS, CHIP_NONE, count, (size_t)count * sizeof(slot_t), top);
+	return allocate(RT_KIND_SLOTS, CHIP_NONE, count, (size_t)count * sizeof(slot_t));
 }
 
-void chip_rt_newarray(slot_t *slot, int64_t kind) {
-	set_ref(slot, new_array(slot->i, kind, slot));
+void chip_rt_newarray(int64_t length, int64_t kind, slot_t *dest) {
+	set_ref(dest, new_array(length, kind));
 }
 
 void chip_rt_string(const char *data, int64_t length, slot_t *dest) {
-	object_t *object = new_array(length, ARRAY_BYTES, dest);
+	object_t *object = new_array(length, ARRAY_BYTES);
 	memmove(object->slots, data, (size_t)length);
 	set_ref(dest, object);
 }
@@ -208,9 +210,13 @@ void chip_rt_string(const char *data, int64_t length, slot_t *dest) {
 /*
 	mark & sweep garbage collector
 
-	The roots are the static fields and the slots in [stack base, top):
-	every frame's locals and operand stack. Marking uses an explicit stack so long linked lists can
-	not overflow the C stack.
+	The roots are the static fields and the slots in [stack base, stack
+	top): every frame's registers. The header of an object that newlocal
+	keeps in a frame has a 0 where its registers' tags are, so it never
+	looks like a reference. Such a local object is not marked: its fields
+	are slots of the stack, which are roots anyway, and a register of a
+	frame that has returned can still point to where it was. Marking uses
+	an explicit stack so long linked lists can not overflow the C stack.
 */
 
 static object_t **mark_stack          = NULL;
@@ -239,15 +245,16 @@ static void mark_push(object_t *object) {
 
 static void mark_slots(slot_t *begin, slot_t *end) {
 	for(slot_t *slot = begin; slot < end; slot++) {
-		if(slot->is_ref && slot->ref) {
+		if(slot->is_ref && slot->ref &&
+		   ((slot_t *)slot->ref < chip_rt_stack_base || (slot_t *)slot->ref >= chip_rt_stack_limit)) {
 			mark_push(slot->ref);
 		}
 	}
 }
 
-void chip_rt_gc(slot_t *top) {
+void chip_rt_gc(void) {
 	mark_slots(statics, statics + nstatics);
-	mark_slots(chip_rt_stack_base, top);
+	mark_slots(chip_rt_stack_base, chip_rt_stack_top);
 
 	while(mark_stack_size > 0) {
 		object_t *object = mark_stack[--mark_stack_size];
@@ -300,37 +307,37 @@ static void result(slot_t *args, int64_t value) {
 	args[0].is_ref = 0;
 }
 
-void chip_sys_print_int(slot_t *args, slot_t *top) {
+void chip_sys_print_int(slot_t *args) {
 	fprintf(stdout, "%lld\n", (long long)args[0].i);
 	result(args, 0);
 }
 
-void chip_sys_putchar(slot_t *args, slot_t *top) {
+void chip_sys_putchar(slot_t *args) {
 	char c = (char)args[0].i;
 	fwrite(&c, 1, 1, stdout);
 	result(args, 0);
 }
 
-void chip_sys_print(slot_t *args, slot_t *top) {
+void chip_sys_print(slot_t *args) {
 	object_t *s = arg_bytes(args, 0, "print");
 	check_range(s, args[1].i, args[2].i, "print");
 	fwrite((char *)s->slots + args[1].i, 1, (size_t)args[2].i, stdout);
 	result(args, 0);
 }
 
-void chip_sys_clock_start(slot_t *args, slot_t *top) {
+void chip_sys_clock_start(slot_t *args) {
 	clock_gettime(CLOCK_MONOTONIC, &clock_start);
 	result(args, 0);
 }
 
 /* seconds since clock_start, which starts the clock if it never ran */
-void chip_sys_nano_time(slot_t *args, slot_t *top) {
+void chip_sys_nano_time(slot_t *args) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	result(args, (int64_t)now.tv_sec * 1000000000 + now.tv_nsec);
 }
 
-void chip_sys_sleep(slot_t *args, slot_t *top) {
+void chip_sys_sleep(slot_t *args) {
 	int64_t milliseconds = args[0].i;
 	if(milliseconds > 0) {
 		struct timespec delay = { (time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000 };
@@ -340,7 +347,7 @@ void chip_sys_sleep(slot_t *args, slot_t *top) {
 	result(args, 0);
 }
 
-void chip_sys_clock_elapsed(slot_t *args, slot_t *top) {
+void chip_sys_clock_elapsed(slot_t *args) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	if(clock_start.tv_sec == 0 && clock_start.tv_nsec == 0) {
@@ -351,7 +358,7 @@ void chip_sys_clock_elapsed(slot_t *args, slot_t *top) {
 }
 
 /* xorshift64*, the same sequence on every platform for a given CHIP_RANDOM_SEED */
-void chip_sys_rand(slot_t *args, slot_t *top) {
+void chip_sys_rand(slot_t *args) {
 	if(random_state == 0) {
 		struct timespec now;
 		clock_gettime(CLOCK_REALTIME, &now);
@@ -368,7 +375,7 @@ void chip_sys_rand(slot_t *args, slot_t *top) {
 	result(args, (int64_t)((random_state * 0x2545f4914f6cdd1dull) >> 33));
 }
 
-void chip_sys_socket(slot_t *args, slot_t *top) {
+void chip_sys_socket(slot_t *args) {
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if(fd >= 0) {
 		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int));
@@ -376,7 +383,7 @@ void chip_sys_socket(slot_t *args, slot_t *top) {
 	result(args, fd);
 }
 
-void chip_sys_bind(slot_t *args, slot_t *top) {
+void chip_sys_bind(slot_t *args) {
 	object_t *ip      = arg_bytes(args, 1, "bind");
 	char     *address = strndup((char *)ip->slots, (size_t)ip->count);
 
@@ -391,31 +398,31 @@ void chip_sys_bind(slot_t *args, slot_t *top) {
 	result(args, bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(fd, 16) == 0);
 }
 
-void chip_sys_accept(slot_t *args, slot_t *top) {
+void chip_sys_accept(slot_t *args) {
 	result(args, accept((int)args[0].i, NULL, NULL));
 }
 
-void chip_sys_read(slot_t *args, slot_t *top) {
+void chip_sys_read(slot_t *args) {
 	object_t *buffer = arg_bytes(args, 1, "read");
 	check_range(buffer, 0, args[2].i, "read");
 	result(args, read((int)args[0].i, buffer->slots, (size_t)args[2].i));
 }
 
-void chip_sys_write(slot_t *args, slot_t *top) {
+void chip_sys_write(slot_t *args) {
 	object_t *buffer = arg_bytes(args, 1, "write");
 	check_range(buffer, 0, args[2].i, "write");
 	result(args, write((int)args[0].i, buffer->slots, (size_t)args[2].i));
 }
 
-void chip_sys_close(slot_t *args, slot_t *top) {
+void chip_sys_close(slot_t *args) {
 	result(args, close((int)args[0].i));
 }
 
-void chip_sys_exit(slot_t *args, slot_t *top) {
+void chip_sys_exit(slot_t *args) {
 	exit((int)args[0].i);
 }
 
-void chip_sys_array_copy(slot_t *args, slot_t *top) {
+void chip_sys_array_copy(slot_t *args) {
 	slot_t *d = &args[0];
 	slot_t *s = &args[2];
 	if(!d->is_ref || !d->ref || !s->is_ref || !s->ref) {
@@ -433,12 +440,12 @@ void chip_sys_array_copy(slot_t *args, slot_t *top) {
 	result(args, 0);
 }
 
-void chip_sys_gc(slot_t *args, slot_t *top) {
-	chip_rt_gc(top);
+void chip_sys_gc(slot_t *args) {
+	chip_rt_gc();
 	result(args, 0);
 }
 
-void chip_sys_read_line(slot_t *args, slot_t *top) {
+void chip_sys_read_line(slot_t *args) {
 	object_t *buffer = arg_bytes(args, 0, "read_line");
 	int64_t   size   = args[1].i;
 	check_range(buffer, 0, size, "read_line");
@@ -453,7 +460,7 @@ void chip_sys_read_line(slot_t *args, slot_t *top) {
 	result(args, (length == 0 && c == EOF) ? -1 : length);
 }
 
-void chip_sys_float_to_string(slot_t *args, slot_t *top) {
+void chip_sys_float_to_string(slot_t *args) {
 	object_t *buffer = arg_bytes(args, 1, "float_to_string");
 	int       length = snprintf((char *)buffer->slots, (size_t)buffer->count + 1, "%f", args[0].f);
 	result(args, length > buffer->count ? buffer->count : length);
@@ -465,50 +472,49 @@ static const char *arg_string(slot_t *args, int index, const char *name) {
 }
 
 /* the result is a new char[] holding text, or null */
-static void result_string(slot_t *args, slot_t *top, const char *text) {
+static void result_string(slot_t *args, const char *text) {
 	if(!text) {
 		args[0].ref    = NULL;
 		args[0].is_ref = 0;
 		return;
 	}
-	chip_rt_string(text, (int64_t)strlen(text), top);
-	args[0] = *top;
+	chip_rt_string(text, (int64_t)strlen(text), &args[0]);
 }
 
-void chip_sys_open(slot_t *args, slot_t *top) {
+void chip_sys_open(slot_t *args) {
 	static const int modes[] = { O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND };
 	const char *path = arg_string(args, 0, "open");
 	int64_t     mode = args[1].i;
 	result(args, mode >= 0 && mode <= 2 ? open(path, modes[mode] | O_CLOEXEC, 0644) : -1);
 }
 
-void chip_sys_argc(slot_t *args, slot_t *top) {
+void chip_sys_argc(slot_t *args) {
 	result(args, program_argc);
 }
 
-void chip_sys_arg(slot_t *args, slot_t *top) {
+void chip_sys_arg(slot_t *args) {
 	int64_t i = args[0].i;
 	if(i < 0 || i >= program_argc) {
 		fatal("arg: index %lld out of bounds for %d arguments", (long long)i, program_argc);
 	}
-	result_string(args, top, program_argv[i]);
+	result_string(args, program_argv[i]);
 }
 
-void chip_sys_getenv(slot_t *args, slot_t *top) {
-	result_string(args, top, getenv(arg_string(args, 0, "getenv")));
+void chip_sys_getenv(slot_t *args) {
+	result_string(args, getenv(arg_string(args, 0, "getenv")));
 }
 
-void chip_sys_realpath(slot_t *args, slot_t *top) {
+void chip_sys_realpath(slot_t *args) {
 	char resolved[PATH_MAX];
-	result_string(args, top, realpath(arg_string(args, 0, "realpath"), resolved));
+	result_string(args, realpath(arg_string(args, 0, "realpath"), resolved));
 }
 
-void chip_sys_parse_float(slot_t *args, slot_t *top) {
+void chip_sys_parse_float(slot_t *args) {
 	args[0].f      = strtod(arg_string(args, 0, "parse_float"), NULL);
 	args[0].is_ref = 0;
 }
 
-void chip_sys_panic(slot_t *args, slot_t *top) {
+void chip_sys_panic(slot_t *args) {
 	object_t *message = arg_bytes(args, 0, "panic");
 	fatal("%.*s", (int)message->count, (const char *)message->slots);
 }

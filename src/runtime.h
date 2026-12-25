@@ -7,11 +7,17 @@
 	it calls.
 
 	All live values sit in one array of slots, the slot stack. A frame is a
-	window into it: 'this', parameters, locals, then the operand stack. A
-	call passes arguments by making the callee's frame start at the first
-	argument, and the return value replaces them. The garbage collector's
-	roots are exactly the slots below the current top of stack, which every
-	allocating function receives as 'top'.
+	window into it: the registers of a method, 'this' and the parameters
+	first. A call passes arguments by making the callee's frame start at the
+	first argument, and the return value replaces it.
+
+	The garbage collector's roots are the static fields and the slots below
+	chip_rt_stack_top, the highest end of a frame so far, which every method
+	raises when it starts. So a slot is scanned by every collection from
+	the moment it is first written, and never refers to a freed object, even
+	when it is a dead register: a frame's registers do not have to be
+	cleared, and the registers of a caller above a smaller callee's frame
+	stay roots.
 */
 
 #ifndef RUNTIME_H
@@ -23,14 +29,15 @@
 
 typedef struct object_t object_t;
 
-/* a reference tag is always 0 or 1, native code writes only its low byte */
+/* a register, field, array element or static field */
 typedef struct slot_t {
 	union {
 		int64_t   i;
 		double    f;
 		object_t *ref;
 	};
-	int64_t is_ref;
+	uint8_t   is_ref;     /* 1 if ref is a reference (or null) the collector follows */
+	uint8_t   unused[7];
 } slot_t;
 
 typedef enum {
@@ -74,6 +81,7 @@ typedef enum {
 
 extern slot_t       *chip_rt_stack_base;
 extern slot_t       *chip_rt_stack_limit;   /* first slot past the end, the guard region starts here */
+extern slot_t       *chip_rt_stack_top;     /* the end of the slots frames have used, see above */
 extern char         *chip_rt_guard_end;
 
 void                 chip_rt_init(void);
@@ -90,14 +98,11 @@ _Noreturn void       chip_rt_null_fail(uintptr_t return_address);
 _Noreturn void       chip_rt_cast_fail(object_t *object, uint32_t class, const char *const *class_names, uintptr_t return_address);
 void                 chip_rt_ldc(const uint32_t *constant, slot_t *dest);
 
-/*
-	Allocation writes the new reference to a slot; the slots below it are
-	the garbage collector's roots.
-*/
+/* allocation writes the new reference to dest, which can be one of the roots */
 void                 chip_rt_new(int64_t nfields, int64_t class, slot_t *dest);
-void                 chip_rt_newarray(slot_t *slot, int64_t kind);   /* *slot holds the length */
+void                 chip_rt_newarray(int64_t length, int64_t kind, slot_t *dest);
 void                 chip_rt_string(const char *data, int64_t length, slot_t *dest);
-void                 chip_rt_gc(slot_t *top);
+void                 chip_rt_gc(void);
 
 double               chip_rt_fmod(double a, double b);
 int64_t              chip_rt_f2i(double value);
@@ -110,7 +115,7 @@ _Noreturn void       chip_rt_fail(const char *method, int64_t addr, const char *
 	Syscalls (CHIP_SYSCALLS in bytecode.h): the arguments are args[0..argc),
 	the result is written to args[0].
 */
-#define DEFINE_SYSCALL(number, name, argc, function) void chip_sys_##function(slot_t *args, slot_t *top);
+#define DEFINE_SYSCALL(number, name, argc, function) void chip_sys_##function(slot_t *args);
 CHIP_SYSCALLS
 #undef DEFINE_SYSCALL
 

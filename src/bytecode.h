@@ -1,23 +1,44 @@
 /*
 	Chip bytecode: instruction set, file format, verifier and disassembler.
 
-	Instructions are one opcode byte, optionally followed by a single operand
-	encoded as a signed LEB128 integer (1 to 10 bytes, small values are
-	short). Jump operands are byte offsets from the start of the method,
-	call operands are method indices, new, instanceof and checkcast take a
-	class index and getstatic/putstatic a static field index.
+	The machine has registers instead of an operand stack, and its
+	instructions follow RISC-V: three-register arithmetic, register and
+	immediate forms, compare-and-branch without flags, and loads and stores
+	as the only instructions that touch objects. Every method has a frame
+	of numbered registers, each a 16-byte slot holding an int, a float or
+	a reference with a tag byte, so the garbage collector can find the
+	references. Register 0 is 'this', the parameters follow, then the
+	local variables and the compiler's temporaries.
 
-	The machine is a stack machine. Every value is a 16-byte slot that holds
-	an int, a float or an object reference; references are tagged so the
-	garbage collector can find them. Each call gets a frame of local slots:
-	slot 0 is 'this', followed by the parameters and then the locals. The
-	operand stack sits right above the locals.
+	An instruction is an opcode byte followed by its operands, each a
+	signed LEB128 number (1 to 10 bytes, small values are short), so there
+	are no limits on register numbers or immediates. Which operands an
+	instruction has is given by its format, a string with one letter per
+	operand:
 
-	The verifier (chip_method_decode) proves that the operand stack depth
-	is the same on every path into each instruction, so the depth at every
-	instruction is a compile-time constant. The interpreter uses that to
-	size frames and the native compiler uses it to give every stack entry a
-	fixed address.
+	    d   register written        r   register read
+	    i   immediate               l   jump target, a byte offset in the method
+	    m   method                  c   class
+	    k   string constant         f   field number
+	    s   static field            y   syscall number
+	    a   array kind (ARRAY_BYTES or ARRAY_SLOTS)
+	    b   the first register of a call's arguments: 'this' and the
+	        parameters in b, b + 1, ...; the result comes back in b
+	    o   the first of the registers that hold an object in the frame
+	    t   a jump table: a count n, the default target, then n targets
+
+	A call makes the callee's frame start at register b of the caller's,
+	so the arguments become the callee's first registers. The callee's
+	frame extends past the caller's, so a call must have its arguments in
+	the caller's last live registers: the registers after b are
+	overwritten. b is at least 1, so every call moves the frame up and a
+	runaway recursion overflows the slot stack. A frame's registers after
+	the parameters are undefined when the method is called.
+
+	The verifier (chip_method_decode) checks every method before it runs:
+	operands in range, jumps that land on instructions, calls whose
+	arguments fit in the frame, registers written before they are read on
+	every path, and no path that runs off the end.
 
 	Classes are listed parents first, in depth-first order, so the classes
 	that extend a class come right after it: an object is an instance of
@@ -31,7 +52,7 @@
 		magic "\x7f" "CHIP" 0 0 0, version, entry method, method count,
 		constant count, class count, static field count, code size
 		methods:   name length, name, code offset, code size,
-		           parameter count (including 'this'), local count,
+		           parameter count (including 'this'), register count,
 		           virtual slot (CHIP_NONE if not virtual)
 		constants: length, bytes
 		classes:   name length, name, parent (CHIP_NONE for none), field
@@ -49,127 +70,96 @@
 
 #define CHIP_MAGIC        "\x7f" "CHIP\0\0\0"
 #define CHIP_MAGIC_SIZE   8
-#define CHIP_VERSION      3
+#define CHIP_VERSION      4
 
-#define CHIP_MAX_LOCALS   65535
-#define CHIP_MAX_STACK    65535
+#define CHIP_MAX_REGS     65535
 #define CHIP_MAX_FIELDS   65535
 #define CHIP_MAX_CLASSES  65535
 #define CHIP_MAX_STATICS  65535
+#define CHIP_MAX_OPERANDS 3     /* operands before a jump table */
 
 #define CHIP_NONE         0xffffffffu   /* no parent class, virtual slot or method */
 
 /*
-	DEFINE_OP(name, mnemonic, has operand, pops, pushes)
+	DEFINE_OP(name, mnemonic, format). Below, d, r1, r2 are the register
+	operands in order, i the immediate.
 
-	A pop count of -1 means the count depends on the operand: 'call' and
-	'callvirt' pop the callee's parameters and 'syscall' pops the syscall's
-	arguments.
-
-	Stack effects, top of stack on the right:
-		dup_x1   a b     -> b a b
-		dup_x2   a b c   -> c a b c
-		dup2     a b     -> a b a b
-		putfield obj v   -> (obj.field = v)
-		checkcast obj    -> obj (stops unless obj is null or an instance)
-		astore   arr i v -> (arr[i] = v)
-		jz/jnz   v       -> (jump if v is zero / not zero)
+	Integer arithmetic wraps around at 64 bits; dividing by 0 stops the
+	program, INT64_MIN / -1 is INT64_MIN with remainder 0, and shifts use
+	the low 6 bits of the count. Results of arithmetic and comparisons are
+	ints, so 'addi d, r, 0' turns a reference into its address and
+	'andi d, r, 255' an int into a char. Comparisons give 1 or 0; the
+	other directions swap the operands: a > b is 'slt d, b, a'.
 */
 #define CHIP_OPCODES \
-	DEFINE_OP(OP_NOP,      "nop",      false,  0, 0) \
-	/* constants */ \
-	DEFINE_OP(OP_PUSH,     "push",     true,   0, 1) \
-	DEFINE_OP(OP_PUSH_0,   "push_0",   false,  0, 1) \
-	DEFINE_OP(OP_PUSH_1,   "push_1",   false,  0, 1) \
-	DEFINE_OP(OP_PUSH_2,   "push_2",   false,  0, 1) \
-	DEFINE_OP(OP_PUSH_3,   "push_3",   false,  0, 1) \
-	DEFINE_OP(OP_PUSH_4,   "push_4",   false,  0, 1) \
-	DEFINE_OP(OP_PUSH_5,   "push_5",   false,  0, 1) \
-	DEFINE_OP(OP_FPUSH,    "fpush",    true,   0, 1) \
-	DEFINE_OP(OP_LDC,      "ldc",      true,   0, 1) \
-	/* stack */ \
-	DEFINE_OP(OP_POP,      "pop",      false,  1, 0) \
-	DEFINE_OP(OP_DUP,      "dup",      false,  1, 2) \
-	DEFINE_OP(OP_DUP_X1,   "dup_x1",   false,  2, 3) \
-	DEFINE_OP(OP_DUP_X2,   "dup_x2",   false,  3, 4) \
-	DEFINE_OP(OP_DUP2,     "dup2",     false,  2, 4) \
-	/* locals */ \
-	DEFINE_OP(OP_LOAD,     "load",     true,   0, 1) \
-	DEFINE_OP(OP_LOAD_0,   "load_0",   false,  0, 1) \
-	DEFINE_OP(OP_LOAD_1,   "load_1",   false,  0, 1) \
-	DEFINE_OP(OP_LOAD_2,   "load_2",   false,  0, 1) \
-	DEFINE_OP(OP_LOAD_3,   "load_3",   false,  0, 1) \
-	DEFINE_OP(OP_LOAD_4,   "load_4",   false,  0, 1) \
-	DEFINE_OP(OP_LOAD_5,   "load_5",   false,  0, 1) \
-	DEFINE_OP(OP_STORE,    "store",    true,   1, 0) \
-	DEFINE_OP(OP_STORE_0,  "store_0",  false,  1, 0) \
-	DEFINE_OP(OP_STORE_1,  "store_1",  false,  1, 0) \
-	DEFINE_OP(OP_STORE_2,  "store_2",  false,  1, 0) \
-	DEFINE_OP(OP_STORE_3,  "store_3",  false,  1, 0) \
-	DEFINE_OP(OP_STORE_4,  "store_4",  false,  1, 0) \
-	DEFINE_OP(OP_STORE_5,  "store_5",  false,  1, 0) \
-	/* integer arithmetic (64-bit, wrapping) */ \
-	DEFINE_OP(OP_ADD,      "add",      false,  2, 1) \
-	DEFINE_OP(OP_SUB,      "sub",      false,  2, 1) \
-	DEFINE_OP(OP_MUL,      "mul",      false,  2, 1) \
-	DEFINE_OP(OP_DIV,      "div",      false,  2, 1) \
-	DEFINE_OP(OP_MOD,      "mod",      false,  2, 1) \
-	DEFINE_OP(OP_NEG,      "neg",      false,  1, 1) \
-	DEFINE_OP(OP_AND,      "and",      false,  2, 1) \
-	DEFINE_OP(OP_OR,       "or",       false,  2, 1) \
-	DEFINE_OP(OP_XOR,      "xor",      false,  2, 1) \
-	DEFINE_OP(OP_NOT,      "not",      false,  1, 1) \
-	DEFINE_OP(OP_SHL,      "shl",      false,  2, 1) \
-	DEFINE_OP(OP_SHR,      "shr",      false,  2, 1) \
-	/* float arithmetic (IEEE 754 double) */ \
-	DEFINE_OP(OP_FADD,     "fadd",     false,  2, 1) \
-	DEFINE_OP(OP_FSUB,     "fsub",     false,  2, 1) \
-	DEFINE_OP(OP_FMUL,     "fmul",     false,  2, 1) \
-	DEFINE_OP(OP_FDIV,     "fdiv",     false,  2, 1) \
-	DEFINE_OP(OP_FMOD,     "fmod",     false,  2, 1) \
-	DEFINE_OP(OP_FNEG,     "fneg",     false,  1, 1) \
-	/* comparisons, push 1 or 0 */ \
-	DEFINE_OP(OP_EQ,       "eq",       false,  2, 1) \
-	DEFINE_OP(OP_NE,       "ne",       false,  2, 1) \
-	DEFINE_OP(OP_LT,       "lt",       false,  2, 1) \
-	DEFINE_OP(OP_LE,       "le",       false,  2, 1) \
-	DEFINE_OP(OP_GT,       "gt",       false,  2, 1) \
-	DEFINE_OP(OP_GE,       "ge",       false,  2, 1) \
-	DEFINE_OP(OP_FEQ,      "feq",      false,  2, 1) \
-	DEFINE_OP(OP_FNE,      "fne",      false,  2, 1) \
-	DEFINE_OP(OP_FLT,      "flt",      false,  2, 1) \
-	DEFINE_OP(OP_FLE,      "fle",      false,  2, 1) \
-	DEFINE_OP(OP_FGT,      "fgt",      false,  2, 1) \
-	DEFINE_OP(OP_FGE,      "fge",      false,  2, 1) \
-	/* conversions */ \
-	DEFINE_OP(OP_I2F,      "i2f",      false,  1, 1) \
-	DEFINE_OP(OP_F2I,      "f2i",      false,  1, 1) /* truncates, NaN and out of range give INT64_MIN */ \
-	DEFINE_OP(OP_I2C,      "i2c",      false,  1, 1) /* keeps the low 8 bits */ \
-	DEFINE_OP(OP_R2I,      "r2i",      false,  1, 1) /* reference to its address, null is 0 */ \
-	/* control flow */ \
-	DEFINE_OP(OP_JMP,      "jmp",      true,   0, 0) \
-	DEFINE_OP(OP_JZ,       "jz",       true,   1, 0) \
-	DEFINE_OP(OP_JNZ,      "jnz",      true,   1, 0) \
-	DEFINE_OP(OP_CALL,     "call",     true,  -1, 1) \
-	DEFINE_OP(OP_CALLVIRT, "callvirt", true,  -1, 1) \
-	DEFINE_OP(OP_RET,      "ret",      false,  1, 0) \
-	DEFINE_OP(OP_SYSCALL,  "syscall",  true,  -1, 1) \
+	/* constants and moves */ \
+	DEFINE_OP(OP_LI,         "li",         "di")    /* d = i; floats are their IEEE 754 bits, null is 0 */ \
+	DEFINE_OP(OP_MV,         "mv",         "dr")    /* d = r, with its reference tag */ \
+	DEFINE_OP(OP_LDSTR,      "ldstr",      "dk")    /* d = a new char[] with the bytes of constant k */ \
+	/* integer arithmetic */ \
+	DEFINE_OP(OP_ADD,        "add",        "drr")   /* d = r1 + r2 */ \
+	DEFINE_OP(OP_SUB,        "sub",        "drr") \
+	DEFINE_OP(OP_MUL,        "mul",        "drr") \
+	DEFINE_OP(OP_DIV,        "div",        "drr") \
+	DEFINE_OP(OP_REM,        "rem",        "drr") \
+	DEFINE_OP(OP_AND,        "and",        "drr") \
+	DEFINE_OP(OP_OR,         "or",         "drr") \
+	DEFINE_OP(OP_XOR,        "xor",        "drr") \
+	DEFINE_OP(OP_SLL,        "sll",        "drr")   /* d = r1 << r2 */ \
+	DEFINE_OP(OP_SRA,        "sra",        "drr")   /* d = r1 >> r2, arithmetic */ \
+	DEFINE_OP(OP_ADDI,       "addi",       "dri")   /* d = r + i */ \
+	DEFINE_OP(OP_ANDI,       "andi",       "dri") \
+	DEFINE_OP(OP_ORI,        "ori",        "dri") \
+	DEFINE_OP(OP_XORI,       "xori",       "dri")   /* xori d, r, -1 is bitwise not */ \
+	DEFINE_OP(OP_SLLI,       "slli",       "dri") \
+	DEFINE_OP(OP_SRAI,       "srai",       "dri") \
+	DEFINE_OP(OP_NEG,        "neg",        "dr") \
+	DEFINE_OP(OP_SEQ,        "seq",        "drr")   /* d = r1 == r2 */ \
+	DEFINE_OP(OP_SNE,        "sne",        "drr") \
+	DEFINE_OP(OP_SLT,        "slt",        "drr")   /* d = r1 < r2 */ \
+	DEFINE_OP(OP_SLE,        "sle",        "drr") \
+	/* floats: IEEE 754 doubles */ \
+	DEFINE_OP(OP_FADD,       "fadd",       "drr") \
+	DEFINE_OP(OP_FSUB,       "fsub",       "drr") \
+	DEFINE_OP(OP_FMUL,       "fmul",       "drr") \
+	DEFINE_OP(OP_FDIV,       "fdiv",       "drr") \
+	DEFINE_OP(OP_FREM,       "frem",       "drr")   /* like C's fmod */ \
+	DEFINE_OP(OP_FNEG,       "fneg",       "dr") \
+	DEFINE_OP(OP_FEQ,        "feq",        "drr")   /* NaN is unequal to everything, a != b is 'feq' then 'xori 1' */ \
+	DEFINE_OP(OP_FLT,        "flt",        "drr") \
+	DEFINE_OP(OP_FLE,        "fle",        "drr") \
+	DEFINE_OP(OP_I2F,        "i2f",        "dr") \
+	DEFINE_OP(OP_F2I,        "f2i",        "dr")    /* truncates, NaN and out of range give INT64_MIN */ \
+	/* control */ \
+	DEFINE_OP(OP_J,          "j",          "l") \
+	DEFINE_OP(OP_BEQ,        "beq",        "rrl")   /* jump if r1 == r2 */ \
+	DEFINE_OP(OP_BNE,        "bne",        "rrl") \
+	DEFINE_OP(OP_BLT,        "blt",        "rrl") \
+	DEFINE_OP(OP_BGE,        "bge",        "rrl") \
+	DEFINE_OP(OP_BEQZ,       "beqz",       "rl")    /* jump if r is 0 or null */ \
+	DEFINE_OP(OP_BNEZ,       "bnez",       "rl") \
+	DEFINE_OP(OP_SWITCH,     "switch",     "rt")    /* jump to target r of the table, the default if there is none */ \
+	DEFINE_OP(OP_CALL,       "call",       "bm") \
+	DEFINE_OP(OP_CALLVIRT,   "callvirt",   "bm")    /* the method in b's vtable at m's virtual slot */ \
+	DEFINE_OP(OP_SYSCALL,    "syscall",    "by") \
+	DEFINE_OP(OP_RET,        "ret",        "r") \
 	/* objects and arrays */ \
-	DEFINE_OP(OP_NEW,      "new",      true,   0, 1) \
-	DEFINE_OP(OP_GETFIELD, "getfield", true,   1, 1) \
-	DEFINE_OP(OP_PUTFIELD, "putfield", true,   2, 0) \
-	DEFINE_OP(OP_GETSTATIC, "getstatic", true, 0, 1) \
-	DEFINE_OP(OP_PUTSTATIC, "putstatic", true, 1, 0) \
-	DEFINE_OP(OP_NEWARRAY, "newarray", true,   1, 1) \
-	DEFINE_OP(OP_ALOAD,    "aload",    false,  2, 1) \
-	DEFINE_OP(OP_ASTORE,   "astore",   false,  3, 0) \
-	DEFINE_OP(OP_BALOAD,   "baload",   false,  2, 1) \
-	DEFINE_OP(OP_BASTORE,  "bastore",  false,  3, 0) \
-	DEFINE_OP(OP_ALEN,     "alen",     false,  1, 1) \
-	DEFINE_OP(OP_INSTANCEOF, "instanceof", true, 1, 1) \
-	DEFINE_OP(OP_CHECKCAST, "checkcast", true, 1, 1)
+	DEFINE_OP(OP_NEW,        "new",        "dc") \
+	DEFINE_OP(OP_NEWLOCAL,   "newlocal",   "dco")   /* d = a new object of class c kept in this frame, from register o on */ \
+	DEFINE_OP(OP_GETFIELD,   "getfield",   "drf")   /* d = r.f */ \
+	DEFINE_OP(OP_PUTFIELD,   "putfield",   "rrf")   /* r2.f = r1 */ \
+	DEFINE_OP(OP_GETSTATIC,  "getstatic",  "ds") \
+	DEFINE_OP(OP_PUTSTATIC,  "putstatic",  "rs") \
+	DEFINE_OP(OP_NEWARRAY,   "newarray",   "dra")   /* d = a new array of r elements */ \
+	DEFINE_OP(OP_ALOAD,      "aload",      "drr")   /* d = r1[r2] */ \
+	DEFINE_OP(OP_ASTORE,     "astore",     "rrr")   /* r2[r3] = r1 */ \
+	DEFINE_OP(OP_BALOAD,     "baload",     "drr")   /* the same for char[] */ \
+	DEFINE_OP(OP_BASTORE,    "bastore",    "rrr") \
+	DEFINE_OP(OP_ALEN,       "alen",       "dr") \
+	DEFINE_OP(OP_INSTANCEOF, "instanceof", "drc")   /* d = 1 if r is an object of class c or below, else 0 */ \
+	DEFINE_OP(OP_CHECKCAST,  "checkcast",  "rc")    /* stops unless r is null or such an object */
 
-#define DEFINE_OP(name, mnemonic, operand, pops, pushes) name,
+#define DEFINE_OP(name, mnemonic, format) name,
 typedef enum {
 	CHIP_OPCODES
 	OP_COUNT
@@ -185,9 +175,15 @@ typedef enum {
 #define ARRAY_SLOTS 1
 
 /*
+	An object that newlocal puts in the frame takes 2 registers for its
+	header, then one per field.
+*/
+#define CHIP_LOCAL_HEADER 2
+
+/*
 	DEFINE_SYSCALL(number, name, argument count, runtime function). The
-	arguments are pushed left to right and every syscall pushes exactly one
-	result. Syscall N is implemented by chip_sys_<function> in runtime.c.
+	arguments are in registers b, b + 1, ... and the result comes back in
+	b. Syscall N is implemented by chip_sys_<function> in runtime.c.
 */
 #define CHIP_SYSCALLS \
 	DEFINE_SYSCALL(1, SYS_PRINT_INT, 1, print_int) /* (int n): print n and a newline */ \
@@ -231,9 +227,7 @@ typedef enum {
 
 typedef struct chip_opcode_info_t {
 	const char *mnemonic;
-	bool        has_operand;
-	int         pops;
-	int         pushes;
+	const char *format;
 } chip_opcode_info_t;
 
 extern const chip_opcode_info_t chip_opcodes[OP_COUNT];
@@ -243,9 +237,8 @@ typedef struct chip_method_t {
 	uint32_t  code_offset;
 	uint32_t  code_size;
 	uint32_t  nparams;      /* including 'this' */
-	uint32_t  nlocals;      /* local slots, >= nparams */
+	uint32_t  nregs;        /* registers of the frame, >= nparams */
 	uint32_t  vslot;        /* virtual slot, CHIP_NONE if it is never called through a vtable */
-	uint32_t  max_stack;    /* computed by chip_method_decode, not stored */
 } chip_method_t;
 
 typedef struct chip_constant_t {
@@ -275,34 +268,61 @@ typedef struct chip_program_t {
 	uint8_t          *code;
 } chip_program_t;
 
+/*
+	A decoded instruction. Its operands are in arg[], in the order of its
+	format; for jumps, target is the index of the instruction the label
+	operand names. A switch has its targets in table[0 .. ntable), the
+	default first.
+*/
 typedef struct chip_insn_t {
 	opcode_t  op;
-	int64_t   operand;
+	int64_t   arg[CHIP_MAX_OPERANDS];
 	uint32_t  addr;       /* byte offset in the method */
 	uint32_t  size;       /* encoded size in bytes */
-	int32_t   depth;      /* operand stack depth before the instruction, -1 if unreachable */
-	int32_t   target;     /* jumps: index of the target instruction */
+	int32_t   target;
+	int32_t  *table;
+	uint32_t  ntable;
 } chip_insn_t;
+
+/* the decoded instructions of a method */
+typedef struct chip_code_t {
+	chip_insn_t *insns;
+	uint32_t     count;
+	int32_t     *tables;      /* the switch tables, which insns point into */
+} chip_code_t;
+
+/*
+	The registers an instruction reads and writes. A call reads its
+	arguments, leaves its result in b and overwrites the registers after
+	b with the callee's frame.
+*/
+typedef struct chip_registers_t {
+	int64_t   reads[CHIP_MAX_OPERANDS];    /* the 'r' operands */
+	int       nreads;
+	int64_t   writes[CHIP_MAX_OPERANDS];   /* the 'd' operands, a call's b */
+	int       nwrites;
+	int64_t   args, nargs;                 /* a call's arguments: registers args .. args + nargs - 1 */
+	int64_t   object, nobject;             /* newlocal: the registers of the object */
+	int64_t   clobbered;                   /* a call: the registers from here on are overwritten, else -1 */
+} chip_registers_t;
+
+void                 chip_insn_registers(const chip_program_t *program, const chip_insn_t *insn, chip_registers_t *use);
 
 int                  chip_syscall_argc(int64_t number);
 const char          *chip_syscall_name(int64_t number);
 
-int                  leb128_size(int64_t value);
-int                  leb128_encode(uint8_t *out, int64_t value);
 bool                 leb128_decode(const uint8_t *in, uint32_t size, uint32_t *pos, int64_t *value);
 
-bool                 chip_decode(const uint8_t *code, uint32_t size, uint32_t addr, chip_insn_t *insn);
-bool                 chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **insns, uint32_t *count);
+bool                 chip_method_decode(chip_program_t *program, uint32_t index, chip_code_t *code);
+void                 chip_code_free(chip_code_t *code);
 
 /* whether an object of class 'class' is an instance of class 'of' */
 static inline bool   chip_is_instance(const chip_program_t *program, uint32_t class, uint32_t of) {
 	return class - of <= program->classes[of].last - of;
 }
 
-bool                 chip_program_write(const chip_program_t *program, const char *path);
 bool                 chip_program_read(chip_program_t *program, const char *path);
 void                 chip_program_free(chip_program_t *program);
-void                 chip_program_strip(chip_program_t *program);
 bool                 chip_program_disasm(chip_program_t *program, FILE *out);
 
 #endif

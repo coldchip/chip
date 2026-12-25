@@ -4,7 +4,7 @@ Chip is a compiled and interpreted programming language. The syntax was designed
 
 The whole point of this project is to not only create a functioning compiler but to teach how compilers work in the simplest way possible.
 
-The compiler uses a recursive descent parser to build a syntax tree, checks it, and generates bytecode for a stack machine. The bytecode can be run by the interpreter or compiled further to a native x86-64 Linux executable by `chip-native`.
+The compiler uses a recursive descent parser to build a syntax tree, checks it, and generates bytecode for a register machine modeled on RISC-V. The bytecode can be run by the interpreter or compiled further to a native x86-64 Linux executable by `chip-native`.
 
 Chip is self-hosting: its compiler, `chipc`, is written in Chip (`compiler/`) and compiles itself, starting from a seed binary of an earlier version of itself (see [Self-hosting](#self-hosting)). The virtual machine, the native compiler and the runtime are written in C.
 
@@ -36,57 +36,36 @@ class Main {
 Compiles to (`chip disasm`)
 
 ```
-entry method #0 Main.main()  (params 1, locals 5, stack 2, 33 bytes)
-    0000  push_0
-    0001  store_1
-    0002  push_1
-    0003  store_2
-    0004  push_0
-    0005  store_3
-    0006  jmp      L0019
-  L0008:
-    0008  push_0
-    0009  load_2
-    000a  call     #1  ; Console.writeln(int)
-    000c  pop
-    000d  load_1
-    000e  load_2
-    000f  add
-    0010  store_4
-    0011  load_2
-    0012  store_1
-    0013  load_4
-    0014  store_2
-    0015  load_3
-    0016  push_1
-    0017  add
-    0018  store_3
-  L0019:
-    0019  load_3
-    001a  push     10
-    001c  lt
-    001d  jnz      L0008
-    001f  push_0
-    0020  ret
+entry method #0 Main.main()  (params 1, registers 7, 43 bytes)
+    0000  li        r1, 0
+    0003  li        r2, 1
+    0006  li        r3, 0
+    0009  j         L0022
+  L000b:
+    000b  li        r5, 0
+    000e  mv        r6, r2
+    0011  call      r5, #1  ; Console.writeln(int)
+    0014  add       r4, r1, r2
+    0018  mv        r1, r2
+    001b  mv        r2, r4
+    001e  addi      r3, r3, 1
+  L0022:
+    0022  li        r5, 10
+    0025  blt       r3, r5, L000b
+    0029  ret       r0
 ```
 
 and natively to (`chip-native -S`, excerpt)
 
 ```
-	# 0015 load_3
-	# 0016 push_1
-	# 0017 add
-	movq -80(%rbx), %rax
-	addq $1, %rax
-	# 0018 store_3
-	movq %rax, -80(%rbx)
-.L0_23:
-	# 0019 load_3
-	# 001a push
-	# 001c lt
+	# 001e addi r3, r3, 1
+	addq $1, -80(%rbx)
+.L0_11:
+	# 0022 li r5, 10
+	# 0025 blt r3, r5, L000b
 	cmpq $10, -80(%rbx)
-	# 001d jnz
-	jl .L0_7
+	jl .L0_4
+	# 0029 ret r0
 ```
 
 # Compiling it
@@ -477,40 +456,41 @@ The compiler is in `compiler/`, written in Chip; the rest is in `src/`, written 
 - **Parser**: recursive descent, one method per precedence level. Imports are parsed into the same tree.
 - **Checker**: resolves names, types and overloads, checks every expression, gives each variable a slot in its method's frame and inserts the implicit conversions.
 - **Code generation**: walks the tree and emits instructions with symbolic labels. Conditions compile to jumps (`&&`, `||` and `!` need no 0/1 values). Only methods reachable from `Main.main()` are generated.
-- **Code optimizer**: jump threading, removal of jumps to the next instruction and of unreachable code, fusion of `dup; store; pop` left by assignment statements, and short forms like `load_1` and `push_0`.
-- **Verifier**: before a program runs or is compiled natively, every method is checked: operands are in range, jumps land on instructions, and the stack has the same depth on every path into an instruction.
+- **Code optimizer**: jump threading, removal of unreachable code and of jumps to the next instruction, and branches over a jump turned into the opposite branch.
+- **Verifier**: before a program runs or is compiled natively, every method is checked: operands are in range, jumps land on instructions, calls have their arguments inside the frame, and every register is written before it is read on every path.
 - **Interpreter**: runs the verified bytecode.
 - **Native compiler**: translates each method to x86-64 assembly (see below).
 - **Runtime**: objects, the garbage collector and the syscalls, shared by the interpreter and native executables.
 
 ## Bytecode
 
-Instructions are one opcode byte, optionally followed by one operand encoded as a signed LEB128 number, so small operands take one byte. Jump targets are byte offsets in the method. The file holds a method table (name, code range, parameter and local counts, virtual slot), the string constants, the class table, then the code; `src/bytecode.h` describes the layout.
+The bytecode is for a register machine, modeled on RISC-V and kept as small: 61 instructions. Arithmetic takes registers or a register and an immediate (`add d, a, b`, `addi d, a, 5`), branches compare two registers (`blt a, b, L`) or one with zero (`beqz a, L`), and only loads and stores touch objects. There is no zero register and no separate float registers: a register holds an int, a float or a reference, like a local variable.
 
-The class table lists every class with its parent, field count and vtable, depth first, so the classes extending a class come right after it and `instanceof` is one range check of the object's class index. Methods that a subclass overrides get a slot in the vtable; `callvirt` calls the method in the slot of the object's class, other calls are direct. Static fields are slots of their own, roots for the garbage collector.
+An instruction is an opcode byte followed by its operands, each a signed LEB128 number, so small operands take one byte and there is no limit on register numbers or immediates. Jump targets are byte offsets in the method. The file holds a method table (name, code range, parameter count, frame size in registers, virtual slot), the string constants, the class table, then the code; `src/bytecode.h` describes the layout and every instruction.
 
-Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag telling the garbage collector whether it is a reference. A method's frame holds `this`, the parameters and the locals, followed by its operand stack. Arguments are pushed after the object, and the callee's frame starts at the object, so arguments are never copied.
+Every value is a 16-byte slot: a 64-bit int, float or reference, plus a tag telling the garbage collector whether it is a reference. A method's frame is its registers: `this`, the parameters, the local variables, then the temporaries the compiler uses. A call names its first argument register `b`: the arguments are in `b`, `b + 1`, ..., the callee's frame starts at `b`, and the result comes back in `b`. So arguments are never copied, and calling is a pointer bump, like the register windows of SPARC.
 
 | Group | Instructions |
 |---|---|
-| constants | `push n`, `push_0`..`push_5`, `fpush bits`, `ldc constant` |
-| stack | `pop`, `dup`, `dup_x1`, `dup_x2`, `dup2` |
-| locals | `load n`, `load_0`..`load_5`, `store n`, `store_0`..`store_5` |
-| integers | `add sub mul div mod neg and or xor not shl shr` |
-| floats | `fadd fsub fmul fdiv fmod fneg` |
-| comparisons | `eq ne lt le gt ge`, `feq fne flt fle fgt fge` |
-| conversions | `i2f f2i i2c r2i` |
-| control | `jmp`, `jz`, `jnz`, `call method`, `callvirt method`, `ret`, `syscall n` |
-| objects | `new class`, `getfield n`, `putfield n`, `getstatic n`, `putstatic n`, `instanceof class`, `checkcast class` |
-| arrays | `newarray kind`, `aload`, `astore`, `baload`, `bastore` (char[]), `alen` |
+| constants and moves | `li d, n` (also float bits and null), `mv d, a`, `ldstr d, constant` |
+| integers | `add sub mul div rem and or xor sll sra d, a, b`, `addi andi ori xori slli srai d, a, n`, `neg d, a` |
+| comparisons | `seq sne slt sle d, a, b` (1 or 0; `a > b` is `slt d, b, a`) |
+| floats | `fadd fsub fmul fdiv frem d, a, b`, `fneg d, a`, `feq flt fle d, a, b`, `i2f`, `f2i` |
+| control | `j L`, `beq bne blt bge a, b, L`, `beqz bnez a, L`, `switch a, table`, `call b, method`, `callvirt b, method`, `syscall b, n`, `ret a` |
+| objects | `new d, class`, `getfield d, o, n`, `putfield v, o, n`, `getstatic d, n`, `putstatic v, n`, `instanceof d, o, class`, `checkcast o, class` |
+| arrays | `newarray d, length, kind`, `aload d, a, i`, `astore v, a, i`, `baload`, `bastore` (char[]), `alen d, a` |
 
-`dup_x1`, `dup_x2` and `dup2` let `a[i] += x` and `o.f++` evaluate the array, index and object once.
+Conversions that need no instruction of their own are immediates: `andi d, a, 255` makes a char, `xori d, a, -1` is `~a` and `addi d, a, 0` turns a reference into its address.
+
+The class table lists every class with its parent, field count and vtable, depth first, so the classes extending a class come right after it and `instanceof` is one range check of the object's class index. Methods that a subclass overrides get a slot in the vtable; `callvirt` calls the method in the slot of the object's class, other calls are direct. Static fields are slots of their own, roots for the garbage collector.
+
+The garbage collector scans every slot below the highest frame end so far, which each method raises when it starts. So a register is a root from the moment it is first written, and frames never have to be cleared: a dead register still holds a value the collector kept alive.
 
 ## Native compiler
 
-`chip-native` turns each bytecode method into an assembly function. Because the verifier proves the stack depth at every instruction, every stack entry gets a fixed place in the frame, addressed from `%rbx`. While compiling a basic block it keeps a virtual stack of constants, copies of locals, `%rax` and comparison flags, and only writes entries to memory at the end of the block or before something that can run the garbage collector. `load x; push 1; add; store x` becomes `movq x, %rax; addq $1, %rax; movq %rax, x`, and a comparison followed by a jump becomes `cmp` and one conditional jump.
+`chip-native` turns each bytecode method into an assembly function. Every register has a fixed slot in the frame, addressed from `%rbx`. An instruction loads its operands, computes in `%rax` or `%xmm0` and stores the result, unless only the next instruction reads it: then the result stays in the machine register, as an immediate, or in the flags. Liveness analysis tells which results those are, so `li t, 10; blt i, t, L` becomes `cmpq $10, i; jl L`, and `getfield t, o, f; add d, t, x` loads the field straight into `%rax`. The tags of registers that never hold a reference are cleared once when the method starts, and their stores skip the tag.
 
-A virtual call loads the object's class index, then the method from that class's vtable, and calls it. `instanceof` and casts compare the class index with the range of the class and its subclasses.
+A virtual call loads the object's class index, then the method from that class's vtable, and calls it. `instanceof` and casts compare the class index with the range of the class and its subclasses. A `switch` jumps through a table.
 
 Null references, division by zero and stack overflow are caught by the hardware (an access to the unmapped first page, a divide fault and a guard region after the slot stack) and turned into the same runtime errors the interpreter reports.
 
@@ -518,12 +498,34 @@ The output is small: the runtime is compiled for size with each function in its 
 
 | Program | Bytecode | Executable |
 |---|---|---|
-| `tests/fib` | 1.2 KB | 9 KB |
-| `tests/objects` | 3 KB | 12.6 KB |
-| `tests/md5` | 5.4 KB | 23.7 KB |
-| `games/minicraft` | 70 KB | 199 KB |
+| `tests/fib` | 1.3 KB | 9 KB |
+| `tests/objects` | 3.4 KB | 12.8 KB |
+| `tests/md5` | 7.1 KB | 23.6 KB |
+| `games/minicraft` | 94 KB | 206 KB |
 
-A C "hello world" linked the same way is 5 KB. Native code runs a recursive `fib(32)` plus a 30 million iteration loop about 7 times faster than the interpreter.
+A C "hello world" linked the same way is 5 KB.
+
+## Performance
+
+Against the stack machine Chip had before, the register machine runs about half as many instructions, and programs run faster on the interpreter and natively (best of three runs, in seconds):
+
+| | stack | registers |
+|---|---|---|
+| `tests/fps` script, interpreter | 4.08 | 2.37 |
+| `tests/fps` script, native | 0.75 | 0.56 |
+| `tests/minicraft` script, interpreter | 3.13 | 1.97 |
+| `tests/minicraft` script, native | 0.61 | 0.51 |
+| `chipc` compiling itself, interpreter | 0.28 | 0.22 |
+| `chipc` compiling itself, native | 0.12 | 0.11 |
+
+| Instructions executed | stack | registers |
+|---|---|---|
+| `chipc` compiling itself | 101.5 M | 61.0 M |
+| `games/fps --test "1G 2000A"` | 1,720.9 M | 867.7 M |
+| `tests/minicraft` script | 2,197.4 M | 1,134.6 M |
+| `tests/math` | 120.1 M | 65.8 M |
+
+Register code takes more bytes than stack code, about 20% for the games, as most instructions name three registers.
 
 # Self-hosting
 
@@ -537,6 +539,7 @@ A C "hello world" linked the same way is 5 KB. Native code runs a recursive `fib
 | `Loader.chip` | imports, each module once |
 | `Type.chip`, `Scope.chip` | types, generics, overload resolution, local variables |
 | `Checker.chip` | the semantic analyzer |
+| `Code.chip` | instructions with symbolic labels, the code of a method |
 | `CodeGen.chip` | bytecode generation |
 | `Optimizer.chip` | the peephole optimizer |
 | `Program.chip`, `Opcode.chip` | assembly, the file format, the instruction set |
@@ -552,7 +555,7 @@ chip run chipc.bin compiler/Main.chip -o stage3.bin                   and again:
 chip-native chipc.bin -o chipc                                        natively
 ```
 
-Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.22 s on the interpreter and 0.08 s natively.
+Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.22 s on the interpreter and 0.11 s natively.
 
 `chipc` does not print bytecode; use `chip disasm` on its output. It does not verify its output either, the interpreter and `chip-native` do that when they load it.
 

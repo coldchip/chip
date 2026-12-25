@@ -262,7 +262,7 @@ static void channel(unsigned long mask, int index) {
 }
 
 /* (char[] title, int width, int height, int scale): 1 if the window opened */
-void chip_sys_window_open(slot_t *args, slot_t *top) {
+void chip_sys_window_open(slot_t *args) {
 	object_t *title = args[0].is_ref ? args[0].ref : NULL;
 
 	if(display) {
@@ -351,7 +351,7 @@ static uint32_t channel_value(int64_t rgb, int index) {
 }
 
 /* (int[] pixels): width * height 0xRRGGBB values, row by row; 0 if no window is open */
-void chip_sys_window_draw(slot_t *args, slot_t *top) {
+void chip_sys_window_draw(slot_t *args) {
 	object_t *pixels = args[0].is_ref ? args[0].ref : NULL;
 
 	if(!pixels || pixels->kind != RT_KIND_SLOTS || pixels->count != (int64_t)width * height) {
@@ -501,7 +501,7 @@ static int button_code(unsigned int button) {
 	EVENT_FOCUS_OUT. The wheel gives presses only. Pointer motion is no
 	event: it adds up for window_mouse.
 */
-void chip_sys_window_event(slot_t *args, slot_t *top) {
+void chip_sys_window_event(slot_t *args) {
 	result(args, 0);
 	while(display && x_XPending(display) > 0) {
 		x_event_t event;
@@ -572,7 +572,7 @@ void chip_sys_window_event(slot_t *args, slot_t *top) {
 	pixels since the last call, with the events read so far; 0 if no window
 	is open
 */
-void chip_sys_window_mouse(slot_t *args, slot_t *top) {
+void chip_sys_window_mouse(slot_t *args) {
 	object_t *state = args[0].is_ref ? args[0].ref : NULL;
 	if(!state || state->kind != RT_KIND_SLOTS || state->count < 4) {
 		chip_rt_fail(NULL, -1, "window_mouse: the state must be an int[] of at least 4 values");
@@ -592,7 +592,7 @@ void chip_sys_window_mouse(slot_t *args, slot_t *top) {
 	is grabbed; while another window has the focus it is not, and the grab
 	comes back with the focus.
 */
-void chip_sys_window_grab(slot_t *args, slot_t *top) {
+void chip_sys_window_grab(slot_t *args) {
 	grab_wanted = args[0].i != 0;
 	if(!display) {
 		result(args, 0);
@@ -607,7 +607,7 @@ void chip_sys_window_grab(slot_t *args, slot_t *top) {
 }
 
 /* (): closes the window */
-void chip_sys_window_close(slot_t *args, slot_t *top) {
+void chip_sys_window_close(slot_t *args) {
 	if(display) {
 		ungrab_pointer();
 		invisible_cursor = 0;

@@ -8,7 +8,7 @@
 #include <inttypes.h>
 #include "bytecode.h"
 
-#define DEFINE_OP(name, mnemonic, operand, pops, pushes) [name] = { mnemonic, operand, pops, pushes },
+#define DEFINE_OP(name, mnemonic, format) [name] = { mnemonic, format },
 const chip_opcode_info_t chip_opcodes[OP_COUNT] = {
 	CHIP_OPCODES
 };
@@ -37,26 +37,6 @@ const char *chip_syscall_name(int64_t number) {
 	bit says another byte follows. Bit 6 of the last byte is the sign.
 */
 
-int leb128_encode(uint8_t *out, int64_t value) {
-	int n = 0;
-	for(;;) {
-		uint8_t byte = value & 0x7f;
-		/* arithmetic shift right by 7, written without relying on >> of negatives */
-		value = value < 0 ? ~(~value >> 7) : value >> 7;
-
-		bool done = (value == 0 && !(byte & 0x40)) || (value == -1 && (byte & 0x40));
-		out[n++] = done ? byte : (byte | 0x80);
-		if(done) {
-			return n;
-		}
-	}
-}
-
-int leb128_size(int64_t value) {
-	uint8_t buf[10];
-	return leb128_encode(buf, value);
-}
-
 bool leb128_decode(const uint8_t *in, uint32_t size, uint32_t *pos, int64_t *value) {
 	uint64_t result = 0;
 	int      shift  = 0;
@@ -79,59 +59,171 @@ bool leb128_decode(const uint8_t *in, uint32_t size, uint32_t *pos, int64_t *val
 	return true;
 }
 
-bool chip_decode(const uint8_t *code, uint32_t size, uint32_t addr, chip_insn_t *insn) {
-	uint32_t pos = addr;
-
-	if(pos >= size || code[pos] >= OP_COUNT) {
-		return false;
-	}
-
-	insn->op      = (opcode_t)code[pos++];
-	insn->operand = 0;
-	insn->addr    = addr;
-	insn->depth   = -1;
-	insn->target  = -1;
-
-	if(chip_opcodes[insn->op].has_operand && !leb128_decode(code, size, &pos, &insn->operand)) {
-		return false;
-	}
-
-	insn->size = pos - addr;
-	return true;
-}
-
 static bool verify_error(const chip_program_t *program, uint32_t index, uint32_t addr, const char *message) {
 	fprintf(stderr, "bytecode error in %s at %04x: %s\n", program->methods[index].name, addr, message);
 	return false;
 }
 
-/* number of stack slots an instruction pops */
-static int insn_pops(const chip_program_t *program, const chip_insn_t *insn) {
-	switch(insn->op) {
-		case OP_CALL:
-		case OP_CALLVIRT: return (int)program->methods[insn->operand].nparams;
-		case OP_SYSCALL: return chip_syscall_argc(insn->operand);
-		default:         return chip_opcodes[insn->op].pops;
+void chip_code_free(chip_code_t *code) {
+	free(code->insns);
+	free(code->tables);
+	memset(code, 0, sizeof(*code));
+}
+
+/* registers a call or syscall uses from its first argument on: 'this' and the parameters, or the syscall's arguments */
+static int64_t call_registers(const chip_program_t *program, const chip_insn_t *insn) {
+	if(insn->op == OP_SYSCALL) {
+		int argc = chip_syscall_argc(insn->arg[1]);
+		return argc > 0 ? argc : 1;
+	}
+	return program->methods[insn->arg[1]].nparams;
+}
+
+void chip_insn_registers(const chip_program_t *program, const chip_insn_t *insn, chip_registers_t *use) {
+	memset(use, 0, sizeof(*use));
+	use->clobbered = -1;
+
+	const char *format = chip_opcodes[insn->op].format;
+	for(int n = 0; format[n] && format[n] != 't'; n++) {
+		switch(format[n]) {
+			case 'r': use->reads[use->nreads++] = insn->arg[n]; break;
+			case 'd': use->writes[use->nwrites++] = insn->arg[n]; break;
+			case 'b': {
+				use->args  = insn->arg[n];
+				use->nargs = insn->op == OP_SYSCALL ? chip_syscall_argc(insn->arg[1]) : (int64_t)program->methods[insn->arg[1]].nparams;
+				use->writes[use->nwrites++] = insn->arg[n];
+				if(insn->op != OP_SYSCALL) {
+					use->clobbered = insn->arg[n] + 1;
+				}
+			}
+			break;
+			case 'o': {
+				use->object  = insn->arg[n];
+				use->nobject = CHIP_LOCAL_HEADER + program->classes[insn->arg[1]].nfields;
+			}
+			break;
+			default:
+			break;
+		}
 	}
 }
 
+static bool is_set(const uint64_t *set, int64_t r) {
+	return (set[r / 64] >> (r % 64)) & 1;
+}
+
+static void set_bit(uint64_t *set, int64_t r, bool value) {
+	set[r / 64] = (set[r / 64] & ~((uint64_t)1 << (r % 64))) | ((uint64_t)value << (r % 64));
+}
+
 /*
-	Decode one method and verify it: every operand is in range, every jump
-	lands on an instruction, nothing falls off the end, and the stack depth
-	is the same on every path into an instruction. On success *insns holds
-	the decoded instructions (caller frees) with their depth and jump target.
+	Registers after the parameters start undefined, so every path must
+	write a register before it is read. written[i] is the set of registers
+	written on every path to instruction i, computed from the start until
+	nothing changes; instructions no path reaches keep the full set.
 */
-bool chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **insns_out, uint32_t *count_out) {
+static const char *check_initialized(const chip_program_t *program, const chip_method_t *method, chip_code_t *code, uint32_t *at) {
+	size_t    words    = (method->nregs + 63) / 64 + 1;
+	uint64_t *written  = malloc(sizeof(uint64_t) * words * (code->count + 1));
+	uint64_t *out      = malloc(sizeof(uint64_t) * words);
+	uint32_t *worklist = malloc(sizeof(uint32_t) * (code->count + 1));
+	bool     *pending  = calloc(code->count + 1, sizeof(bool));
+	uint32_t  npending = 0;
+	const char *problem = NULL;
+
+	memset(written, 0xff, sizeof(uint64_t) * words * code->count);
+	memset(written, 0, sizeof(uint64_t) * words);
+	for(uint32_t r = 0; r < method->nparams; r++) {
+		set_bit(written, r, true);
+	}
+	worklist[npending++] = 0;
+	pending[0] = true;
+
+	while(npending > 0) {
+		uint32_t          i    = worklist[--npending];
+		chip_insn_t      *insn = &code->insns[i];
+		chip_registers_t  use;
+
+		pending[i] = false;
+		memcpy(out, written + words * i, sizeof(uint64_t) * words);
+		chip_insn_registers(program, insn, &use);
+		for(int64_t r = use.clobbered; r >= 0 && r < method->nregs; r++) {
+			set_bit(out, r, false);
+		}
+		for(int w = 0; w < use.nwrites; w++) {
+			set_bit(out, use.writes[w], true);
+		}
+		for(int64_t r = use.object; r < use.object + use.nobject; r++) {
+			set_bit(out, r, true);
+		}
+
+		/* the successors: the next instruction, the jump target, the table */
+		uint32_t successors[2];
+		uint32_t nsuccessors = 0;
+		if(insn->op != OP_J && insn->op != OP_RET && insn->op != OP_SWITCH && i + 1 < code->count) {
+			successors[nsuccessors++] = i + 1;
+		}
+		if(insn->target >= 0) {
+			successors[nsuccessors++] = (uint32_t)insn->target;
+		}
+		for(uint32_t s = 0; s < nsuccessors + insn->ntable; s++) {
+			uint32_t  next    = s < nsuccessors ? successors[s] : (uint32_t)insn->table[s - nsuccessors];
+			uint64_t *into    = written + words * next;
+			bool      changed = false;
+			for(size_t w = 0; w < words; w++) {
+				changed  = changed || (into[w] & out[w]) != into[w];
+				into[w] &= out[w];
+			}
+			if(changed && !pending[next]) {
+				pending[next] = true;
+				worklist[npending++] = next;
+			}
+		}
+	}
+
+	for(uint32_t i = 0; i < code->count && !problem; i++) {
+		chip_registers_t  use;
+		uint64_t         *before = written + words * i;
+		chip_insn_registers(program, &code->insns[i], &use);
+		for(int r = 0; r < use.nreads && !problem; r++) {
+			problem = is_set(before, use.reads[r]) ? NULL : "register read before it is written";
+		}
+		for(int64_t r = use.args; r < use.args + use.nargs && !problem; r++) {
+			problem = is_set(before, r) ? NULL : "call argument read before it is written";
+		}
+		if(problem) {
+			*at = code->insns[i].addr;
+		}
+	}
+
+	free(written);
+	free(out);
+	free(worklist);
+	free(pending);
+	return problem;
+}
+
+/*
+	Decodes one method and verifies it: every operand in range, jumps that
+	land on instructions, calls whose arguments fit in the frame, registers
+	written before they are read and a last instruction that does not fall
+	through. A jump operand becomes the index of the instruction it lands
+	on.
+*/
+bool chip_method_decode(chip_program_t *program, uint32_t index, chip_code_t *out) {
 	chip_method_t *method = &program->methods[index];
 	const uint8_t *code   = program->code + method->code_offset;
 	uint32_t       size   = method->code_size;
+	int64_t        nregs  = method->nregs;
 
-	chip_insn_t *insns    = malloc(sizeof(chip_insn_t) * (size + 1));
-	int32_t     *at_addr  = malloc(sizeof(int32_t) * (size + 1));
-	uint32_t    *worklist = malloc(sizeof(uint32_t) * (size + 1));
-	uint32_t     count    = 0;
-	bool         ok       = false;
+	chip_code_t decoded   = { 0 };
+	int32_t    *at_addr   = malloc(sizeof(int32_t) * (size + 1));
+	uint32_t   *table_at  = malloc(sizeof(uint32_t) * (size + 1));
+	uint32_t    ntables   = 0;
+	uint32_t    capacity  = 0;
+	bool        ok        = false;
 
+	decoded.insns = malloc(sizeof(chip_insn_t) * (size + 1));
 	for(uint32_t i = 0; i <= size; i++) {
 		at_addr[i] = -1;
 	}
@@ -141,196 +233,182 @@ bool chip_method_decode(chip_program_t *program, uint32_t index, chip_insn_t **i
 		goto done;
 	}
 
-	for(uint32_t addr = 0; addr < size; addr += insns[count - 1].size) {
-		if(!chip_decode(code, size, addr, &insns[count])) {
+	/* decode, with jump targets still byte offsets */
+	for(uint32_t addr = 0; addr < size; ) {
+		chip_insn_t *insn = &decoded.insns[decoded.count];
+		uint32_t     pos  = addr;
+
+		if(code[pos] >= OP_COUNT) {
 			verify_error(program, index, addr, "invalid instruction");
 			goto done;
 		}
-		at_addr[addr] = (int32_t)count++;
-	}
+		memset(insn, 0, sizeof(*insn));
+		insn->op     = (opcode_t)code[pos++];
+		insn->addr   = addr;
+		insn->target = -1;
 
-	for(uint32_t i = 0; i < count; i++) {
-		chip_insn_t *insn = &insns[i];
-		int64_t      arg  = insn->operand;
-
-		switch(insn->op) {
-			case OP_JMP:
-			case OP_JZ:
-			case OP_JNZ: {
-				if(arg < 0 || arg >= size || at_addr[arg] < 0) {
-					verify_error(program, index, insn->addr, "jump to an invalid address");
-					goto done;
-				}
-				insn->target = at_addr[arg];
-			}
-			break;
-			case OP_CALL: {
-				if(arg < 0 || arg >= program->nmethods) {
-					verify_error(program, index, insn->addr, "call to an invalid method");
-					goto done;
-				}
-			}
-			break;
-			case OP_CALLVIRT: {
-				if(arg < 0 || arg >= program->nmethods || program->methods[arg].vslot == CHIP_NONE) {
-					verify_error(program, index, insn->addr, "virtual call to an invalid method");
-					goto done;
-				}
-			}
-			break;
-			case OP_LOAD:
-			case OP_STORE: {
-				if(arg < 0 || arg >= method->nlocals) {
-					verify_error(program, index, insn->addr, "invalid local slot");
-					goto done;
-				}
-			}
-			break;
-			case OP_LOAD_0: case OP_LOAD_1: case OP_LOAD_2:
-			case OP_LOAD_3: case OP_LOAD_4: case OP_LOAD_5: {
-				if((uint32_t)(insn->op - OP_LOAD_0) >= method->nlocals) {
-					verify_error(program, index, insn->addr, "invalid local slot");
-					goto done;
-				}
-			}
-			break;
-			case OP_STORE_0: case OP_STORE_1: case OP_STORE_2:
-			case OP_STORE_3: case OP_STORE_4: case OP_STORE_5: {
-				if((uint32_t)(insn->op - OP_STORE_0) >= method->nlocals) {
-					verify_error(program, index, insn->addr, "invalid local slot");
-					goto done;
-				}
-			}
-			break;
-			case OP_LDC: {
-				if(arg < 0 || arg >= program->nconstants) {
-					verify_error(program, index, insn->addr, "invalid constant");
-					goto done;
-				}
-			}
-			break;
-			case OP_SYSCALL: {
-				if(chip_syscall_argc(arg) < 0) {
-					verify_error(program, index, insn->addr, "unknown syscall");
-					goto done;
-				}
-			}
-			break;
-			case OP_NEW:
-			case OP_INSTANCEOF:
-			case OP_CHECKCAST: {
-				if(arg < 0 || arg >= program->nclasses) {
-					verify_error(program, index, insn->addr, "invalid class");
-					goto done;
-				}
-			}
-			break;
-			case OP_GETSTATIC:
-			case OP_PUTSTATIC: {
-				if(arg < 0 || arg >= program->nstatics) {
-					verify_error(program, index, insn->addr, "invalid static field");
-					goto done;
-				}
-			}
-			break;
-			case OP_GETFIELD:
-			case OP_PUTFIELD: {
-				if(arg < 0 || arg >= CHIP_MAX_FIELDS) {
-					verify_error(program, index, insn->addr, "invalid field");
-					goto done;
-				}
-			}
-			break;
-			case OP_NEWARRAY: {
-				if(arg != ARRAY_BYTES && arg != ARRAY_SLOTS) {
-					verify_error(program, index, insn->addr, "invalid array kind");
-					goto done;
-				}
-			}
-			break;
-			default:
-			break;
-		}
-	}
-
-	/* stack depth analysis */
-	uint32_t pending   = 0;
-	int32_t  max_stack = 0;
-
-	insns[0].depth      = 0;
-	worklist[pending++] = 0;
-
-	while(pending > 0) {
-		uint32_t     i     = worklist[--pending];
-		chip_insn_t *insn  = &insns[i];
-		int32_t      depth = insn->depth - insn_pops(program, insn);
-
-		if(depth < 0) {
-			verify_error(program, index, insn->addr, "stack underflow");
-			goto done;
-		}
-
-		depth += chip_opcodes[insn->op].pushes;
-
-		if(depth > CHIP_MAX_STACK) {
-			verify_error(program, index, insn->addr, "stack overflow");
-			goto done;
-		}
-		if(depth > max_stack) {
-			max_stack = depth;
-		}
-
-		uint32_t successors[2];
-		int      nsuccessors = 0;
-
-		if(insn->op != OP_JMP && insn->op != OP_RET) {
-			if(i + 1 >= count) {
-				verify_error(program, index, insn->addr, "execution falls off the end of the method");
+		int n = 0;
+		for(const char *f = chip_opcodes[insn->op].format; *f; f++) {
+			int64_t value;
+			if(!leb128_decode(code, size, &pos, &value)) {
+				verify_error(program, index, addr, "invalid instruction");
 				goto done;
 			}
-			successors[nsuccessors++] = i + 1;
-		}
-		if(insn->target >= 0) {
-			successors[nsuccessors++] = (uint32_t)insn->target;
-		}
-
-		for(int s = 0; s < nsuccessors; s++) {
-			chip_insn_t *next = &insns[successors[s]];
-			if(next->depth < 0) {
-				next->depth = depth;
-				worklist[pending++] = successors[s];
-			} else if(next->depth != depth) {
-				verify_error(program, index, next->addr, "inconsistent stack depth");
+			if(*f != 't') {
+				insn->arg[n++] = value;
+				continue;
+			}
+			/* a jump table: the count, then the default and the targets */
+			if(value < 0 || value > size) {
+				verify_error(program, index, addr, "invalid jump table");
 				goto done;
 			}
+			table_at[decoded.count] = ntables;
+			insn->ntable = (uint32_t)value + 1;
+			for(uint32_t t = 0; t < insn->ntable; t++) {
+				int64_t target;
+				if(!leb128_decode(code, size, &pos, &target) || target < 0 || target >= size) {
+					verify_error(program, index, addr, "jump to an invalid address");
+					goto done;
+				}
+				if(ntables == capacity) {
+					capacity = capacity ? capacity * 2 : 64;
+					decoded.tables = realloc(decoded.tables, sizeof(int32_t) * capacity);
+				}
+				decoded.tables[ntables++] = (int32_t)target;
+			}
+		}
+
+		insn->size = pos - addr;
+		at_addr[addr] = (int32_t)decoded.count++;
+		addr = pos;
+	}
+
+	/* check the operands */
+	for(uint32_t i = 0; i < decoded.count; i++) {
+		chip_insn_t *insn = &decoded.insns[i];
+		const char  *problem = NULL;
+		int          n = 0;
+
+		for(const char *f = chip_opcodes[insn->op].format; *f && !problem; f++) {
+			if(*f == 't') {
+				insn->table = decoded.tables + table_at[i];
+				for(uint32_t t = 0; t < insn->ntable && !problem; t++) {
+					int32_t target = at_addr[insn->table[t]];
+					if(target < 0) {
+						problem = "jump to an invalid address";
+					}
+					insn->table[t] = target;
+				}
+				continue;
+			}
+			int64_t value = insn->arg[n++];
+			switch(*f) {
+				case 'd':
+				case 'r':
+					if(value < 0 || value >= nregs) {
+						problem = "invalid register";
+					}
+				break;
+				case 'l':
+					if(value < 0 || value >= size || at_addr[value] < 0) {
+						problem = "jump to an invalid address";
+					} else {
+						insn->target = at_addr[value];
+					}
+				break;
+				case 'm':
+					if(value < 0 || value >= program->nmethods) {
+						problem = "call to an invalid method";
+					} else if(insn->op == OP_CALLVIRT && program->methods[value].vslot == CHIP_NONE) {
+						problem = "virtual call to an invalid method";
+					}
+				break;
+				case 'y':
+					if(chip_syscall_argc(value) < 0) {
+						problem = "unknown syscall";
+					}
+				break;
+				case 'c':
+					if(value < 0 || value >= program->nclasses) {
+						problem = "invalid class";
+					}
+				break;
+				case 'k':
+					if(value < 0 || value >= program->nconstants) {
+						problem = "invalid constant";
+					}
+				break;
+				case 'f':
+					if(value < 0 || value >= CHIP_MAX_FIELDS) {
+						problem = "invalid field";
+					}
+				break;
+				case 's':
+					if(value < 0 || value >= program->nstatics) {
+						problem = "invalid static field";
+					}
+				break;
+				case 'a':
+					if(value != ARRAY_BYTES && value != ARRAY_SLOTS) {
+						problem = "invalid array kind";
+					}
+				break;
+				default:
+				break;
+			}
+		}
+
+		/* the operands that depend on others: the registers of a call, the frame space of a local object */
+		/* a call's frame starts above the caller's, which the checks for stack overflow need */
+		if(!problem && (insn->op == OP_CALL || insn->op == OP_CALLVIRT || insn->op == OP_SYSCALL)) {
+			if(insn->arg[0] < (insn->op == OP_SYSCALL ? 0 : 1) || insn->arg[0] + call_registers(program, insn) > nregs) {
+				problem = "call arguments outside the frame";
+			}
+		}
+		if(!problem && insn->op == OP_NEWLOCAL) {
+			int64_t first = insn->arg[2];
+			if(first < method->nparams || first + CHIP_LOCAL_HEADER + program->classes[insn->arg[1]].nfields > nregs) {
+				problem = "local object outside the frame";
+			}
+		}
+		if(problem) {
+			verify_error(program, index, insn->addr, problem);
+			goto done;
 		}
 	}
 
-	method->max_stack = (uint32_t)max_stack;
+	opcode_t last = decoded.insns[decoded.count - 1].op;
+	if(last != OP_J && last != OP_RET && last != OP_SWITCH) {
+		verify_error(program, index, decoded.insns[decoded.count - 1].addr, "execution falls off the end of the method");
+		goto done;
+	}
+
+	uint32_t    at;
+	const char *problem = check_initialized(program, method, &decoded, &at);
+	if(problem) {
+		verify_error(program, index, at, problem);
+		goto done;
+	}
+
 	ok = true;
 
 done:
 	free(at_addr);
-	free(worklist);
+	free(table_at);
 
 	if(!ok) {
-		free(insns);
+		chip_code_free(&decoded);
 		return false;
 	}
 
-	*insns_out = insns;
-	*count_out = count;
+	*out = decoded;
 	return true;
 }
 
 /*
-	file I/O, little-endian
+	reading programs, little-endian
 */
-
-static bool write_u32(FILE *fp, uint32_t value) {
-	uint8_t bytes[4] = { value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >> 24) & 0xff };
-	return fwrite(bytes, 1, 4, fp) == 4;
-}
 
 static bool read_u32(FILE *fp, uint32_t *value) {
 	uint8_t bytes[4];
@@ -339,10 +417,6 @@ static bool read_u32(FILE *fp, uint32_t *value) {
 	}
 	*value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 	return true;
-}
-
-static bool write_bytes(FILE *fp, const void *data, uint32_t length) {
-	return write_u32(fp, length) && fwrite(data, 1, length, fp) == length;
 }
 
 static bool read_bytes(FILE *fp, char **data, uint32_t *length) {
@@ -399,51 +473,6 @@ static bool check_classes(chip_program_t *program) {
 		}
 	}
 	return true;
-}
-
-bool chip_program_write(const chip_program_t *program, const char *path) {
-	FILE *fp = fopen(path, "wb");
-	if(!fp) {
-		return false;
-	}
-
-	bool ok = fwrite(CHIP_MAGIC, 1, CHIP_MAGIC_SIZE, fp) == CHIP_MAGIC_SIZE &&
-	          write_u32(fp, CHIP_VERSION) &&
-	          write_u32(fp, program->entry) &&
-	          write_u32(fp, program->nmethods) &&
-	          write_u32(fp, program->nconstants) &&
-	          write_u32(fp, program->nclasses) &&
-	          write_u32(fp, program->nstatics) &&
-	          write_u32(fp, program->code_size);
-
-	for(uint32_t i = 0; ok && i < program->nmethods; i++) {
-		const chip_method_t *m = &program->methods[i];
-		ok = write_bytes(fp, m->name, (uint32_t)strlen(m->name)) &&
-		     write_u32(fp, m->code_offset) &&
-		     write_u32(fp, m->code_size) &&
-		     write_u32(fp, m->nparams) &&
-		     write_u32(fp, m->nlocals) &&
-		     write_u32(fp, m->vslot);
-	}
-
-	for(uint32_t i = 0; ok && i < program->nconstants; i++) {
-		ok = write_bytes(fp, program->constants[i].data, program->constants[i].length);
-	}
-
-	for(uint32_t i = 0; ok && i < program->nclasses; i++) {
-		const chip_class_t *c = &program->classes[i];
-		ok = write_bytes(fp, c->name, (uint32_t)strlen(c->name)) &&
-		     write_u32(fp, c->parent) &&
-		     write_u32(fp, c->nfields) &&
-		     write_u32(fp, c->nvtable);
-		for(uint32_t s = 0; ok && s < c->nvtable; s++) {
-			ok = write_u32(fp, c->vtable[s]);
-		}
-	}
-
-	ok = ok && fwrite(program->code, 1, program->code_size, fp) == program->code_size;
-
-	return fclose(fp) == 0 && ok;
 }
 
 /* a program compiled with -s has empty names: call each method and class by its index, like #12 */
@@ -506,9 +535,9 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 		     read_u32(fp, &m->code_offset) &&
 		     read_u32(fp, &m->code_size) &&
 		     read_u32(fp, &m->nparams) &&
-		     read_u32(fp, &m->nlocals) &&
+		     read_u32(fp, &m->nregs) &&
 		     read_u32(fp, &m->vslot) &&
-		     m->nparams >= 1 && m->nparams <= m->nlocals && m->nlocals <= CHIP_MAX_LOCALS &&
+		     m->nparams >= 1 && m->nparams <= m->nregs && m->nregs <= CHIP_MAX_REGS &&
 		     m->code_offset <= program->code_size &&
 		     m->code_size <= program->code_size - m->code_offset;
 		if(ok) {
@@ -556,16 +585,6 @@ bool chip_program_read(chip_program_t *program, const char *path) {
 	}
 
 	return true;
-}
-
-/* -s: empty the names of the methods and classes, like gcc -s drops the symbol table */
-void chip_program_strip(chip_program_t *program) {
-	for(uint32_t i = 0; i < program->nmethods; i++) {
-		program->methods[i].name[0] = '\0';
-	}
-	for(uint32_t i = 0; i < program->nclasses; i++) {
-		program->classes[i].name[0] = '\0';
-	}
 }
 
 void chip_program_free(chip_program_t *program) {
@@ -620,6 +639,79 @@ static void print_reference(FILE *out, uint64_t index, const char *name, const c
 	}
 }
 
+static void print_target(FILE *out, chip_code_t *code, int32_t target) {
+	fprintf(out, "L%04x", code->insns[target].addr);
+}
+
+/* the operands, then a comment naming the methods, classes and constants they refer to */
+static void print_insn(FILE *out, chip_program_t *program, chip_code_t *code, chip_insn_t *insn) {
+	const char *format = chip_opcodes[insn->op].format;
+	int         n      = 0;
+
+	fprintf(out, "%-10s", chip_opcodes[insn->op].mnemonic);
+	for(const char *f = format; *f; f++) {
+		if(f != format) {
+			fputs(", ", out);
+		}
+		if(*f == 't') {
+			fprintf(out, "%u, ", insn->ntable - 1);
+			for(uint32_t t = 0; t < insn->ntable; t++) {
+				fputs(t == 0 ? "" : t == 1 ? " [" : " ", out);
+				print_target(out, code, insn->table[t]);
+			}
+			fputs(insn->ntable > 1 ? "]" : "", out);
+			continue;
+		}
+		int64_t value = insn->arg[n++];
+		switch(*f) {
+			case 'd': case 'r': case 'b': case 'o':
+				fprintf(out, "r%" PRId64, value);
+			break;
+			case 'l':
+				print_target(out, code, insn->target);
+			break;
+			case 'a':
+				fputs(value == ARRAY_BYTES ? "bytes" : "slots", out);
+			break;
+			case 'm': case 'c': case 'k': case 's': case 'f':
+				fprintf(out, "#%" PRId64, value);
+			break;
+			default:
+				fprintf(out, "%" PRId64, value);
+			break;
+		}
+	}
+
+	n = 0;
+	for(const char *f = format; *f; f++) {
+		if(*f == 't') {
+			continue;
+		}
+		int64_t value = insn->arg[n++];
+		switch(*f) {
+			case 'm':
+				if(program->methods[value].name[0] != '#') {
+					fprintf(out, "  ; %s", program->methods[value].name);
+				}
+			break;
+			case 'c':
+				if(program->classes[value].name[0] != '#') {
+					fprintf(out, "  ; %s", program->classes[value].name);
+				}
+			break;
+			case 'k':
+				fputs("  ; ", out);
+				print_escaped(out, program->constants[value].data, program->constants[value].length);
+			break;
+			case 'y':
+				fprintf(out, "  ; %s", chip_syscall_name(value));
+			break;
+			default:
+			break;
+		}
+	}
+}
+
 bool chip_program_disasm(chip_program_t *program, FILE *out) {
 	bool ok = true;
 
@@ -646,86 +738,43 @@ bool chip_program_disasm(chip_program_t *program, FILE *out) {
 
 	for(uint32_t m = 0; m < program->nmethods; m++) {
 		chip_method_t *method = &program->methods[m];
-		chip_insn_t   *insns;
-		uint32_t       count;
+		chip_code_t    code;
 
-		if(!chip_method_decode(program, m, &insns, &count)) {
+		if(!chip_method_decode(program, m, &code)) {
 			ok = false;
 			continue;
 		}
 
-		bool *is_target = calloc(count, sizeof(bool));
-		for(uint32_t i = 0; i < count; i++) {
-			if(insns[i].target >= 0) {
-				is_target[insns[i].target] = true;
+		bool *is_target = calloc(code.count, sizeof(bool));
+		for(uint32_t i = 0; i < code.count; i++) {
+			if(code.insns[i].target >= 0) {
+				is_target[code.insns[i].target] = true;
+			}
+			for(uint32_t t = 0; t < code.insns[i].ntable; t++) {
+				is_target[code.insns[i].table[t]] = true;
 			}
 		}
 
 		fprintf(out, "%smethod ", m == program->entry ? "entry " : "");
 		print_reference(out, m, method->name, " ");
-		fprintf(out, "  (params %u, locals %u, stack %u, %u bytes",
-			method->nparams, method->nlocals, method->max_stack, method->code_size);
+		fprintf(out, "  (params %u, registers %u, %u bytes", method->nparams, method->nregs, method->code_size);
 		if(method->vslot != CHIP_NONE) {
 			fprintf(out, ", virtual slot %u", method->vslot);
 		}
 		fputs(")\n", out);
 
-		for(uint32_t i = 0; i < count; i++) {
-			chip_insn_t *insn = &insns[i];
-
+		for(uint32_t i = 0; i < code.count; i++) {
 			if(is_target[i]) {
-				fprintf(out, "  L%04x:\n", insn->addr);
+				fprintf(out, "  L%04x:\n", code.insns[i].addr);
 			}
-
-			fprintf(out, "    %04x  %-9s", insn->addr, chip_opcodes[insn->op].mnemonic);
-
-			switch(insn->op) {
-				case OP_JMP:
-				case OP_JZ:
-				case OP_JNZ:
-					fprintf(out, "L%04" PRIx64, insn->operand);
-				break;
-				case OP_CALL:
-				case OP_CALLVIRT:
-					print_reference(out, (uint64_t)insn->operand, program->methods[insn->operand].name, "  ; ");
-				break;
-				case OP_NEW:
-				case OP_INSTANCEOF:
-				case OP_CHECKCAST:
-					print_reference(out, (uint64_t)insn->operand, program->classes[insn->operand].name, "  ; ");
-				break;
-				case OP_SYSCALL:
-					fprintf(out, "%" PRId64 "  ; %s", insn->operand, chip_syscall_name(insn->operand));
-				break;
-				case OP_LDC:
-					fprintf(out, "#%" PRId64 "  ; ", insn->operand);
-					print_escaped(out, program->constants[insn->operand].data, program->constants[insn->operand].length);
-				break;
-				case OP_FPUSH: {
-					double value;
-					memcpy(&value, &insn->operand, sizeof(value));
-					fprintf(out, "%g", value);
-				}
-				break;
-				case OP_NEWARRAY:
-					fputs(insn->operand == ARRAY_BYTES ? "bytes" : "slots", out);
-				break;
-				default:
-					if(chip_opcodes[insn->op].has_operand) {
-						fprintf(out, "%" PRId64, insn->operand);
-					}
-				break;
-			}
-
-			if(insn->depth < 0) {
-				fputs("  ; unreachable", out);
-			}
+			fprintf(out, "    %04x  ", code.insns[i].addr);
+			print_insn(out, program, &code, &code.insns[i]);
 			fputc('\n', out);
 		}
 		fputc('\n', out);
 
 		free(is_target);
-		free(insns);
+		chip_code_free(&code);
 	}
 
 	return ok;

@@ -1,20 +1,13 @@
 import String;
-import Convert;
-import Math;
 import Vector;
+import Math;
 import Node;
 import Type;
 import Opcode;
+import Code;
 import Optimizer;
 import Program;
 import Errors;
-
-// an instruction before assembly; jumps refer to a label instead of an address
-class Instruction {
-	int op;
-	int operand;
-	int label;       // jump target, -1 for other instructions
-}
 
 class Loop {
 	int breakLabel;
@@ -22,25 +15,38 @@ class Loop {
 }
 
 /*
-	Walks the checked syntax tree and emits bytecode, one method at a time.
-	A method is generated the first time a call to it is generated,
-	starting from Main.main(), so unused library methods are left out. A
-	virtual call also generates the methods overriding the one it names.
+	Walks the checked syntax tree and emits register bytecode. A method is
+	generated the first time a call to it is generated, starting from
+	Main.main(), so unused library methods are left out. A virtual call
+	also generates the methods overriding the one it names.
+
+	A local variable lives in the register the checker gave it: 'this' is
+	register 0, the parameters follow, then the other local variables. The
+	temporaries come after them and are allocated like a stack: 'top' is
+	the first free register, and an expression gives back the temporaries
+	it used. So the arguments of a call can always be the last registers
+	in use, which a call needs: the callee's frame starts at its first
+	argument and overwrites the registers after it.
+
+	value(node, dest) puts the value of an expression in register dest,
+	or, with dest -1, wherever is cheapest: a local variable is read in
+	place, any other value goes to a new temporary. An expression writes
+	dest only once it has read its operands, so x = x + y is 'add x, x, y'.
 */
 class CodeGen {
-	Vector<Instruction> code;    // the method being generated
-	IntVector labels;            // label -> index of the instruction it marks
+	MethodCode code;             // the method being generated
+	int top;                     // its first free register
 	Vector<Loop> loops;
-	Vector<Method> methods;      // the method table, by index
+	Vector<Method> methods;      // the method table, in the order methods are first called
+	Vector<MethodCode> codes;    // their code
 	Vector<Type> classes;        // the class table, from the checker
 	Type currentClass;           // class of the method being generated
 	Program program;
 
 	method generate(Method entry, Vector<Type> classes, int nstatics, int optimize) : Program {
-		this.code = new Vector<Instruction>();
-		this.labels = new IntVector();
 		this.loops = new Vector<Loop>();
 		this.methods = new Vector<Method>();
+		this.codes = new Vector<MethodCode>();
 		this.classes = classes;
 		this.program = new Program();
 
@@ -48,7 +54,20 @@ class CodeGen {
 
 		// generating a method can add the methods it calls to the table
 		for(int i = 0; i < this.methods.size(); i++) {
-			generateMethod(this.methods.get(i), optimize);
+			this.codes.add(generateMethod(this.methods.get(i)));
+		}
+
+		if(optimize) {
+			Optimizer optimizer = new Optimizer();
+			for(int i = 0; i < this.codes.size(); i++) {
+				optimizer.optimize(this.codes.get(i));
+			}
+		}
+
+		for(int i = 0; i < this.methods.size(); i++) {
+			Method generated = this.methods.get(i);
+			MethodCode code = this.codes.get(i);
+			this.program.addMethod(generated.signature, code, generated.nparams() + 1, frameSize(code), generated.vslot);
 		}
 
 		this.program.entry = entry.index;
@@ -59,31 +78,54 @@ class CodeGen {
 		return this.program;
 	}
 
-	method generateMethod(Method generated, int optimize) : void {
-		this.code.clear();
-		this.labels.clear();
+	method generateMethod(Method generated) : MethodCode {
+		this.code = new MethodCode(generated.nparams() + 1, generated.nlocals);
+		this.top = generated.nlocals;
 		this.loops.clear();
 		this.currentClass = generated.owner;
 
 		// a constructor that does not start with super(...) runs the parent's constructor without parameters
 		if(generated.superCall != null) {
-			emit(Opcode.LOAD, 0);
-			emit(Opcode.CALL, methodIndex(generated.superCall));
-			emit(Opcode.POP);
+			int b = temp();
+			emit(Opcode.MV, b, 0, 0);
+			emit(Opcode.CALL, b, methodIndex(generated.superCall), 0);
+			this.top = b;
 		}
 
 		statement(generated.decl.body);
 
-		// falling off the end returns 0, 0.0 or null
-		emit(Opcode.PUSH, 0);
-		emit(Opcode.RET);
+		// falling off the end returns 0, 0.0 or null; a void method returns register 0, which nothing reads
+		emit(Opcode.RET, generated.type.kind == Type.VOID ? 0 : constant(-1, 0), 0, 0);
+		return this.code;
+	}
 
-		if(optimize) {
-			Optimizer optimizer = new Optimizer();
-			optimizer.optimize(this.code, this.labels);
+	// the registers a method uses: its parameters, its operands, the arguments of calls and the objects in its frame
+	method frameSize(MethodCode code) : int {
+		int nregs = code.nparams;
+		for(int i = 0; i < code.size(); i++) {
+			Instruction instruction = code.get(i);
+			char[] format = Opcode.format(instruction.op);
+			for(int n = 0; n < format.count; n++) {
+				int first = instruction.args[n];
+				switch(format[n]) {
+					case 'd', 'r':
+						nregs = Math.max(nregs, first + 1);
+					case 'b':
+						nregs = Math.max(nregs, first + callRegisters(instruction));
+					case 'o':
+						nregs = Math.max(nregs, first + Opcode.LOCAL_HEADER + this.classes.get(instruction.args[1]).nfields);
+				}
+			}
 		}
+		return nregs;
+	}
 
-		this.program.addMethod(generated.signature, this.code, this.labels, generated.nparams() + 1, generated.nlocals, generated.vslot);
+	// the registers of a call from its first argument on: 'this' and the parameters, or the syscall's arguments and result
+	method callRegisters(Instruction call) : int {
+		if(call.op == Opcode.SYSCALL) {
+			return Math.max(Opcode.syscallArgs(call.args[1]), 1);
+		}
+		return this.methods.get(call.args[1]).nparams() + 1;
 	}
 
 	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
@@ -115,30 +157,21 @@ class CodeGen {
 		emitting
 	*/
 
-	method emit(int op, int operand) : Instruction {
-		Instruction instruction = new Instruction();
-		instruction.op = op;
-		instruction.operand = operand;
-		instruction.label = -1;
-		this.code.add(instruction);
-		return instruction;
+	method emit(int op, int a, int b, int c) : Instruction {
+		return this.code.emit(op, a, b, c);
 	}
 
-	method emit(int op) : void {
-		emit(op, 0);
+	// a jump to label; a and b are the registers a branch compares
+	method jump(int op, int a, int b, int label) : void {
+		emit(op, a, b, 0).label = label;
 	}
 
 	method newLabel() : int {
-		this.labels.add(-1);
-		return this.labels.size() - 1;
+		return this.code.newLabel();
 	}
 
 	method placeLabel(int label) : void {
-		this.labels.set(label, this.code.size());
-	}
-
-	method emitJump(int op, int label) : void {
-		emit(op, 0).label = label;
+		this.code.place(label);
 	}
 
 	method methodIndex(Method called) : int {
@@ -150,29 +183,75 @@ class CodeGen {
 	}
 
 	/*
-		A call on an object whose class is owner needs the vtable when a class
-		below it overrides the method; it then generates the overriding
-		methods too.
+		registers
 	*/
-	method call(Type owner, Method called, int direct) : void {
-		owner = owner.base();
 
-		int overridden = 0;
-		for(int d = owner.id + 1; !direct && called.vslot >= 0 && d <= owner.last; d++) {
-			overridden = overridden || Types.findExact(this.classes.get(d), called.name, called.params) != null;
-		}
-		if(!overridden) {
-			emit(Opcode.CALL, methodIndex(called));
-			return;
-		}
+	method temp() : int {
+		return this.top++;
+	}
 
-		emit(Opcode.CALLVIRT, methodIndex(called));
-		for(int d = owner.id + 1; d <= owner.last; d++) {
-			Method override = Types.findExact(this.classes.get(d), called.name, called.params);
-			if(override != null) {
-				methodIndex(override);
+	// the register an instruction writes: dest, or a new temporary
+	method into(int dest) : int {
+		return dest >= 0 ? dest : temp();
+	}
+
+	// the value in register r, moved to dest unless dest is -1
+	method moveTo(int dest, int r) : int {
+		if(dest < 0 || dest == r) {
+			return r;
+		}
+		emit(Opcode.MV, dest, r, 0);
+		return dest;
+	}
+
+	method constant(int dest, int value) : int {
+		int d = into(dest);
+		emit(Opcode.LI, d, value, 0);
+		return d;
+	}
+
+	/*
+		The first register of a call's arguments. The callee's frame starts
+		there and overwrites the registers after it, so it is dest when dest
+		is the newest temporary, else a new temporary.
+	*/
+	method callBase(int dest) : int {
+		return dest >= this.code.nlocals && dest == this.top - 1 ? dest : temp();
+	}
+
+	// whether evaluating the expression can assign the local variable in register r
+	method assigns(Node node, int r) : int {
+		if(node == null) {
+			return 0;
+		}
+		if((node.kind == Node.ASSIGN || node.kind == Node.COMPOUND) && node.left.kind == Node.VARIABLE && node.left.offset == r) {
+			return 1;
+		}
+		if(assigns(node.left, r) || assigns(node.right, r) || assigns(node.body, r) ||
+		   assigns(node.index, r) || assigns(node.condition, r) || assigns(node.args, r)) {
+			return 1;
+		}
+		for(int i = 0; i < node.size(); i++) {
+			if(assigns(node.get(i), r)) {
+				return 1;
 			}
 		}
+		return 0;
+	}
+
+	/*
+		Evaluates an operand that is read after later and also are
+		evaluated. A local variable is read in place, unless they assign it:
+		then it is copied first, so that x + (x = 1) adds the old x.
+	*/
+	method operand(Node node, Node later, Node also) : int {
+		int r = value(node, -1);
+		if(r < this.code.nlocals && (assigns(later, r) || assigns(also, r))) {
+			int copy = temp();
+			emit(Opcode.MV, copy, r, 0);
+			return copy;
+		}
+		return r;
 	}
 
 	/*
@@ -183,343 +262,579 @@ class CodeGen {
 		return array.element.kind == Type.CHAR;
 	}
 
-	method convert(Type from, Type to) : void {
+	method isConstant(Node node) : int {
+		return node.kind == Node.NUMBER || node.kind == Node.CHAR;
+	}
+
+	method isZero(Node node) : int {
+		return (isConstant(node) && node.value == 0) || node.kind == Node.NULL;
+	}
+
+	method isComparison(Node node) : int {
+		switch(node.kind) {
+			case Node.EQ, Node.NE, Node.LT, Node.LE, Node.GT, Node.GE:
+				return 1;
+		}
+		return 0;
+	}
+
+	/*
+		Converts the value in register r from type from to type to, into
+		dest. The result can reuse r when r is a temporary the caller has
+		given back.
+	*/
+	method convert(int r, Type from, Type to, int dest) : int {
 		if(from == to) {
-			return;
+			return moveTo(dest, r);
 		}
 		switch(to.kind) {
 			case Type.FLOAT:
 				if(from.isInteger()) {
-					emit(Opcode.I2F);
+					int d = into(dest);
+					emit(Opcode.I2F, d, r, 0);
+					return d;
 				}
 			case Type.INT:
 				if(from.kind == Type.FLOAT) {
-					emit(Opcode.F2I);
-				} else if(from.isReference()) {
-					emit(Opcode.R2I);
+					int d = into(dest);
+					emit(Opcode.F2I, d, r, 0);
+					return d;
+				}
+				if(from.isReference()) {
+					// the address, without the reference tag
+					int d = into(dest);
+					emit(Opcode.ADDI, d, r, 0);
+					return d;
 				}
 			case Type.CHAR:
+				int d = into(dest);
 				if(from.kind == Type.FLOAT) {
-					emit(Opcode.F2I);
+					emit(Opcode.F2I, d, r, 0);
+					r = d;
 				}
-				emit(Opcode.I2C);
+				emit(Opcode.ANDI, d, r, 255);
+				return d;
 		}
 		// null to a reference type: nothing to do
+		return moveTo(dest, r);
 	}
 
-	method binaryOperator(int kind, Type ty) : void {
-		int f = ty.kind == Type.FLOAT;
-
+	method arithmeticOpcode(int kind, int isFloat) : int {
 		switch(kind) {
 			case Node.ADD:
-				emit(f ? Opcode.FADD : Opcode.ADD);
+				return isFloat ? Opcode.FADD : Opcode.ADD;
 			case Node.SUB:
-				emit(f ? Opcode.FSUB : Opcode.SUB);
+				return isFloat ? Opcode.FSUB : Opcode.SUB;
 			case Node.MUL:
-				emit(f ? Opcode.FMUL : Opcode.MUL);
+				return isFloat ? Opcode.FMUL : Opcode.MUL;
 			case Node.DIV:
-				emit(f ? Opcode.FDIV : Opcode.DIV);
+				return isFloat ? Opcode.FDIV : Opcode.DIV;
 			case Node.MOD:
-				emit(f ? Opcode.FMOD : Opcode.MOD);
+				return isFloat ? Opcode.FREM : Opcode.REM;
 			case Node.BITAND:
-				emit(Opcode.AND);
+				return Opcode.AND;
 			case Node.BITOR:
-				emit(Opcode.OR);
+				return Opcode.OR;
 			case Node.BITXOR:
-				emit(Opcode.XOR);
+				return Opcode.XOR;
 			case Node.SHL:
-				emit(Opcode.SHL);
+				return Opcode.SLL;
 			case Node.SHR:
-				emit(Opcode.SHR);
-			case Node.EQ:
-				emit(f ? Opcode.FEQ : Opcode.EQ);
-			case Node.NE:
-				emit(f ? Opcode.FNE : Opcode.NE);
-			case Node.LT:
-				emit(f ? Opcode.FLT : Opcode.LT);
-			case Node.LE:
-				emit(f ? Opcode.FLE : Opcode.LE);
-			case Node.GT:
-				emit(f ? Opcode.FGT : Opcode.GT);
-			case Node.GE:
-				emit(f ? Opcode.FGE : Opcode.GE);
-			default:
-				Errors.fatal(new String("internal error: no instruction for operator ") + kind);
+				return Opcode.SRA;
 		}
+		Errors.fatal(new String("internal error: no instruction for operator ") + kind);
+		return 0;
+	}
+
+	// the form of an instruction with an immediate second operand, -1 if it has none
+	method immediateForm(int op) : int {
+		switch(op) {
+			case Opcode.ADD, Opcode.SUB:
+				return Opcode.ADDI;
+			case Opcode.AND:
+				return Opcode.ANDI;
+			case Opcode.OR:
+				return Opcode.ORI;
+			case Opcode.XOR:
+				return Opcode.XORI;
+			case Opcode.SLL:
+				return Opcode.SLLI;
+			case Opcode.SRA:
+				return Opcode.SRAI;
+		}
+		return -1;
+	}
+
+	/*
+		d = a op right, where the temporaries from mark on are free once the
+		operands are read. An integer constant on the right is an
+		immediate: x - 1 is 'addi d, x, -1'.
+	*/
+	method binary(int op, int a, Node right, int mark, int dest) : int {
+		int immediate = immediateForm(op);
+		if(immediate >= 0 && isConstant(right)) {
+			this.top = mark;
+			int d = into(dest);
+			emit(immediate, d, a, op == Opcode.SUB ? -right.value : right.value);
+			return d;
+		}
+		int b = value(right, -1);
+		this.top = mark;
+		int d = into(dest);
+		emit(op, d, a, b);
+		return d;
+	}
+
+	// 'op d, r, extra' with r the value of node
+	method unary(int op, Node node, int extra, int dest) : int {
+		int mark = this.top;
+		int r = value(node, -1);
+		this.top = mark;
+		int d = into(dest);
+		emit(op, d, r, extra);
+		return d;
+	}
+
+	method isFloatComparison(Node node) : int {
+		return isComparison(node) && node.left.ty.kind == Type.FLOAT;
+	}
+
+	// a comparison as a value, 1 or 0; on floats, a != b is not a == b, which holds for NaN
+	method comparison(Node node, int dest) : int {
+		if(isFloatComparison(node) && node.kind == Node.NE) {
+			int d = compare(node, Node.EQ, dest);
+			emit(Opcode.XORI, d, d, 1);
+			return d;
+		}
+		return compare(node, node.kind, dest);
+	}
+
+	// left kind right as 1 or 0, for the operands of the comparison node and any kind but != on floats; a > b is b < a
+	method compare(Node node, int kind, int dest) : int {
+		int mark = this.top;
+		int f = node.left.ty.kind == Type.FLOAT;
+		int a = operand(node.left, node.right, null);
+		int b = value(node.right, -1);
+
+		this.top = mark;
+		int d = into(dest);
+		switch(kind) {
+			case Node.EQ:
+				emit(f ? Opcode.FEQ : Opcode.SEQ, d, a, b);
+			case Node.NE:
+				emit(Opcode.SNE, d, a, b);
+			case Node.LT:
+				emit(f ? Opcode.FLT : Opcode.SLT, d, a, b);
+			case Node.LE:
+				emit(f ? Opcode.FLE : Opcode.SLE, d, a, b);
+			case Node.GT:
+				emit(f ? Opcode.FLT : Opcode.SLT, d, b, a);
+			default:
+				emit(f ? Opcode.FLE : Opcode.SLE, d, b, a);
+		}
+		return d;
 	}
 
 	/*
 		conditions: jump to label when the condition is when. && || and !
-		become jumps instead of 0/1 values.
+		become jumps instead of 0/1 values, and comparisons of integers and
+		references are compare-and-branch instructions.
 	*/
-	method jump(Node node, int label, int when) : void {
+	method jumpIf(Node node, int label, int when) : void {
+		int mark = this.top;
+
 		switch(node.kind) {
 			case Node.NOT:
-				jump(node.body, label, !when);
+				jumpIf(node.body, label, !when);
+				return;
 			case Node.AND:
 				if(when) {
 					int skip = newLabel();
-					jump(node.left, skip, 0);
-					jump(node.right, label, 1);
+					jumpIf(node.left, skip, 0);
+					jumpIf(node.right, label, 1);
 					placeLabel(skip);
 				} else {
-					jump(node.left, label, 0);
-					jump(node.right, label, 0);
+					jumpIf(node.left, label, 0);
+					jumpIf(node.right, label, 0);
 				}
+				return;
 			case Node.OR:
 				if(when) {
-					jump(node.left, label, 1);
-					jump(node.right, label, 1);
+					jumpIf(node.left, label, 1);
+					jumpIf(node.right, label, 1);
 				} else {
 					int skip = newLabel();
-					jump(node.left, skip, 1);
-					jump(node.right, label, 0);
+					jumpIf(node.left, skip, 1);
+					jumpIf(node.right, label, 0);
 					placeLabel(skip);
 				}
+				return;
 			case Node.NUMBER:
 				if((node.value != 0) == when) {
-					emitJump(Opcode.JMP, label);
+					jump(Opcode.J, 0, 0, label);
 				}
-			default:
-				expression(node);
-				emitJump(when ? Opcode.JNZ : Opcode.JZ, label);
+				return;
 		}
+
+		if(isFloatComparison(node) && node.kind == Node.NE) {
+			// a != b on floats is not a == b
+			int r = compare(node, Node.EQ, -1);
+			jump(when ? Opcode.BEQZ : Opcode.BNEZ, r, 0, label);
+		} else if(isFloatComparison(node)) {
+			int r = compare(node, node.kind, -1);
+			jump(when ? Opcode.BNEZ : Opcode.BEQZ, r, 0, label);
+		} else if(isComparison(node)) {
+			branch(when ? node.kind : opposite(node.kind), node.left, node.right, label);
+		} else {
+			// a value: jump when it is not 0
+			int r = value(node, -1);
+			jump(when ? Opcode.BNEZ : Opcode.BEQZ, r, 0, label);
+		}
+		this.top = mark;
+	}
+
+	method opposite(int kind) : int {
+		switch(kind) {
+			case Node.EQ:
+				return Node.NE;
+			case Node.NE:
+				return Node.EQ;
+			case Node.LT:
+				return Node.GE;
+			case Node.GE:
+				return Node.LT;
+			case Node.GT:
+				return Node.LE;
+		}
+		return Node.GT;
+	}
+
+	// jump to label if left kind right, a comparison of integers or references
+	method branch(int kind, Node left, Node right, int label) : void {
+		// x == 0 and p != null
+		if((kind == Node.EQ || kind == Node.NE) && (isZero(left) || isZero(right))) {
+			int r = value(isZero(right) ? left : right, -1);
+			jump(kind == Node.EQ ? Opcode.BEQZ : Opcode.BNEZ, r, 0, label);
+			return;
+		}
+
+		int a = operand(left, right, null);
+		int b = value(right, -1);
+		switch(kind) {
+			case Node.EQ:
+				jump(Opcode.BEQ, a, b, label);
+			case Node.NE:
+				jump(Opcode.BNE, a, b, label);
+			case Node.LT:
+				jump(Opcode.BLT, a, b, label);
+			case Node.GE:
+				jump(Opcode.BGE, a, b, label);
+			case Node.GT:
+				jump(Opcode.BLT, b, a, label);
+			default:
+				jump(Opcode.BGE, b, a, label);
+		}
+	}
+
+	/*
+		calls
+	*/
+
+	/*
+		A call on an object whose class is owner needs the vtable when a
+		class below it overrides the method; it then generates the
+		overriding methods too.
+	*/
+	method call(Type owner, Method called, int direct, int b) : void {
+		owner = owner.base();
+
+		int overridden = 0;
+		for(int d = owner.id + 1; !direct && called.vslot >= 0 && d <= owner.last; d++) {
+			overridden = overridden || Types.findExact(this.classes.get(d), called.name, called.params) != null;
+		}
+		if(!overridden) {
+			emit(Opcode.CALL, b, methodIndex(called), 0);
+			return;
+		}
+
+		emit(Opcode.CALLVIRT, b, methodIndex(called), 0);
+		for(int d = owner.id + 1; d <= owner.last; d++) {
+			Method override = Types.findExact(this.classes.get(d), called.name, called.params);
+			if(override != null) {
+				methodIndex(override);
+			}
+		}
+	}
+
+	// the arguments go to the registers after the call's first one
+	method arguments(Node args) : void {
+		for(int i = 0; i < args.size(); i++) {
+			value(args.get(i), temp());
+		}
+	}
+
+	method callExpression(Node node, int dest) : int {
+		Type owner = this.currentClass;
+		int direct = 0;
+
+		if(node.body != null && node.body.kind == Node.SUPER && node.function == null) {
+			// super() when no parent has a constructor: nothing runs, and nothing reads the value of a void call
+			return dest >= 0 ? constant(dest, 0) : 0;
+		}
+
+		int b = callBase(dest);
+		if(node.body == null) {
+			emit(Opcode.MV, b, 0, 0);       // foo() is this.foo()
+		} else if(node.body.kind == Node.SUPER) {
+			emit(Opcode.MV, b, 0, 0);       // super.foo() and super(): this, without virtual dispatch
+			direct = 1;
+		} else if(node.body.isClass) {
+			emit(Opcode.LI, b, 0, 0);       // Console.write(): no object, this is null
+			owner = node.body.ty;
+			direct = 1;
+		} else {
+			value(node.body, b);
+			owner = node.body.ty;
+		}
+		arguments(node.args);
+		call(owner, node.function, direct, b);
+		return moveTo(dest, b);
 	}
 
 	/*
 		assignments
 	*/
 
-	// pushes what a store to target needs below the value: the object, or the array and index
-	method pushTarget(Node target) : void {
-		switch(target.kind) {
-			case Node.MEMBER:
-				if(!target.isStatic) {
-					expression(target.body);
-				}
-			case Node.INDEX:
-				expression(target.body);
-				expression(target.index);
-		}
-	}
+	method assign(Node node, int dest) : int {
+		Node target = node.left;
+		Node assigned = node.right;
 
-	// copies the value on top of the stack below the target's operands
-	method dupUnderTarget(Node target) : void {
-		switch(target.kind) {
-			case Node.MEMBER:
-				emit(target.isStatic ? Opcode.DUP : Opcode.DUP_X1);
-			case Node.INDEX:
-				emit(Opcode.DUP_X2);
-			default:
-				emit(Opcode.DUP);
-		}
-	}
-
-	// stores the value on top of the stack, the target's operands are below it
-	method store(Node target) : void {
 		switch(target.kind) {
 			case Node.VARIABLE:
-				emit(Opcode.STORE, target.offset);
+				value(assigned, target.offset);
+				return moveTo(dest, target.offset);
 			case Node.MEMBER:
-				emit(target.isStatic ? Opcode.PUTSTATIC : Opcode.PUTFIELD, target.offset);
+				if(target.isStatic) {
+					int r = value(assigned, -1);
+					emit(Opcode.PUTSTATIC, r, target.offset, 0);
+					return moveTo(dest, r);
+				}
+				int object = operand(target.body, assigned, null);
+				int r = value(assigned, -1);
+				emit(Opcode.PUTFIELD, r, object, target.offset);
+				return moveTo(dest, r);
 			case Node.INDEX:
-				emit(isByteArray(target.body.ty) ? Opcode.BASTORE : Opcode.ASTORE);
+				int array = operand(target.body, target.index, assigned);
+				int index = operand(target.index, assigned, null);
+				int r = value(assigned, -1);
+				emit(isByteArray(target.body.ty) ? Opcode.BASTORE : Opcode.ASTORE, r, array, index);
+				return moveTo(dest, r);
+		}
+		Errors.fatal(new String("internal error: store to node ") + target.kind);
+		return 0;
+	}
+
+	/*
+		x op= y, ++x and x++: the target's object and index are evaluated once.
+
+		    a[i] += y    aload t, a, i; add u, t, y; astore u, a, i
+		    x++          mv t, x; addi x, x, 1      (t is the value of x++)
+	*/
+	method compound(Node node, int dest) : int {
+		Node target = node.left;
+		Type ty = target.ty;
+		int home = target.kind == Node.VARIABLE ? target.offset : -1;
+		int object = -1;
+		int index = -1;
+		int old = -1;
+
+		switch(target.kind) {
+			case Node.VARIABLE:
+				old = operand(target, node.right, null);
+			case Node.MEMBER:
+				if(target.isStatic) {
+					old = temp();
+					emit(Opcode.GETSTATIC, old, target.offset, 0);
+				} else {
+					object = operand(target.body, node.right, null);
+					old = temp();
+					emit(Opcode.GETFIELD, old, object, target.offset);
+				}
+			case Node.INDEX:
+				object = operand(target.body, target.index, node.right);
+				index = operand(target.index, node.right, null);
+				old = temp();
+				emit(isByteArray(target.body.ty) ? Opcode.BALOAD : Opcode.ALOAD, old, object, index);
 			default:
 				Errors.fatal(new String("internal error: store to node ") + target.kind);
 		}
-	}
 
-	method assign(Node node) : void {
-		pushTarget(node.left);
-		expression(node.right);
-		dupUnderTarget(node.left);
-		store(node.left);
-	}
-
-	/*
-		x op= y, ++x, x++: the target's object and index are evaluated once
-
-		    a[i] += y    a i dup2 aload y add dup_x2 astore
-		    a[i]++       a i dup2 aload dup_x2 push_1 add astore
-	*/
-	method compound(Node node) : void {
-		Node target = node.left;
-		Type ty = target.ty;
-
-		pushTarget(target);
-		switch(target.kind) {
-			case Node.VARIABLE:
-				emit(Opcode.LOAD, target.offset);
-			case Node.MEMBER:
-				if(target.isStatic) {
-					emit(Opcode.GETSTATIC, target.offset);
-				} else {
-					emit(Opcode.DUP);
-					emit(Opcode.GETFIELD, target.offset);
-				}
-			case Node.INDEX:
-				emit(Opcode.DUP2);
-				emit(isByteArray(target.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
+		// x++ is the value from before, and a variable's register is about to change
+		int saved = old;
+		if(node.postfix && old == home) {
+			saved = temp();
+			emit(Opcode.MV, saved, old, 0);
 		}
 
-		if(node.postfix) {
-			dupUnderTarget(target);
-		}
-
+		int result;
 		if(node.function != null) {
 			// an operator method, e.g. String.operator+
-			expression(node.right);
-			call(target.ty, node.function, 0);
-			convert(node.function.type, ty);
+			int b = temp();
+			emit(Opcode.MV, b, old, 0);
+			value(node.right, temp());
+			call(ty, node.function, 0, b);
+			this.top = b + 1;
+			result = convert(b, node.function.type, ty, home);
 		} else {
 			Type common = node.right.ty;
-			convert(ty, common);
-			expression(node.right);
-			binaryOperator(node.op, common);
-			convert(common, ty);
+			int a = convert(old, ty, common, -1);
+			result = binary(arithmeticOpcode(node.op, common.kind == Type.FLOAT), a, node.right, this.top, common == ty ? home : -1);
+			result = convert(result, common, ty, home);
 		}
 
-		if(!node.postfix) {
-			dupUnderTarget(target);
+		switch(target.kind) {
+			case Node.MEMBER:
+				if(target.isStatic) {
+					emit(Opcode.PUTSTATIC, result, target.offset, 0);
+				} else {
+					emit(Opcode.PUTFIELD, result, object, target.offset);
+				}
+			case Node.INDEX:
+				emit(isByteArray(target.body.ty) ? Opcode.BASTORE : Opcode.ASTORE, result, object, index);
 		}
+		// a variable: the last instruction wrote its register
 
-		store(target);
+		return moveTo(dest, node.postfix ? saved : result);
 	}
 
 	/*
-		expressions, each pushes exactly one value
+		expressions
 	*/
 
-	method arguments(Node args) : void {
-		for(int i = 0; i < args.size(); i++) {
-			expression(args.get(i));
-		}
+	// the temporaries the expression used are free again, except the one holding its value
+	method value(Node node, int dest) : int {
+		int mark = this.top;
+		int r = expression(node, dest);
+		this.top = r >= mark ? r + 1 : mark;
+		return r;
 	}
 
-	method expression(Node node) : void {
+	method expression(Node node, int dest) : int {
+		int mark = this.top;
+
 		switch(node.kind) {
 			case Node.NUMBER, Node.CHAR:
-				emit(Opcode.PUSH, node.value);
+				return constant(dest, node.value);
 			case Node.FLOAT:
-				emit(Opcode.FPUSH, Math.bits(node.fvalue));
-			case Node.STRING:
-				emit(Opcode.LDC, this.program.constantIndex(node.token.text));
+				return constant(dest, Math.bits(node.fvalue));
 			case Node.NULL:
-				emit(Opcode.PUSH, 0);
+				return constant(dest, 0);
+			case Node.STRING:
+				int d = into(dest);
+				emit(Opcode.LDSTR, d, this.program.constantIndex(node.token.text), 0);
+				return d;
 			case Node.VARIABLE:
-				emit(Opcode.LOAD, node.offset);
+				return moveTo(dest, node.offset);
 			case Node.ASSIGN:
-				assign(node);
+				return assign(node, dest);
 			case Node.COMPOUND:
-				compound(node);
+				return compound(node, dest);
 			case Node.TERNARY:
+				int d = into(dest);
 				int alternate = newLabel();
 				int end = newLabel();
-				jump(node.condition, alternate, 0);
-				expression(node.left);
-				emitJump(Opcode.JMP, end);
+				jumpIf(node.condition, alternate, 0);
+				value(node.left, d);
+				jump(Opcode.J, 0, 0, end);
 				placeLabel(alternate);
-				expression(node.right);
+				value(node.right, d);
 				placeLabel(end);
+				return d;
 			case Node.AND, Node.OR:
+				int d = into(dest);
 				int isFalse = newLabel();
 				int end = newLabel();
-				jump(node, isFalse, 0);
-				emit(Opcode.PUSH, 1);
-				emitJump(Opcode.JMP, end);
+				jumpIf(node, isFalse, 0);
+				emit(Opcode.LI, d, 1, 0);
+				jump(Opcode.J, 0, 0, end);
 				placeLabel(isFalse);
-				emit(Opcode.PUSH, 0);
+				emit(Opcode.LI, d, 0, 0);
 				placeLabel(end);
+				return d;
 			case Node.NOT:
-				expression(node.body);
-				emit(Opcode.PUSH, 0);
-				emit(Opcode.EQ);
+				// !x is x == 0
+				int r = value(node.body, -1);
+				int zero = constant(-1, 0);
+				this.top = mark;
+				int d = into(dest);
+				emit(Opcode.SEQ, d, r, zero);
+				return d;
 			case Node.EQ, Node.NE, Node.LT, Node.LE, Node.GT, Node.GE:
-				expression(node.left);
-				expression(node.right);
-				binaryOperator(node.kind, node.left.ty);
+				return comparison(node, dest);
 			case Node.ADD, Node.SUB, Node.MUL, Node.DIV, Node.MOD, Node.BITAND, Node.BITOR, Node.BITXOR, Node.SHL, Node.SHR:
-				expression(node.left);
-				expression(node.right);
-				binaryOperator(node.kind, node.ty);
+				int a = operand(node.left, node.right, null);
+				return binary(arithmeticOpcode(node.kind, node.ty.kind == Type.FLOAT), a, node.right, mark, dest);
 			case Node.NEG:
-				expression(node.body);
-				emit(node.ty.kind == Type.FLOAT ? Opcode.FNEG : Opcode.NEG);
+				return unary(node.ty.kind == Type.FLOAT ? Opcode.FNEG : Opcode.NEG, node.body, 0, dest);
 			case Node.BITNOT:
-				expression(node.body);
-				emit(Opcode.NOT);
+				return unary(Opcode.XORI, node.body, -1, dest);
 			case Node.CAST:
-				expression(node.body);
-				if(node.body.ty.kind == Type.CLASS && node.ty.kind == Type.CLASS && node.body.ty != node.ty && node.ty.isSubclass(node.body.ty)) {
+				Type from = node.body.ty;
+				Type to = node.ty;
+				if(from.kind == Type.CLASS && to.kind == Type.CLASS && from != to && to.isSubclass(from)) {
 					// down the class hierarchy
-					emit(Opcode.CHECKCAST, node.ty.id);
-				} else {
-					convert(node.body.ty, node.ty);
+					int r = value(node.body, dest);
+					emit(Opcode.CHECKCAST, r, to.id, 0);
+					return r;
 				}
+				int r = value(node.body, -1);
+				this.top = mark;
+				return convert(r, from, to, dest);
 			case Node.INSTANCEOF:
-				expression(node.left);
-				emit(Opcode.INSTANCEOF, node.dataType.ty.id);
+				return unary(Opcode.INSTANCEOF, node.left, node.dataType.ty.id, dest);
 			case Node.MEMBER:
 				if(node.isStatic) {
-					emit(Opcode.GETSTATIC, node.offset);
-					return;
+					int d = into(dest);
+					emit(Opcode.GETSTATIC, d, node.offset, 0);
+					return d;
 				}
-				expression(node.body);
 				if(node.body.ty.kind == Type.ARRAY) {
-					emit(Opcode.ALEN);
-				} else {
-					emit(Opcode.GETFIELD, node.offset);
+					return unary(Opcode.ALEN, node.body, 0, dest);
 				}
+				return unary(Opcode.GETFIELD, node.body, node.offset, dest);
 			case Node.INDEX:
-				expression(node.body);
-				expression(node.index);
-				emit(isByteArray(node.body.ty) ? Opcode.BALOAD : Opcode.ALOAD);
+				int array = operand(node.body, node.index, null);
+				int index = value(node.index, -1);
+				this.top = mark;
+				int d = into(dest);
+				emit(isByteArray(node.body.ty) ? Opcode.BALOAD : Opcode.ALOAD, d, array, index);
+				return d;
 			case Node.CALL:
-				callExpression(node);
+				return callExpression(node, dest);
 			case Node.NEW:
-				// Vector<String> objects are Vector objects
-				emit(Opcode.NEW, node.ty.base().id);
+				// Vector<String> objects are Vector objects; the constructor gets a copy as 'this'
+				int object = callBase(dest);
+				emit(Opcode.NEW, object, node.ty.base().id, 0);
 				if(node.function != null) {
-					emit(Opcode.DUP);
+					int b = temp();
+					emit(Opcode.MV, b, object, 0);
 					arguments(node.args);
-					emit(Opcode.CALL, methodIndex(node.function));
-					emit(Opcode.POP);
+					emit(Opcode.CALL, b, methodIndex(node.function), 0);
 				}
+				return moveTo(dest, object);
 			case Node.NEWARRAY:
-				expression(node.args);
-				emit(Opcode.NEWARRAY, isByteArray(node.ty) ? Opcode.ARRAY_BYTES : Opcode.ARRAY_SLOTS);
+				return unary(Opcode.NEWARRAY, node.args, isByteArray(node.ty) ? Opcode.ARRAY_BYTES : Opcode.ARRAY_SLOTS, dest);
 			case Node.SYSCALL:
-				arguments(node.args);
-				emit(Opcode.SYSCALL, node.value);
-			default:
-				Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in codegen");
+				// the arguments are in b, b + 1, ..., the result comes back in b
+				int b = callBase(dest);
+				for(int i = 0; i < node.args.size(); i++) {
+					value(node.args.get(i), i == 0 ? b : temp());
+				}
+				emit(Opcode.SYSCALL, b, node.value, 0);
+				return moveTo(dest, b);
 		}
-	}
-
-	method callExpression(Node node) : void {
-		Type owner;
-		int direct = 0;
-		if(node.body == null) {
-			emit(Opcode.LOAD, 0);       // foo() is this.foo()
-			owner = this.currentClass;
-		} else if(node.body.kind == Node.SUPER) {
-			if(node.function == null) {
-				emit(Opcode.PUSH, 0);   // super() when no parent has a constructor
-				return;
-			}
-			emit(Opcode.LOAD, 0);       // super.foo() and super(): this, without virtual dispatch
-			owner = this.currentClass;
-			direct = 1;
-		} else if(node.body.isClass) {
-			emit(Opcode.PUSH, 0);       // Console.write(): no object, this is null
-			owner = node.body.ty;
-			direct = 1;
-		} else {
-			expression(node.body);
-			owner = node.body.ty;
-		}
-		arguments(node.args);
-		call(owner, node.function, direct);
+		Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in codegen");
+		return 0;
 	}
 
 	/*
@@ -533,13 +848,14 @@ class CodeGen {
 		this.loops.add(loop);
 	}
 
-	// x++ whose value is thrown away is the cheaper ++x
+	// an expression whose value is not used; x++ is then the cheaper ++x
 	method discard(Node node) : void {
+		int mark = this.top;
 		if(node.kind == Node.COMPOUND) {
 			node.postfix = 0;
 		}
-		expression(node);
-		emit(Opcode.POP);
+		value(node, -1);
+		this.top = mark;
 	}
 
 	method statement(Node node) : void {
@@ -551,20 +867,19 @@ class CodeGen {
 			case Node.DECL:
 				// variables without an initializer start as 0, 0.0 or null
 				if(node.body != null) {
-					expression(node.body);
+					value(node.body, node.offset);
 				} else {
-					emit(Opcode.PUSH, 0);
+					emit(Opcode.LI, node.offset, 0, 0);
 				}
-				emit(Opcode.STORE, node.offset);
 			case Node.EXPR:
 				discard(node.body);
 			case Node.IF:
 				int alternate = newLabel();
-				jump(node.condition, alternate, 0);
+				jumpIf(node.condition, alternate, 0);
 				statement(node.body);
 				if(node.alternate != null) {
 					int end = newLabel();
-					emitJump(Opcode.JMP, end);
+					jump(Opcode.J, 0, 0, end);
 					placeLabel(alternate);
 					statement(node.alternate);
 					placeLabel(end);
@@ -576,13 +891,13 @@ class CodeGen {
 				int body = newLabel();
 				int check = newLabel();
 				int end = newLabel();
-				emitJump(Opcode.JMP, check);
+				jump(Opcode.J, 0, 0, check);
 				placeLabel(body);
 				pushLoop(end, check);
 				statement(node.body);
 				this.loops.pop();
 				placeLabel(check);
-				jump(node.condition, body, 1);
+				jumpIf(node.condition, body, 1);
 				placeLabel(end);
 			case Node.DO:
 				int body = newLabel();
@@ -593,7 +908,7 @@ class CodeGen {
 				statement(node.body);
 				this.loops.pop();
 				placeLabel(check);
-				jump(node.condition, body, 1);
+				jumpIf(node.condition, body, 1);
 				placeLabel(end);
 			case Node.FOR:
 				int body = newLabel();
@@ -603,7 +918,7 @@ class CodeGen {
 				if(node.init != null) {
 					statement(node.init);
 				}
-				emitJump(Opcode.JMP, check);
+				jump(Opcode.J, 0, 0, check);
 				placeLabel(body);
 				pushLoop(end, increment);
 				statement(node.body);
@@ -614,42 +929,50 @@ class CodeGen {
 				}
 				placeLabel(check);
 				if(node.condition != null) {
-					jump(node.condition, body, 1);
+					jumpIf(node.condition, body, 1);
 				} else {
-					emitJump(Opcode.JMP, body);
+					jump(Opcode.J, 0, 0, body);
 				}
 				placeLabel(end);
 			case Node.SWITCH:
 				switchStatement(node);
 			case Node.BREAK:
-				emitJump(Opcode.JMP, this.loops.last().breakLabel);
+				jump(Opcode.J, 0, 0, this.loops.last().breakLabel);
 			case Node.CONTINUE:
-				emitJump(Opcode.JMP, this.loops.last().continueLabel);
+				jump(Opcode.J, 0, 0, this.loops.last().continueLabel);
 			case Node.RETURN:
-				if(node.body != null) {
-					expression(node.body);
-				} else {
-					emit(Opcode.PUSH, 0);
-				}
-				emit(Opcode.RET);
+				// return; is in a void method, which returns register 0 as nothing reads the value
+				int mark = this.top;
+				emit(Opcode.RET, node.body != null ? value(node.body, -1) : 0, 0, 0);
+				this.top = mark;
 			default:
 				Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in statement");
 		}
 	}
 
 	/*
-		    <x> dup push 1 eq jnz L1 dup push 2 eq jnz L2 pop jmp Ldefault
-		L1: pop <case 1> jmp end
-		L2: pop <case 2> jmp end
-		Ldefault: <default>
-		end:
+		A switch whose case values are dense enough jumps through a table,
+		indexed by the value minus the smallest case:
+
+		    addi t, x, -min; switch t, n, Ldefault [L0 L1 ...]
+
+		any other compares the value with each case in turn:
+
+		    li t, 1; beq x, t, L1; li t, 2; beq x, t, L2; j Ldefault
+
+		The cases follow, each ending with a jump to the end.
 	*/
 	method switchStatement(Node node) : void {
+		int mark = this.top;
 		IntVector caseLabels = new IntVector();
 		int end = newLabel();
 		int missing = end;
+		int nvalues = 0;
+		int min = 0;
+		int max = 0;
 
-		expression(node.condition);
+		int x = value(node.condition, -1);
+
 		for(int c = 0; c < node.size(); c++) {
 			Node label = node.get(c);
 			caseLabels.add(newLabel());
@@ -657,25 +980,59 @@ class CodeGen {
 				missing = caseLabels.get(c);
 			}
 			for(int v = 0; v < label.args.size(); v++) {
-				emit(Opcode.DUP);
-				emit(Opcode.PUSH, label.args.get(v).value);
-				emit(Opcode.EQ);
-				emitJump(Opcode.JNZ, caseLabels.get(c));
+				int n = label.args.get(v).value;
+				min = nvalues == 0 || n < min ? n : min;
+				max = nvalues == 0 || n > max ? n : max;
+				nvalues++;
 			}
 		}
-		emit(Opcode.POP);
-		emitJump(Opcode.JMP, missing);
+
+		// the span of the values wraps around to negative when it does not fit
+		int span = max - min;
+		if(nvalues >= 3 && span >= 0 && span < 3 * nvalues) {
+			int index = x;
+			if(min != 0) {
+				index = temp();
+				emit(Opcode.ADDI, index, x, -min);
+			}
+			Instruction table = emit(Opcode.SWITCH, index, 0, 0);
+			table.table = new IntVector();
+			for(int t = 0; t <= span + 1; t++) {
+				table.table.add(missing);
+			}
+			for(int c = 0; c < node.size(); c++) {
+				Node label = node.get(c);
+				for(int v = 0; v < label.args.size(); v++) {
+					table.table.set(1 + label.args.get(v).value - min, caseLabels.get(c));
+				}
+			}
+		} else {
+			int compared = -1;
+			for(int c = 0; c < node.size(); c++) {
+				Node label = node.get(c);
+				for(int v = 0; v < label.args.size(); v++) {
+					int n = label.args.get(v).value;
+					if(n == 0) {
+						jump(Opcode.BEQZ, x, 0, caseLabels.get(c));
+						continue;
+					}
+					if(compared < 0) {
+						compared = temp();
+					}
+					emit(Opcode.LI, compared, n, 0);
+					jump(Opcode.BEQ, x, compared, caseLabels.get(c));
+				}
+			}
+			jump(Opcode.J, 0, 0, missing);
+		}
+		this.top = mark;
 
 		// break leaves the switch, continue still goes to the enclosing loop
 		pushLoop(end, this.loops.size() > 0 ? this.loops.last().continueLabel : -1);
 		for(int c = 0; c < node.size(); c++) {
-			Node label = node.get(c);
 			placeLabel(caseLabels.get(c));
-			if(label.args.size() > 0) {
-				emit(Opcode.POP);
-			}
-			statement(label.body);
-			emitJump(Opcode.JMP, end);
+			statement(node.get(c).body);
+			jump(Opcode.J, 0, 0, end);
 		}
 		this.loops.pop();
 		placeLabel(end);

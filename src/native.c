@@ -1,39 +1,36 @@
 /*
 	chip-native: compiles Chip bytecode to an x86-64 Linux executable.
 
-	Every method becomes one assembly function. The bytecode verifier
-	proves that the operand stack has a fixed depth at each instruction,
-	so every stack entry has a fixed home in the frame:
+	Every method becomes one assembly function and every bytecode register
+	a 16-byte slot of its frame, the value and then the reference tag: the
+	layout the interpreter uses, so both share the runtime and the garbage
+	collector (runtime.c).
 
-	    %rbx                      frame base + 128, so 16 slots are reachable
-	                              with one byte displacements
-	    16*i - 128(%rbx)          local i: 'this', parameters, locals
-	    16*(nlocals+d) - 128(%rbx) operand stack entry d
+	    %rbx              frame base + 128, so the first 16 registers are
+	                      reachable with one byte displacements
+	    16*n - 128(%rbx)  register n
 
-	A slot is 16 bytes, the value then the reference tag, the same layout
-	the interpreter uses, so both share the runtime and garbage collector
-	(runtime.c). A call saves %rbx, moves it up to the first argument,
-	which becomes the callee's 'this', and the callee leaves its result
-	there:
+	A call saves %rbx and moves it to the first argument, which becomes
+	the callee's register 0, where the callee leaves its result:
 
-	    pushq %rbx; leaq frame(%rbx), %rbx; call chip_mN; popq %rbx
+	    pushq %rbx; leaq 16*b(%rbx), %rbx; call chip_mN; popq %rbx
 
 	The push keeps %rsp 16-byte aligned inside every method, as calls into
 	the C runtime require, so methods need no prologue for alignment.
 
-	Stack entries are written to memory lazily. While compiling a basic
-	block the compiler tracks a virtual stack whose entries are either in
-	their home slot, a constant, a copy of a local, the value in %rax, or a
-	comparison result in the flags. "load x; push 1; add; store x" becomes
-	"movq x, %rax; addq $1, %rax; movq %rax, x". Entries are written home at
-	the end of a basic block and before anything that can run the garbage
-	collector, which scans the slots in memory.
+	Each instruction loads its operands, computes in %rax or %xmm0 and
+	stores its result in its register's slot, with one exception: a result
+	that only the next instruction reads is handed to it in a machine
+	register, as a constant, or as a condition in the flags. So
+	"li t, 10; blt i, t, L" becomes "cmpq $10, i; jl L", and a field that
+	is loaded to be added is never stored. Liveness analysis finds the
+	results that only the next instruction reads.
 
 	Null references, division by zero and stack overflow are not tested by
 	the generated code; the resulting hardware faults are turned into Chip
 	runtime errors by runtime_native.c. Like a C compiler, chip-native
-	trusts that its input was produced by chipc: it does not check
-	types again the way the interpreter does.
+	trusts that its input was produced by chipc: it does not check types
+	again the way the interpreter does.
 
 	The assembly is written in AT&T syntax and handed to cc, which
 	assembles it and links it with libchiprt.a.
@@ -45,7 +42,6 @@
 #include <stdarg.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <math.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -57,42 +53,55 @@ extern char **environ;
 
 #define BIAS 128
 
+/* how an instruction reads an operand */
 typedef enum {
-	V_MEM,      /* in its home slot */
-	V_IMM,      /* integer or float bits, tag 0 */
-	V_LOCAL,    /* a copy of local 'local', value and tag */
-	V_RAX,      /* value in %rax, tag 0 */
-	V_FLAGS     /* comparison result in the flags, true when 'cc' holds */
-} vkind_t;
+	USE_INT,      /* its 64-bit value */
+	USE_FLOAT,    /* its value as a float */
+	USE_SLOT,     /* the whole slot, copied with its tag */
+	USE_BRANCH    /* whether it is 0, for beqz and bnez */
+} use_t;
 
-typedef struct ventry_t {
-	vkind_t      kind;
+/* where the result the previous instruction handed to the current one is */
+typedef enum {
+	HANDED_NONE,
+	HANDED_RAX,     /* the value in %rax, its tag 0 */
+	HANDED_XMM0,    /* a float in %xmm0, its tag 0 */
+	HANDED_SLOT,    /* the whole slot in %xmm0 */
+	HANDED_IMM,     /* a constant, its tag 0 */
+	HANDED_FLAGS    /* a comparison in the flags: 1 when 'cc' holds and, if 'ordered', the parity flag is clear */
+} place_t;
+
+typedef struct handed_t {
+	place_t      place;
+	int64_t      reg;
 	int64_t      imm;
-	uint32_t     local;
 	const char  *cc;
-} ventry_t;
+	bool         ordered;
+} handed_t;
 
 static FILE           *out;
 static chip_program_t *program;
 static bool            debug_names;   /* -g: method names for runtime error messages */
+static bool            uses_vtables;  /* the program makes virtual calls */
+static bool            uses_casts;    /* the program has checkcasts, which name classes in errors */
 
-static uint32_t        current;       /* method being compiled */
-static uint32_t        nlocals;
+/* the method being compiled */
+static uint32_t        current;
+static chip_method_t  *method;
+static chip_code_t     code;
+static bool           *targeted;      /* instructions a jump lands on */
+static uint64_t       *live;          /* per instruction, the registers live after it */
+static size_t          words;         /* 64-bit words in a register set */
+static bool           *int_regs;      /* registers whose tag is always 0, see find_int_registers() */
 static bool            uses_bounds;   /* needs the bounds failure stub */
 static bool            uses_null;     /* needs the null failure stub */
 static uint32_t       *cast_sites;    /* class of each checkcast in the method, for its failure stub */
 static uint32_t        ncast_sites;
-static bool            uses_vtables;  /* the program makes virtual calls */
-static bool            uses_casts;    /* the program has checkcasts, which name classes in errors */
+static uint32_t        nswitches;
 
-static ventry_t       *vstack;
-static int32_t         vdepth;
-
-/*
-	int_locals[i]: local i only ever holds integers, so its tag is always
-	the 0 written by the prologue and integer stores to it skip the tag.
-*/
-static bool           *int_locals;
+static handed_t        given;         /* what the previous instruction handed to the current one */
+static handed_t        handing;       /* what the current one hands to the next */
+static int             next_use;      /* how the next instruction reads the current one's result, -1 if it is stored */
 
 static void emit(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
@@ -105,33 +114,42 @@ static void emit(const char *format, ...) {
 	fputc('\n', out);
 }
 
-/* operand strings live in rotating buffers, enough for one instruction's operands */
-static char *operand_buffer(void) {
-	static char buffers[8][40];
-	static int  next_buffer;
-	return buffers[next_buffer++ & 7];
-}
+/* operand strings live in rotating buffers, enough for one instruction */
+static const char *text(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-/* "off(%rbx)" for a local, a stack entry, or their tags */
-static const char *rbx(int64_t offset) {
-	char *buffer = operand_buffer();
-	snprintf(buffer, 40, offset ? "%" PRId64 "(%%rbx)" : "(%%rbx)", offset);
+static const char *text(const char *format, ...) {
+	static char buffers[8][64];
+	static int  next;
+	char       *buffer = buffers[next++ & 7];
+	va_list     args;
+	va_start(args, format);
+	vsnprintf(buffer, sizeof(buffers[0]), format, args);
+	va_end(args);
 	return buffer;
 }
 
-static int64_t local_offset(int64_t i) { return i * RT_SLOT_SIZE - BIAS; }
-static int64_t stack_offset(int64_t d) { return ((int64_t)nlocals + d) * RT_SLOT_SIZE - BIAS; }
+static int64_t offset_of(int64_t r) {
+	return r * RT_SLOT_SIZE - BIAS;
+}
 
-static const char *local_value(int64_t i) { return rbx(local_offset(i)); }
-static const char *local_tag(int64_t i)   { return rbx(local_offset(i) + RT_SLOT_TAG); }
-static const char *stack_value(int64_t d) { return rbx(stack_offset(d)); }
-static const char *stack_tag(int64_t d)   { return rbx(stack_offset(d) + RT_SLOT_TAG); }
+/* the value and the tag of register r */
+static const char *value_of(int64_t r) {
+	return offset_of(r) ? text("%" PRId64 "(%%rbx)", offset_of(r)) : "(%rbx)";
+}
+
+static const char *tag_of(int64_t r) {
+	return text("%" PRId64 "(%%rbx)", offset_of(r) + RT_SLOT_TAG);
+}
+
+static const char *label_of(int32_t insn) {
+	return text(".L%u_%d", current, insn);
+}
 
 static bool fits32(int64_t value) {
 	return value >= INT32_MIN && value <= INT32_MAX;
 }
 
-/* shortest way to put a constant in a register */
+/* the shortest way to put a constant in a register */
 static void load_imm(int64_t value, const char *reg64, const char *reg32) {
 	if(value == 0) {
 		emit("xorl %s, %s", reg32, reg32);
@@ -144,25 +162,21 @@ static void load_imm(int64_t value, const char *reg64, const char *reg32) {
 	}
 }
 
-/* writes a value with tag 0 to a slot given by its value and tag operands */
-static void store_int(const char *value, const char *tag, const char *from) {
-	emit("movq %s, %s", from, value);
-	emit("movb $0, %s", tag);
-}
-
-static void store_imm(const char *value, const char *tag, int64_t imm) {
-	if(fits32(imm)) {
-		emit("movq $%" PRId64 ", %s", imm, value);
+/* writes a constant to memory, through %rdx when it needs 64 bits */
+static void store_imm(const char *to, int64_t value) {
+	if(fits32(value)) {
+		emit("movq $%" PRId64 ", %s", value, to);
 	} else {
-		emit("movabsq $%" PRId64 ", %%rcx", imm);
-		emit("movq %%rcx, %s", value);
+		emit("movabsq $%" PRId64 ", %%rdx", value);
+		emit("movq %%rdx, %s", to);
 	}
-	emit("movb $0, %s", tag);
 }
 
-static void copy_slot(const char *from, const char *to) {
-	emit("movups %s, %%xmm0", from);
-	emit("movups %%xmm0, %s", to);
+/* a register's tag, unless it is always 0 */
+static void clear_tag(int64_t r) {
+	if(!int_regs[r]) {
+		emit("movb $0, %s", tag_of(r));
+	}
 }
 
 static const char *inverse(const char *cc) {
@@ -176,814 +190,893 @@ static const char *inverse(const char *cc) {
 	return cc;
 }
 
-/*
-	virtual stack
-*/
-
-static void vpush(vkind_t kind, int64_t imm, uint32_t local, const char *cc) {
-	vstack[vdepth].kind  = kind;
-	vstack[vdepth].imm   = imm;
-	vstack[vdepth].local = local;
-	vstack[vdepth].cc    = cc;
-	vdepth++;
-}
-
-static ventry_t vpop(void) {
-	return vstack[--vdepth];
-}
-
-/* turns a flags entry into a 0/1 value in %rax */
-static void flags_to_rax(ventry_t *e) {
-	if(e->kind == V_FLAGS) {
-		emit("set%s %%al", e->cc);
-		emit("movzbl %%al, %%eax");
-		e->kind = V_RAX;
+/* the condition with the operands swapped: x < y is y > x */
+static const char *mirror(const char *cc) {
+	static const char *pairs[][2] = { { "l", "g" }, { "le", "ge" } };
+	for(size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+		if(strcmp(cc, pairs[i][0]) == 0) return pairs[i][1];
+		if(strcmp(cc, pairs[i][1]) == 0) return pairs[i][0];
 	}
-}
-
-/* writes entry d to its home slot */
-static void materialize(int32_t d) {
-	ventry_t *e = &vstack[d];
-
-	switch(e->kind) {
-		case V_MEM:
-		return;
-		case V_IMM:
-			store_imm(stack_value(d), stack_tag(d), e->imm);
-		break;
-		case V_LOCAL:
-			copy_slot(local_value(e->local), stack_value(d));
-		break;
-		case V_FLAGS:
-			flags_to_rax(e);
-			store_int(stack_value(d), stack_tag(d), "%rax");
-		break;
-		case V_RAX:
-			store_int(stack_value(d), stack_tag(d), "%rax");
-		break;
-	}
-	e->kind = V_MEM;
-}
-
-static void flush(void) {
-	for(int32_t d = 0; d < vdepth; d++) {
-		materialize(d);
-	}
-}
-
-/* frees %rax and the flags for the next instruction */
-static void spill_registers(void) {
-	for(int32_t d = 0; d < vdepth; d++) {
-		if(vstack[d].kind == V_RAX || vstack[d].kind == V_FLAGS) {
-			materialize(d);
-		}
-	}
-}
-
-/* entries that still refer to local i must be written before local i changes */
-static void detach_local(uint32_t i) {
-	for(int32_t d = 0; d < vdepth; d++) {
-		if(vstack[d].kind == V_LOCAL && vstack[d].local == i) {
-			materialize(d);
-		}
-	}
+	return cc;
 }
 
 /*
-	operands; an entry popped at depth d had its home at stack_value(d)
+	analysis
 */
 
-/* an operand naming the 64-bit value: a constant, memory or %rax */
-static const char *source(ventry_t *e, int32_t d, const char *scratch) {
-	switch(e->kind) {
-		case V_IMM:
-			if(fits32(e->imm)) {
-				char *immediate = operand_buffer();
-				snprintf(immediate, 40, "$%" PRId64, e->imm);
-				return immediate;
+static bool in_set(const uint64_t *set, int64_t r) {
+	return (set[r / 64] >> (r % 64)) & 1;
+}
+
+static void put_in_set(uint64_t *set, int64_t r, bool value) {
+	set[r / 64] = (set[r / 64] & ~((uint64_t)1 << (r % 64))) | ((uint64_t)value << (r % 64));
+}
+
+static bool is_live_after(uint32_t i, int64_t r) {
+	return in_set(live + words * i, r);
+}
+
+/*
+	live[i]: the registers that some path after instruction i reads
+	before writing them. Computed backwards until nothing changes.
+*/
+static void find_live_registers(void) {
+	uint64_t *before = xcalloc(words * (code.count + 1), sizeof(uint64_t));
+	uint64_t *in     = xmalloc(sizeof(uint64_t) * words);
+
+	live = xrealloc(live, sizeof(uint64_t) * words * (code.count + 1));
+	memset(live, 0, sizeof(uint64_t) * words * (code.count + 1));
+
+	for(bool changed = true; changed; ) {
+		changed = false;
+		for(uint32_t i = code.count; i-- > 0; ) {
+			chip_insn_t      *insn  = &code.insns[i];
+			uint64_t         *after = live + words * i;
+			chip_registers_t  use;
+
+			/* after an instruction: what its successors need */
+			bool falls_through = insn->op != OP_J && insn->op != OP_RET && insn->op != OP_SWITCH && i + 1 < code.count;
+			for(uint32_t s = 0; s < 2 + insn->ntable; s++) {
+				int64_t next = s == 0 ? (falls_through ? (int64_t)i + 1 : -1) : s == 1 ? insn->target : insn->table[s - 2];
+				for(size_t w = 0; next >= 0 && w < words; w++) {
+					after[w] |= before[words * next + w];
+				}
 			}
-			emit("movabsq $%" PRId64 ", %s", e->imm, scratch);
-			return scratch;
-		case V_LOCAL:
-			return local_value(e->local);
-		case V_MEM:
-			return stack_value(d);
+
+			/* before it: less what it writes, plus what it reads */
+			memcpy(in, after, sizeof(uint64_t) * words);
+			chip_insn_registers(program, insn, &use);
+			for(int64_t r = use.clobbered; r >= 0 && r < method->nregs; r++) {
+				put_in_set(in, r, false);
+			}
+			for(int n = 0; n < use.nwrites; n++) {
+				put_in_set(in, use.writes[n], false);
+			}
+			for(int64_t r = use.object; r < use.object + use.nobject; r++) {
+				put_in_set(in, r, false);
+			}
+			for(int n = 0; n < use.nreads; n++) {
+				put_in_set(in, use.reads[n], true);
+			}
+			for(int64_t r = use.args; r < use.args + use.nargs; r++) {
+				put_in_set(in, r, true);
+			}
+			if(memcmp(in, before + words * i, sizeof(uint64_t) * words) != 0) {
+				memcpy(before + words * i, in, sizeof(uint64_t) * words);
+				changed = true;
+			}
+		}
+	}
+
+	free(before);
+	free(in);
+}
+
+/* whether the result of an instruction can be a reference */
+static bool writes_reference(const chip_insn_t *insn) {
+	switch(insn->op) {
+		case OP_MV:
+			return !int_regs[insn->arg[1]];
+		case OP_LDSTR:
+		case OP_NEW:
+		case OP_NEWLOCAL:
+		case OP_NEWARRAY:
+		case OP_GETFIELD:
+		case OP_GETSTATIC:
+		case OP_ALOAD:
+		case OP_CALL:
+		case OP_CALLVIRT:
+		case OP_SYSCALL:
+			return true;
 		default:
-			flags_to_rax(e);
-			return "%rax";
+			return false;
 	}
 }
 
-/* a register or memory operand, never a constant */
-static const char *place(ventry_t *e, int32_t d, const char *scratch64, const char *scratch32) {
-	if(e->kind == V_IMM) {
-		load_imm(e->imm, scratch64, scratch32);
+/*
+	int_regs[r]: register r never holds a reference, so the prologue clears
+	its tag and storing to it leaves the tag alone. Parameters come from
+	the caller, and calls overwrite the registers from their first
+	argument on. Returns whether the frame can hold references at all.
+*/
+static bool find_int_registers(void) {
+	int64_t first_call = method->nregs;
+	for(uint32_t i = 0; i < code.count; i++) {
+		chip_insn_t *insn = &code.insns[i];
+		if((insn->op == OP_CALL || insn->op == OP_CALLVIRT) && insn->arg[0] < first_call) {
+			first_call = insn->arg[0];
+		}
+	}
+
+	int_regs = xrealloc(int_regs, sizeof(bool) * (method->nregs + 1));
+	for(uint32_t r = 0; r < method->nregs; r++) {
+		int_regs[r] = r >= method->nparams && r < first_call;
+	}
+
+	bool references = false;
+	for(bool changed = true; changed; ) {
+		changed = false;
+		for(uint32_t i = 0; i < code.count; i++) {
+			chip_registers_t use;
+			chip_insn_registers(program, &code.insns[i], &use);
+			bool reference = writes_reference(&code.insns[i]);
+			for(int n = 0; n < use.nwrites; n++) {
+				if(reference && int_regs[use.writes[n]]) {
+					int_regs[use.writes[n]] = false;
+					changed = true;
+				}
+				references = references || reference;
+			}
+			for(int64_t r = use.object; r < use.object + use.nobject; r++) {
+				int_regs[r] = false;
+				references = true;
+			}
+		}
+	}
+	return references;
+}
+
+static use_t operand_use(const chip_insn_t *insn, int n) {
+	switch(insn->op) {
+		case OP_MV:
+		case OP_RET:
+		case OP_PUTSTATIC:
+			return USE_SLOT;
+		case OP_PUTFIELD:
+		case OP_ASTORE:
+			return n == 0 ? USE_SLOT : USE_INT;
+		case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: case OP_FREM:
+		case OP_FNEG: case OP_FEQ: case OP_FLT: case OP_FLE: case OP_F2I:
+			return USE_FLOAT;
+		case OP_BEQZ:
+		case OP_BNEZ:
+			return USE_BRANCH;
+		default:
+			return USE_INT;
+	}
+}
+
+/* instructions whose result can stay in a machine register, those that do not write it through the runtime */
+static bool computes_result(opcode_t op) {
+	switch(op) {
+		case OP_LI:
+		case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_REM:
+		case OP_AND: case OP_OR: case OP_XOR: case OP_SLL: case OP_SRA:
+		case OP_ADDI: case OP_ANDI: case OP_ORI: case OP_XORI: case OP_SLLI: case OP_SRAI:
+		case OP_NEG: case OP_SEQ: case OP_SNE: case OP_SLT: case OP_SLE:
+		case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: case OP_FREM:
+		case OP_FNEG: case OP_FEQ: case OP_FLT: case OP_FLE: case OP_I2F: case OP_F2I:
+		case OP_GETFIELD: case OP_GETSTATIC: case OP_ALOAD: case OP_BALOAD: case OP_ALEN: case OP_INSTANCEOF:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/*
+	The result of instruction i is handed to instruction i + 1 when only
+	that one reads it, as exactly one of its operands, and nothing jumps
+	between them. Returns how it reads it, or -1 if the result is stored.
+*/
+static int hand_over(uint32_t i) {
+	chip_insn_t *insn = &code.insns[i];
+	if(!computes_result(insn->op) || i + 1 >= code.count || targeted[i + 1]) {
+		return -1;
+	}
+
+	int64_t      d      = insn->arg[0];
+	chip_insn_t *next   = &code.insns[i + 1];
+	const char  *format = chip_opcodes[next->op].format;
+	int          reads  = 0;
+	int          read   = -1;
+	bool         writes = false;
+
+	for(int n = 0; format[n] && format[n] != 't'; n++) {
+		if(format[n] == 'r' && next->arg[n] == d) {
+			reads++;
+			read = n;
+		}
+		writes = writes || (format[n] == 'd' && next->arg[n] == d);
+	}
+	if(reads != 1 || (!writes && is_live_after(i + 1, d))) {
+		return -1;
+	}
+	return (int)operand_use(next, read);
+}
+
+/*
+	operands: the register's slot, or what the previous instruction handed over
+*/
+
+static bool is_given(int64_t r) {
+	return given.place != HANDED_NONE && given.reg == r;
+}
+
+static bool given_in(int64_t r, place_t place) {
+	return is_given(r) && given.place == place;
+}
+
+static bool given_in_xmm0(int64_t r) {
+	return given_in(r, HANDED_XMM0) || given_in(r, HANDED_SLOT);
+}
+
+/* a source operand with r's value: an immediate, a register or memory; other constants go to 'scratch' */
+static const char *int_source(int64_t r, const char *scratch) {
+	if(given_in(r, HANDED_RAX)) {
+		return "%rax";
+	}
+	if(given_in(r, HANDED_IMM)) {
+		if(fits32(given.imm)) {
+			return text("$%" PRId64, given.imm);
+		}
+		emit("movabsq $%" PRId64 ", %s", given.imm, scratch);
+		return scratch;
+	}
+	if(given_in_xmm0(r)) {
+		emit("movq %%xmm0, %s", scratch);
+		return scratch;
+	}
+	return value_of(r);
+}
+
+/* the same, never an immediate */
+static const char *int_place(int64_t r, const char *scratch64, const char *scratch32) {
+	if(given_in(r, HANDED_IMM)) {
+		load_imm(given.imm, scratch64, scratch32);
 		return scratch64;
 	}
-	return source(e, d, scratch64);
+	return int_source(r, scratch64);
 }
 
-static void load(ventry_t *e, int32_t d, const char *reg64, const char *reg32) {
-	if(e->kind == V_IMM) {
-		load_imm(e->imm, reg64, reg32);
-		return;
-	}
-	const char *from = source(e, d, reg64);
+static void load_int(int64_t r, const char *reg64, const char *reg32) {
+	const char *from = int_place(r, reg64, reg32);
 	if(strcmp(from, reg64) != 0) {
 		emit("movq %s, %s", from, reg64);
 	}
 }
 
-/* writes an entry to a slot given by value and tag operands (memory); tag NULL leaves the tag alone */
-static void store_entry(ventry_t *e, int32_t d, const char *value, const char *tag) {
-	switch(e->kind) {
-		case V_IMM:
-			if(fits32(e->imm)) {
-				emit("movq $%" PRId64 ", %s", e->imm, value);
-			} else {
-				emit("movabsq $%" PRId64 ", %%rcx", e->imm);
-				emit("movq %%rcx, %s", value);
-			}
-		break;
-		case V_LOCAL:
-		case V_MEM:
-			copy_slot(source(e, d, "%rcx"), value);
-			return;
-		default:
-			flags_to_rax(e);
+/* a float operand: memory or an xmm register; other places go to 'xmm' */
+static const char *float_source(int64_t r, const char *xmm) {
+	if(given_in_xmm0(r)) {
+		return "%xmm0";
+	}
+	if(given_in(r, HANDED_RAX)) {
+		emit("movq %%rax, %s", xmm);
+		return xmm;
+	}
+	if(given_in(r, HANDED_IMM)) {
+		load_imm(given.imm, "%rcx", "%ecx");
+		emit("movq %%rcx, %s", xmm);
+		return xmm;
+	}
+	return value_of(r);
+}
+
+static void load_float(int64_t r, const char *xmm) {
+	const char *from = float_source(r, xmm);
+	if(strcmp(from, xmm) != 0) {
+		emit(from[0] == '%' ? "movapd %s, %s" : "movsd %s, %s", from, xmm);
+	}
+}
+
+/* copies register r, value and tag, to memory; tag NULL leaves the tag alone */
+static void copy_to(int64_t r, const char *value, const char *tag) {
+	if(given_in(r, HANDED_SLOT)) {
+		emit("movups %%xmm0, %s", value);
+		return;
+	}
+	if(is_given(r)) {
+		if(given.place == HANDED_XMM0) {
+			emit("movsd %%xmm0, %s", value);
+		} else if(given.place == HANDED_RAX) {
 			emit("movq %%rax, %s", value);
-		break;
+		} else {
+			store_imm(value, given.imm);
+		}
+		if(tag) {
+			emit("movb $0, %s", tag);
+		}
+		return;
 	}
-	if(tag) {
-		emit("movb $0, %s", tag);
-	}
+	emit("movups %s, %%xmm0", value_of(r));
+	emit("movups %%xmm0, %s", value);
 }
 
-static void store_local(ventry_t *e, int32_t d, uint32_t i) {
-	store_entry(e, d, local_value(i), int_locals[i] ? NULL : local_tag(i));
-}
-
-static void load_double(ventry_t *e, int32_t d, const char *xmm) {
-	switch(e->kind) {
-		case V_IMM:
-			load_imm(e->imm, "%rcx", "%ecx");
-			emit("movq %%rcx, %s", xmm);
-		break;
-		case V_LOCAL:
-		case V_MEM:
-			emit("movsd %s, %s", source(e, d, "%rcx"), xmm);
-		break;
-		default:
-			flags_to_rax(e);
-			emit("movq %%rax, %s", xmm);
-		break;
+/* the base register for an access to the object in register r: %rax if it was handed over there, else %rcx */
+static const char *object_base(int64_t r) {
+	if(given_in(r, HANDED_RAX)) {
+		return "%rax";
 	}
-}
-
-/* operand for the second input of a float instruction: memory, or loaded into xmm1 */
-static const char *double_source(ventry_t *e, int32_t d) {
-	if(e->kind == V_LOCAL || e->kind == V_MEM) {
-		return source(e, d, "%rcx");
-	}
-	load_double(e, d, "%xmm1");
-	return "%xmm1";
+	load_int(r, "%rcx", "%ecx");
+	return "%rcx";
 }
 
 /*
-	constant folding, with the same results as the generated code
+	results: stored in register d, or handed to the next instruction the
+	way it reads them
 */
 
-static double as_double(int64_t bits) {
-	double value;
-	memcpy(&value, &bits, sizeof(value));
-	return value;
+static void hand(place_t place, int64_t d, int64_t imm, const char *cc, bool ordered) {
+	handing = (handed_t){ place, d, imm, cc, ordered };
 }
 
-static int64_t as_bits(double value) {
-	int64_t bits;
-	memcpy(&bits, &value, sizeof(bits));
-	return bits;
-}
-
-static int64_t f2i(double value) {
-	if(value >= -9223372036854775808.0 && value < 9223372036854775808.0) {
-		return (int64_t)value;
+static void int_result(int64_t d) {
+	if(next_use >= 0) {
+		hand(HANDED_RAX, d, 0, NULL, false);
+		return;
 	}
-	return INT64_MIN;
+	emit("movq %%rax, %s", value_of(d));
+	clear_tag(d);
 }
 
-static bool fold(opcode_t op, int64_t a, int64_t b, int64_t *result) {
-	uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
-	double   fa = as_double(a), fb = as_double(b);
+static void float_result(int64_t d) {
+	if(next_use >= 0) {
+		hand(HANDED_XMM0, d, 0, NULL, false);
+		return;
+	}
+	emit("movsd %%xmm0, %s", value_of(d));
+	clear_tag(d);
+}
 
-	switch(op) {
-		case OP_ADD: *result = (int64_t)(ua + ub); return true;
-		case OP_SUB: *result = (int64_t)(ua - ub); return true;
-		case OP_MUL: *result = (int64_t)(ua * ub); return true;
-		case OP_AND: *result = a & b; return true;
-		case OP_OR:  *result = a | b; return true;
-		case OP_XOR: *result = a ^ b; return true;
-		case OP_SHL: *result = (int64_t)(ua << (b & 63)); return true;
-		case OP_SHR: *result = a >> (b & 63); return true;
-		case OP_DIV:
-		case OP_MOD:
-			if(b == 0) {
-				return false;   /* leave the fault to run time */
-			}
-			if(b == -1) {
-				*result = op == OP_DIV ? (int64_t)(0 - ua) : 0;
-			} else {
-				*result = op == OP_DIV ? a / b : a % b;
-			}
-			return true;
-		case OP_EQ:  *result = a == b; return true;
-		case OP_NE:  *result = a != b; return true;
-		case OP_LT:  *result = a <  b; return true;
-		case OP_LE:  *result = a <= b; return true;
-		case OP_GT:  *result = a >  b; return true;
-		case OP_GE:  *result = a >= b; return true;
-		case OP_FADD: *result = as_bits(fa + fb); return true;
-		case OP_FSUB: *result = as_bits(fa - fb); return true;
-		case OP_FMUL: *result = as_bits(fa * fb); return true;
-		case OP_FDIV: *result = as_bits(fa / fb); return true;
-		case OP_FMOD: *result = as_bits(fmod(fa, fb)); return true;
-		case OP_FEQ:  *result = fa == fb; return true;
-		case OP_FNE:  *result = fa != fb; return true;
-		case OP_FLT:  *result = fa <  fb; return true;
-		case OP_FLE:  *result = fa <= fb; return true;
-		case OP_FGT:  *result = fa >  fb; return true;
-		case OP_FGE:  *result = fa >= fb; return true;
-		default:      return false;
+static void imm_result(int64_t d, int64_t imm) {
+	if(next_use >= 0) {
+		hand(HANDED_IMM, d, imm, NULL, false);
+		return;
+	}
+	store_imm(value_of(d), imm);
+	clear_tag(d);
+}
+
+/* a slot in memory, a field or an element, becomes register d */
+static void slot_result(int64_t d, const char *slot) {
+	switch(next_use) {
+		case USE_INT:
+		case USE_BRANCH:
+			emit("movq %s, %%rax", slot);
+			hand(HANDED_RAX, d, 0, NULL, false);
+		break;
+		case USE_FLOAT:
+			emit("movsd %s, %%xmm0", slot);
+			hand(HANDED_XMM0, d, 0, NULL, false);
+		break;
+		case USE_SLOT:
+			emit("movups %s, %%xmm0", slot);
+			hand(HANDED_SLOT, d, 0, NULL, false);
+		break;
+		default:
+			emit("movups %s, %%xmm0", slot);
+			emit("movups %%xmm0, %s", value_of(d));
+		break;
 	}
 }
 
-static bool fold_unary(opcode_t op, int64_t a, int64_t *result) {
-	switch(op) {
-		case OP_NEG:  *result = (int64_t)(0 - (uint64_t)a); return true;
-		case OP_NOT:  *result = ~a; return true;
-		case OP_FNEG: *result = (int64_t)((uint64_t)a ^ (UINT64_C(1) << 63)); return true;
-		case OP_I2F:  *result = as_bits((double)a); return true;
-		case OP_F2I:  *result = f2i(as_double(a)); return true;
-		case OP_I2C:  *result = a & 0xff; return true;
-		case OP_R2I:  *result = a; return true;
-		default:      return false;
+/* a comparison in the flags: a branch takes it as it is, anything else gets 1 or 0 */
+static void compare_result(int64_t d, const char *cc, bool ordered) {
+	if(next_use == USE_BRANCH) {
+		hand(HANDED_FLAGS, d, 0, cc, ordered);
+		return;
 	}
+	emit("set%s %%al", cc);
+	if(ordered) {
+		emit("setnp %%cl");
+		emit("andb %%cl, %%al");
+	}
+	emit("movzbl %%al, %%eax");
+	int_result(d);
 }
 
 /*
 	instructions
 */
 
-static void int_binary(opcode_t op) {
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;   /* a's home, b's is d + 1 */
-	int64_t  folded;
-
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
+/* compares registers x and y and returns the condition for "x cc y" */
+static const char *int_compare(int64_t x, int64_t y, const char *cc) {
+	if(given_in(y, HANDED_IMM) && fits32(given.imm)) {
+		emit("cmpq $%" PRId64 ", %s", given.imm, value_of(x));
+		return cc;
 	}
+	if(given_in(x, HANDED_IMM) && fits32(given.imm)) {
+		emit("cmpq $%" PRId64 ", %s", given.imm, value_of(y));
+		return mirror(cc);
+	}
+	if(is_given(y)) {
+		emit("cmpq %s, %s", int_place(y, "%rcx", "%ecx"), value_of(x));
+		return cc;
+	}
+	load_int(x, "%rax", "%eax");
+	emit("cmpq %s, %%rax", int_source(y, "%rcx"));
+	return cc;
+}
 
+static const char *int_condition(opcode_t op) {
+	switch(op) {
+		case OP_SEQ: case OP_BEQ: return "e";
+		case OP_SNE: case OP_BNE: return "ne";
+		case OP_SLT: case OP_BLT: return "l";
+		case OP_BGE:              return "ge";
+		default:                  return "le";
+	}
+}
+
+static void int_binary(opcode_t op, int64_t d, int64_t x, int64_t y) {
 	const char *name = op == OP_ADD ? "addq" : op == OP_SUB ? "subq" : op == OP_AND ? "andq" :
 	                   op == OP_OR ? "orq" : op == OP_XOR ? "xorq" : "imulq";
-	bool commutative = op != OP_SUB;
 
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
-
-	if(a.kind == V_RAX) {
-		emit("%s %s, %%rax", name, source(&b, d + 1, "%rcx"));
-	} else if(b.kind == V_RAX && commutative) {
-		emit("%s %s, %%rax", name, source(&a, d, "%rcx"));
-	} else if(b.kind == V_RAX) {
+	if(op == OP_MUL && given_in(y, HANDED_IMM) && fits32(given.imm)) {
+		emit("imulq $%" PRId64 ", %s, %%rax", given.imm, value_of(x));
+	} else if(op == OP_MUL && given_in(x, HANDED_IMM) && fits32(given.imm)) {
+		emit("imulq $%" PRId64 ", %s, %%rax", given.imm, value_of(y));
+	} else if(given_in(y, HANDED_RAX) && op == OP_SUB) {
+		/* x - y is -y + x */
 		emit("negq %%rax");
-		emit("addq %s, %%rax", source(&a, d, "%rcx"));
-	} else if(op == OP_MUL && b.kind == V_IMM && fits32(b.imm) && a.kind != V_IMM) {
-		emit("imulq $%" PRId64 ", %s, %%rax", b.imm, source(&a, d, "%rcx"));
+		emit("addq %s, %%rax", value_of(x));
+	} else if(given_in(y, HANDED_RAX)) {
+		emit("%s %s, %%rax", name, value_of(x));
 	} else {
-		load(&a, d, "%rax", "%eax");
-		emit("%s %s, %%rax", name, source(&b, d + 1, "%rcx"));
+		load_int(x, "%rax", "%eax");
+		emit("%s %s, %%rax", name, int_source(y, "%rcx"));
 	}
-
-	vpush(V_RAX, 0, 0, NULL);
+	int_result(d);
 }
 
-static void int_shift(opcode_t op) {
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int64_t  folded;
-	const char *name = op == OP_SHL ? "salq" : "sarq";
-
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
+/* "addq $n, %rax" and the like, on a register or memory */
+static void immediate_operation(opcode_t op, int64_t imm, const char *to) {
+	switch(op) {
+		case OP_ADDI: emit("addq $%" PRId64 ", %s", imm, to); break;
+		case OP_ANDI: emit("andq $%" PRId64 ", %s", imm, to); break;
+		case OP_ORI:  emit("orq $%" PRId64 ", %s", imm, to); break;
+		case OP_SLLI: emit("salq $%" PRId64 ", %s", imm, to); break;
+		case OP_SRAI: emit("sarq $%" PRId64 ", %s", imm, to); break;
+		default:
+			if(imm == -1) {
+				emit("notq %s", to);
+			} else {
+				emit("xorq $%" PRId64 ", %s", imm, to);
+			}
+		break;
 	}
-
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
-
-	if(b.kind == V_IMM) {
-		load(&a, d, "%rax", "%eax");
-		emit("%s $%d, %%rax", name, (int)(b.imm & 63));
-	} else {
-		/* the count goes to %cl, the CPU masks it to 6 bits like the language */
-		load(&b, d + 1, "%rcx", "%ecx");
-		load(&a, d, "%rax", "%eax");
-		emit("%s %%cl, %%rax", name);
-	}
-	vpush(V_RAX, 0, 0, NULL);
 }
 
-static void int_divide(opcode_t op) {
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int64_t  folded;
+static void int_immediate(opcode_t op, int64_t d, int64_t x, int64_t imm) {
+	if(op == OP_SLLI || op == OP_SRAI) {
+		imm &= 63;
+	}
+	/* addi 0 turns a reference into its address, and ori and xori 0 copy */
+	bool nothing = (op == OP_ADDI || op == OP_ORI || op == OP_XORI) && imm == 0;
 
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
+	if(!fits32(imm)) {
+		load_int(x, "%rax", "%eax");
+		emit("movabsq $%" PRId64 ", %%rcx", imm);
+		emit("%s %%rcx, %%rax", op == OP_ADDI ? "addq" : op == OP_ANDI ? "andq" : op == OP_ORI ? "orq" : "xorq");
+		int_result(d);
 		return;
 	}
+	/* x++: the register changes in place */
+	if(d == x && next_use < 0 && !is_given(x)) {
+		if(!nothing) {
+			immediate_operation(op, imm, value_of(d));
+		}
+		clear_tag(d);
+		return;
+	}
+	load_int(x, "%rax", "%eax");
+	if(op == OP_ANDI && imm == 255) {
+		emit("movzbl %%al, %%eax");
+	} else if(!nothing) {
+		immediate_operation(op, imm, "%rax");
+	}
+	int_result(d);
+}
 
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
+static void int_shift(opcode_t op, int64_t d, int64_t x, int64_t y) {
+	/* the count goes to %cl, the CPU masks it to 6 bits like the language */
+	if(given_in(y, HANDED_RAX)) {
+		emit("movq %%rax, %%rcx");
+	} else {
+		load_int(y, "%rcx", "%ecx");
+	}
+	load_int(x, "%rax", "%eax");
+	emit("%s %%cl, %%rax", op == OP_SLL ? "salq" : "sarq");
+	int_result(d);
+}
 
+static void int_divide(opcode_t op, int64_t d, int64_t x, int64_t y) {
 	/* always idivq %rcx: runtime_native.c recognizes it when INT64_MIN / -1 traps */
-	load(&b, d + 1, "%rcx", "%ecx");
-	load(&a, d, "%rax", "%eax");
+	if(given_in(y, HANDED_RAX)) {
+		emit("movq %%rax, %%rcx");
+	} else {
+		load_int(y, "%rcx", "%ecx");
+	}
+	load_int(x, "%rax", "%eax");
 	emit("cqto");
 	emit("idivq %%rcx");
-	if(op == OP_MOD) {
+	if(op == OP_REM) {
 		emit("movq %%rdx, %%rax");
 	}
-	vpush(V_RAX, 0, 0, NULL);
+	int_result(d);
 }
 
-static void int_compare(opcode_t op) {
-	static const char *conditions[]         = { "e", "ne", "l", "le", "g", "ge" };
-	static const char *swapped_conditions[] = { "e", "ne", "g", "ge", "l", "le" };
+static void float_binary(opcode_t op, int64_t d, int64_t x, int64_t y) {
+	const char *name = op == OP_FADD ? "addsd" : op == OP_FSUB ? "subsd" : op == OP_FMUL ? "mulsd" : "divsd";
 
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int      c = op - OP_EQ;
-	int64_t  folded;
-
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
-	}
-
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
-
-	if(a.kind == V_IMM && fits32(a.imm)) {
-		/* cmp needs the constant second: test b against a with the condition mirrored */
-		emit("cmpq $%" PRId64 ", %s", a.imm, place(&b, d + 1, "%rcx", "%ecx"));
-		vpush(V_FLAGS, 0, 0, swapped_conditions[c]);
-		return;
-	}
-
-	const char *left = place(&a, d, "%rdx", "%edx");
-	const char *right;
-
-	if(left[0] != '%' && b.kind != V_RAX && b.kind != V_IMM) {
-		/* memory to memory: load the left side */
-		emit("movq %s, %%rdx", left);
-		left = "%rdx";
-	}
-	right = source(&b, d + 1, "%rcx");
-
-	emit("cmpq %s, %s", right, left);
-	vpush(V_FLAGS, 0, 0, conditions[c]);
-}
-
-static void float_binary(opcode_t op) {
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int64_t  folded;
-
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
-	}
-
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
-
-	load_double(&a, d, "%xmm0");
-	if(op == OP_FMOD) {
-		load_double(&b, d + 1, "%xmm1");
+	if(op == OP_FREM) {
+		if(given_in_xmm0(y)) {
+			emit("movapd %%xmm0, %%xmm1");
+			load_float(x, "%xmm0");
+		} else {
+			load_float(x, "%xmm0");
+			load_float(y, "%xmm1");
+		}
 		emit("call chip_rt_fmod");
+	} else if(given_in_xmm0(y) && (op == OP_FADD || op == OP_FMUL)) {
+		emit("%s %s, %%xmm0", name, float_source(x, "%xmm1"));
+	} else if(given_in_xmm0(y)) {
+		emit("movapd %%xmm0, %%xmm1");
+		load_float(x, "%xmm0");
+		emit("%s %%xmm1, %%xmm0", name);
 	} else {
-		const char *name = op == OP_FADD ? "addsd" : op == OP_FSUB ? "subsd" : op == OP_FMUL ? "mulsd" : "divsd";
-		emit("%s %s, %%xmm0", name, double_source(&b, d + 1));
+		load_float(x, "%xmm0");
+		emit("%s %s, %%xmm0", name, float_source(y, "%xmm1"));
 	}
-	emit("movq %%xmm0, %%rax");
-	vpush(V_RAX, 0, 0, NULL);
+	float_result(d);
 }
 
 /*
-	ucomisd sets CF and ZF like an unsigned compare and also PF when either
-	side is NaN. a < b is tested as b > a, so NaN gives false without a PF
-	test; == and != do need PF and are computed into %rax.
+	ucomisd sets the flags like an unsigned compare, and also the parity
+	flag when either side is NaN. x < y is tested as y > x, which is
+	false for NaN without a parity test; x == y does need it.
 */
-static void float_compare(opcode_t op) {
-	ventry_t b = vpop();
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int64_t  folded;
-
-	if(a.kind == V_IMM && b.kind == V_IMM && fold(op, a.imm, b.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
-	}
-
-	spill_registers();
-	flags_to_rax(&a);
-	flags_to_rax(&b);
-
-	if(op == OP_FLT || op == OP_FLE) {
-		load_double(&b, d + 1, "%xmm0");
-		emit("ucomisd %s, %%xmm0", double_source(&a, d));
-		vpush(V_FLAGS, 0, 0, op == OP_FLT ? "a" : "ae");
-		return;
-	}
-
-	load_double(&a, d, "%xmm0");
-	emit("ucomisd %s, %%xmm0", double_source(&b, d + 1));
-
-	if(op == OP_FGT || op == OP_FGE) {
-		vpush(V_FLAGS, 0, 0, op == OP_FGT ? "a" : "ae");
-		return;
-	}
-
+static void float_compare(opcode_t op, int64_t d, int64_t x, int64_t y) {
 	if(op == OP_FEQ) {
-		emit("sete %%al");
-		emit("setnp %%cl");
-		emit("andb %%cl, %%al");
-	} else {
-		emit("setne %%al");
-		emit("setp %%cl");
-		emit("orb %%cl, %%al");
+		if(given_in_xmm0(y)) {
+			emit("ucomisd %s, %%xmm0", float_source(x, "%xmm1"));
+		} else {
+			load_float(x, "%xmm0");
+			emit("ucomisd %s, %%xmm0", float_source(y, "%xmm1"));
+		}
+		compare_result(d, "e", true);
+		return;
 	}
-	emit("movzbl %%al, %%eax");
-	vpush(V_RAX, 0, 0, NULL);
+
+	if(given_in_xmm0(x)) {
+		load_float(y, "%xmm1");
+		emit("ucomisd %%xmm0, %%xmm1");
+	} else {
+		load_float(y, "%xmm0");
+		emit("ucomisd %s, %%xmm0", float_source(x, "%xmm1"));
+	}
+	compare_result(d, op == OP_FLT ? "a" : "ae", false);
 }
 
-static void unary(opcode_t op) {
-	ventry_t a = vpop();
-	int32_t  d = vdepth;
-	int64_t  folded;
+static void branch_if_zero(chip_insn_t *insn) {
+	int64_t     r      = insn->arg[0];
+	bool        zero   = insn->op == OP_BEQZ;
+	const char *target = label_of(insn->target);
 
-	if(a.kind == V_IMM && fold_unary(op, a.imm, &folded)) {
-		vpush(V_IMM, folded, 0, NULL);
-		return;
+	if(given_in(r, HANDED_FLAGS) && !given.ordered) {
+		emit("j%s %s", zero ? inverse(given.cc) : given.cc, target);
+	} else if(given_in(r, HANDED_FLAGS) && zero) {
+		emit("jp %s", target);
+		emit("jne %s", target);
+	} else if(given_in(r, HANDED_FLAGS)) {
+		emit("jp 1f");
+		emit("je %s", target);
+		fprintf(out, "1:\n");
+	} else if(given_in(r, HANDED_IMM)) {
+		if((given.imm == 0) == zero) {
+			emit("jmp %s", target);
+		}
+	} else if(is_given(r)) {
+		const char *value = int_place(r, "%rax", "%eax");
+		emit("testq %s, %s", value, value);
+		emit("j%s %s", zero ? "e" : "ne", target);
+	} else {
+		emit("cmpq $0, %s", value_of(r));
+		emit("j%s %s", zero ? "e" : "ne", target);
 	}
-
-	spill_registers();
-	flags_to_rax(&a);
-
-	switch(op) {
-		case OP_I2F:
-			emit("cvtsi2sdq %s, %%xmm0", place(&a, d, "%rax", "%eax"));
-			emit("movq %%xmm0, %%rax");
-		break;
-		case OP_F2I:
-			if(a.kind == V_RAX) {
-				emit("movq %%rax, %%xmm0");
-				emit("cvttsd2siq %%xmm0, %%rax");
-			} else {
-				emit("cvttsd2siq %s, %%rax", source(&a, d, "%rcx"));
-			}
-		break;
-		default:
-			load(&a, d, "%rax", "%eax");
-			switch(op) {
-				case OP_NEG:  emit("negq %%rax"); break;
-				case OP_NOT:  emit("notq %%rax"); break;
-				case OP_FNEG: emit("btcq $63, %%rax"); break;
-				case OP_I2C:  emit("movzbl %%al, %%eax"); break;
-				default:      break;   /* OP_R2I: the value without its tag */
-			}
-		break;
-	}
-	vpush(V_RAX, 0, 0, NULL);
 }
 
 /* field offsets beyond the unmapped first page need an explicit null test */
-static void null_check_if_far(const char *reg, int64_t offset) {
+static void null_check_if_far(const char *base, int64_t offset) {
 	if(offset + RT_SLOT_SIZE > 4096) {
-		emit("testq %s, %s", reg, reg);
+		emit("testq %s, %s", base, base);
 		emit("jz .Lnull%u", current);
 		uses_null = true;
 	}
 }
 
-/*
-	The element operand for an array in %rax and the index in %rcx. A
-	constant index becomes part of the displacement; otherwise slot arrays
-	shift %rcx to a byte offset.
-*/
-static const char *element(ventry_t *index, int64_t size, int64_t extra) {
-	char *buffer = operand_buffer();
-	if(index->kind == V_IMM && index->imm >= 0 && index->imm < (1 << 26)) {
-		snprintf(buffer, 40, "%" PRId64 "(%%rax)", RT_OBJ_DATA + index->imm * size + extra);
-	} else {
-		snprintf(buffer, 40, "%" PRId64 "(%%rax,%%rcx)", RT_OBJ_DATA + extra);
-	}
-	return buffer;
-}
-
-static void scale_index(ventry_t *index) {
-	if(!(index->kind == V_IMM && index->imm >= 0 && index->imm < (1 << 26))) {
-		emit("shlq $4, %%rcx");
-	}
-}
-
-/* %rax = array, %rcx = index, after the bounds check */
-static void array_operands(ventry_t *array, int32_t array_depth, ventry_t *index) {
-	if(index->kind == V_RAX || index->kind == V_FLAGS) {
-		flags_to_rax(index);
+/* %rax = the array, %rcx = the index, after the bounds check */
+static void array_operands(int64_t array, int64_t index) {
+	if(given_in(index, HANDED_RAX)) {
 		emit("movq %%rax, %%rcx");
 	} else {
-		load(index, array_depth + 1, "%rcx", "%ecx");
+		load_int(index, "%rcx", "%ecx");
 	}
-	load(array, array_depth, "%rax", "%eax");
+	load_int(array, "%rax", "%eax");
 	emit("cmpq %d(%%rax), %%rcx", RT_OBJ_COUNT);
 	emit("jae .Lbounds%u", current);
 	uses_bounds = true;
 }
 
+/* the element of the array in %rax at the byte offset in %rcx, plus 'extra' bytes */
+static const char *element(int64_t extra) {
+	return text("%" PRId64 "(%%rax,%%rcx)", RT_OBJ_DATA + extra);
+}
+
+/* a constant index becomes part of the displacement */
+static bool constant_index(int64_t index) {
+	return given_in(index, HANDED_IMM) && given.imm >= 0 && given.imm < (1 << 26);
+}
+
+static void call(int64_t base, const char *target) {
+	emit("pushq %%rbx");
+	if(base != 0) {
+		emit("leaq %" PRId64 "(%%rbx), %%rbx", base * RT_SLOT_SIZE);
+	}
+	emit("call %s", target);
+	emit("popq %%rbx");
+}
+
+/* an object kept in the frame: its header in registers o and o + 1, then its fields */
+static void new_local(int64_t d, int64_t class, int64_t o) {
+	uint32_t nfields = program->classes[class].nfields;
+	emit("xorps %%xmm0, %%xmm0");
+	emit("movups %%xmm0, %s", value_of(o));
+	emit("movq $%u, %s", nfields, value_of(o + 1));
+	emit("movl $0, %" PRId64 "(%%rbx)", offset_of(o + 1) + 8);
+	emit("movl $%" PRId64 ", %" PRId64 "(%%rbx)", class, offset_of(o + 1) + 12);
+	for(uint32_t f = 0; f < nfields; f++) {
+		emit("movups %%xmm0, %s", value_of(o + CHIP_LOCAL_HEADER + f));
+	}
+	emit("leaq %" PRId64 "(%%rbx), %%rax", offset_of(o) + 8);
+	emit("movq %%rax, %s", value_of(d));
+	emit("movb $1, %s", tag_of(d));
+}
+
 static void compile_insn(chip_insn_t *insn) {
-	int64_t arg = insn->operand;
+	opcode_t op = insn->op;
+	int64_t  a  = insn->arg[0];
+	int64_t  b  = insn->arg[1];
+	int64_t  c  = insn->arg[2];
 
-	switch(insn->op) {
-		case OP_NOP:
+	switch(op) {
+		case OP_LI:
+			imm_result(a, b);
 		break;
-
-		case OP_PUSH:
-		case OP_FPUSH:
-			vpush(V_IMM, arg, 0, NULL);
-		break;
-		case OP_PUSH_0: case OP_PUSH_1: case OP_PUSH_2:
-		case OP_PUSH_3: case OP_PUSH_4: case OP_PUSH_5:
-			vpush(V_IMM, insn->op - OP_PUSH_0, 0, NULL);
-		break;
-
-		case OP_LOAD:
-			vpush(V_LOCAL, 0, (uint32_t)arg, NULL);
-		break;
-		case OP_LOAD_0: case OP_LOAD_1: case OP_LOAD_2:
-		case OP_LOAD_3: case OP_LOAD_4: case OP_LOAD_5:
-			vpush(V_LOCAL, 0, (uint32_t)(insn->op - OP_LOAD_0), NULL);
-		break;
-
-		case OP_STORE:
-		case OP_STORE_0: case OP_STORE_1: case OP_STORE_2:
-		case OP_STORE_3: case OP_STORE_4: case OP_STORE_5: {
-			uint32_t i = insn->op == OP_STORE ? (uint32_t)arg : (uint32_t)(insn->op - OP_STORE_0);
-			ventry_t e = vpop();
-			if(e.kind == V_LOCAL && e.local == i) {
-				break;   /* x = x */
+		case OP_MV:
+			if(a != b || is_given(b)) {
+				copy_to(b, value_of(a), int_regs[a] ? NULL : tag_of(a));
 			}
-			detach_local(i);
-			store_local(&e, vdepth, i);
-		}
 		break;
-
-		case OP_POP:
-			vpop();
-		break;
-		case OP_DUP: {
-			ventry_t *top = &vstack[vdepth - 1];
-			if(top->kind == V_IMM || top->kind == V_LOCAL) {
-				vpush(top->kind, top->imm, top->local, NULL);
-				break;
-			}
-			if(top->kind == V_FLAGS) {
-				flags_to_rax(top);
-			}
-			if(top->kind == V_RAX) {
-				/* the lower copy goes home, the upper one stays in %rax */
-				materialize(vdepth - 1);
-				vpush(V_RAX, 0, 0, NULL);
-				break;
-			}
-			copy_slot(stack_value(vdepth - 1), stack_value(vdepth));
-			vpush(V_MEM, 0, 0, NULL);
-		}
-		break;
-		case OP_DUP_X1:
-		case OP_DUP_X2:
-		case OP_DUP2: {
-			flush();
-			int32_t d = vdepth;
-			if(insn->op == OP_DUP2) {
-				copy_slot(stack_value(d - 2), stack_value(d));
-				copy_slot(stack_value(d - 1), stack_value(d + 1));
-				vpush(V_MEM, 0, 0, NULL);
-			} else {
-				/* rotate the top value under the next one or two; copy_slot uses %xmm0 */
-				int under = insn->op == OP_DUP_X1 ? 2 : 3;
-				emit("movups %s, %%xmm1", stack_value(d - 1));
-				for(int i = 1; i < under; i++) {
-					copy_slot(stack_value(d - 1 - i), stack_value(d - i));
-				}
-				emit("movups %%xmm1, %s", stack_value(d - under));
-				emit("movups %%xmm1, %s", stack_value(d));
-			}
-			vpush(V_MEM, 0, 0, NULL);
-		}
+		case OP_LDSTR:
+			emit("movl $.Lstr%" PRId64 ", %%edi", b);
+			emit("leaq %s, %%rsi", value_of(a));
+			emit("call chip_rt_ldc");
 		break;
 
 		case OP_ADD: case OP_SUB: case OP_MUL:
 		case OP_AND: case OP_OR:  case OP_XOR:
-			int_binary(insn->op);
+			int_binary(op, a, b, c);
 		break;
-		case OP_SHL: case OP_SHR:
-			int_shift(insn->op);
+		case OP_DIV: case OP_REM:
+			int_divide(op, a, b, c);
 		break;
-		case OP_DIV: case OP_MOD:
-			int_divide(insn->op);
+		case OP_SLL: case OP_SRA:
+			int_shift(op, a, b, c);
 		break;
-		case OP_EQ: case OP_NE: case OP_LT:
-		case OP_LE: case OP_GT: case OP_GE:
-			int_compare(insn->op);
+		case OP_ADDI: case OP_ANDI: case OP_ORI:
+		case OP_XORI: case OP_SLLI: case OP_SRAI:
+			int_immediate(op, a, b, c);
 		break;
-		case OP_FADD: case OP_FSUB: case OP_FMUL:
-		case OP_FDIV: case OP_FMOD:
-			float_binary(insn->op);
-		break;
-		case OP_FEQ: case OP_FNE: case OP_FLT:
-		case OP_FLE: case OP_FGT: case OP_FGE:
-			float_compare(insn->op);
-		break;
-		case OP_NEG: case OP_NOT: case OP_FNEG:
-		case OP_I2F: case OP_F2I: case OP_I2C: case OP_R2I:
-			unary(insn->op);
-		break;
-
-		case OP_JMP:
-			flush();
-			emit("jmp .L%u_%d", current, insn->target);
-		break;
-		case OP_JZ:
-		case OP_JNZ: {
-			ventry_t c      = vpop();
-			bool     if_set = insn->op == OP_JNZ;
-
-			if(c.kind == V_IMM) {
-				flush();
-				if((c.imm != 0) == if_set) {
-					emit("jmp .L%u_%d", current, insn->target);
-				}
+		case OP_NEG:
+			if(a == b && next_use < 0 && !is_given(b)) {
+				emit("negq %s", value_of(a));
+				clear_tag(a);
 				break;
 			}
-
-			/* writing the other entries home only uses moves, the flags survive */
-			flush();
-
-			const char *cc;
-			if(c.kind == V_FLAGS) {
-				cc = if_set ? c.cc : inverse(c.cc);
-			} else {
-				if(c.kind == V_RAX) {
-					emit("testq %%rax, %%rax");
-				} else {
-					emit("cmpq $0, %s", source(&c, vdepth, "%rcx"));
-				}
-				cc = if_set ? "ne" : "e";
-			}
-			emit("j%s .L%u_%d", cc, current, insn->target);
-		}
+			load_int(b, "%rax", "%eax");
+			emit("negq %%rax");
+			int_result(a);
+		break;
+		case OP_SEQ: case OP_SNE: case OP_SLT: case OP_SLE:
+			compare_result(a, int_compare(b, c, int_condition(op)), false);
 		break;
 
-		case OP_CALL: {
-			flush();
-			int64_t frame = stack_offset(vdepth - (int32_t)program->methods[arg].nparams) + BIAS;
-			emit("pushq %%rbx");
-			emit("leaq %" PRId64 "(%%rbx), %%rbx", frame);
-			emit("call chip_m%" PRId64, arg);
-			emit("popq %%rbx");
-			vdepth -= (int32_t)program->methods[arg].nparams;
-			vpush(V_MEM, 0, 0, NULL);
+		case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: case OP_FREM:
+			float_binary(op, a, b, c);
+		break;
+		case OP_FNEG:
+			load_int(b, "%rax", "%eax");
+			emit("btcq $63, %%rax");
+			int_result(a);
+		break;
+		case OP_FEQ: case OP_FLT: case OP_FLE:
+			float_compare(op, a, b, c);
+		break;
+		case OP_I2F:
+			emit("cvtsi2sdq %s, %%xmm0", int_place(b, "%rax", "%eax"));
+			float_result(a);
+		break;
+		case OP_F2I:
+			emit("cvttsd2siq %s, %%rax", float_source(b, "%xmm1"));
+			int_result(a);
+		break;
+
+		case OP_J:
+			emit("jmp %s", label_of(insn->target));
+		break;
+		case OP_BEQ: case OP_BNE: case OP_BLT: case OP_BGE:
+			emit("j%s %s", int_compare(a, b, int_condition(op)), label_of(insn->target));
+		break;
+		case OP_BEQZ: case OP_BNEZ:
+			branch_if_zero(insn);
+		break;
+		case OP_SWITCH: {
+			/* targets past the table and negative ones take the default */
+			load_int(a, "%rax", "%eax");
+			emit("cmpq $%u, %%rax", insn->ntable - 1);
+			emit("jae %s", label_of(insn->table[0]));
+			emit("movl .Lswitch%u_%u(,%%rax,4), %%eax", current, nswitches);
+			emit("jmp *%%rax");
+			fprintf(out, "\t.pushsection .rodata\n\t.p2align 2\n.Lswitch%u_%u:\n", current, nswitches++);
+			for(uint32_t t = 1; t < insn->ntable; t++) {
+				emit(".long %s", label_of(insn->table[t]));
+			}
+			fprintf(out, "\t.popsection\n");
 		}
+		break;
+		case OP_CALL:
+			call(a, text("chip_m%" PRId64, b));
 		break;
 		case OP_CALLVIRT: {
 			/* the vtable of the object's class; a null object faults reading its class */
-			chip_method_t *named = &program->methods[arg];
-			int32_t        first = vdepth - (int32_t)named->nparams;
-			flush();
-			uses_vtables = true;
-			emit("movq %s, %%rax", stack_value(first));
+			emit("movq %s, %%rax", value_of(a));
 			emit("movl %d(%%rax), %%eax", RT_OBJ_CLASS);
 			emit("movq .Lvtables(,%%rax,8), %%rax");
-			emit("pushq %%rbx");
-			emit("leaq %" PRId64 "(%%rbx), %%rbx", stack_offset(first) + BIAS);
-			emit("call *%u(%%rax)", named->vslot * 8);
-			emit("popq %%rbx");
-			vdepth = first;
-			vpush(V_MEM, 0, 0, NULL);
+			call(a, text("*%u(%%rax)", program->methods[b].vslot * 8));
+			uses_vtables = true;
 		}
 		break;
-		case OP_RET: {
-			ventry_t e = vpop();
-			if(!(e.kind == V_LOCAL && e.local == 0)) {
-				store_local(&e, vdepth, 0);
-			}
-			emit("ret");
-		}
-		break;
-		case OP_SYSCALL: {
-			int argc = chip_syscall_argc(arg);
-			flush();
-			emit("leaq %s, %%rdi", stack_value(vdepth - argc));
-			emit("leaq %s, %%rsi", stack_value(vdepth));
-			switch(arg) {
+		case OP_SYSCALL:
+			emit("leaq %s, %%rdi", value_of(a));
+			switch(b) {
 #define DEFINE_SYSCALL(number, name, argc, function) case number: emit("call chip_sys_" #function); break;
 				CHIP_SYSCALLS
 #undef DEFINE_SYSCALL
 			}
-			vdepth -= argc;
-			vpush(V_MEM, 0, 0, NULL);
-		}
+		break;
+		case OP_RET:
+			if(a != 0 || is_given(a)) {
+				copy_to(a, value_of(0), tag_of(0));
+			}
+			emit("ret");
 		break;
 
-		case OP_LDC:
-			flush();
-			emit("movl $.Lstr%" PRId64 ", %%edi", arg);
-			emit("leaq %s, %%rsi", stack_value(vdepth));
-			emit("call chip_rt_ldc");
-			vpush(V_MEM, 0, 0, NULL);
-		break;
 		case OP_NEW:
-			flush();
-			load_imm(program->classes[arg].nfields, "%rdi", "%edi");
-			load_imm(arg, "%rsi", "%esi");
-			emit("leaq %s, %%rdx", stack_value(vdepth));
+			load_imm(program->classes[b].nfields, "%rdi", "%edi");
+			load_imm(b, "%rsi", "%esi");
+			emit("leaq %s, %%rdx", value_of(a));
 			emit("call chip_rt_new");
-			vpush(V_MEM, 0, 0, NULL);
 		break;
-		case OP_NEWARRAY:
-			flush();
-			emit("leaq %s, %%rdi", stack_value(vdepth - 1));
-			load_imm(arg, "%rsi", "%esi");
-			emit("call chip_rt_newarray");
+		case OP_NEWLOCAL:
+			new_local(a, b, c);
 		break;
-
-
 		/*
 			Field and array accesses go through the pointer without a null
 			test: null faults in the unmapped first page and the fault
 			handler reports it. Offsets past that page get an explicit test.
 		*/
 		case OP_GETFIELD: {
-			ventry_t object = vpop();
-			int64_t  offset = RT_OBJ_DATA + arg * RT_SLOT_SIZE;
-			spill_registers();
-			load(&object, vdepth, "%rax", "%eax");
-			null_check_if_far("%rax", offset);
-			emit("movups %" PRId64 "(%%rax), %%xmm0", offset);
-			emit("movups %%xmm0, %s", stack_value(vdepth));
-			vpush(V_MEM, 0, 0, NULL);
+			int64_t     offset = RT_OBJ_DATA + c * RT_SLOT_SIZE;
+			const char *base   = object_base(b);
+			null_check_if_far(base, offset);
+			slot_result(a, text("%" PRId64 "(%s)", offset, base));
 		}
 		break;
 		case OP_PUTFIELD: {
-			ventry_t value  = vpop();
-			ventry_t object = vpop();
-			int64_t  offset = RT_OBJ_DATA + arg * RT_SLOT_SIZE;
-			char     field[32], tag[32];
-			spill_registers();
-			flags_to_rax(&value);
-			load(&object, vdepth, "%rdx", "%edx");
-			null_check_if_far("%rdx", offset);
-			snprintf(field, sizeof(field), "%" PRId64 "(%%rdx)", offset);
-			snprintf(tag, sizeof(tag), "%" PRId64 "(%%rdx)", offset + RT_SLOT_TAG);
-			store_entry(&value, vdepth + 1, field, tag);
+			int64_t     offset = RT_OBJ_DATA + c * RT_SLOT_SIZE;
+			const char *base   = object_base(b);
+			null_check_if_far(base, offset);
+			copy_to(a, text("%" PRId64 "(%s)", offset, base), text("%" PRId64 "(%s)", offset + RT_SLOT_TAG, base));
 		}
 		break;
-
 		case OP_GETSTATIC:
-			emit("movups .Lstatics+%" PRId64 "(%%rip), %%xmm0", arg * RT_SLOT_SIZE);
-			emit("movups %%xmm0, %s", stack_value(vdepth));
-			vpush(V_MEM, 0, 0, NULL);
+			slot_result(a, text(".Lstatics+%" PRId64 "(%%rip)", b * RT_SLOT_SIZE));
 		break;
-		case OP_PUTSTATIC: {
-			ventry_t value = vpop();
-			char     field[48], tag[48];
-			snprintf(field, sizeof(field), ".Lstatics+%" PRId64 "(%%rip)", arg * RT_SLOT_SIZE);
-			snprintf(tag, sizeof(tag), ".Lstatics+%" PRId64 "(%%rip)", arg * RT_SLOT_SIZE + RT_SLOT_TAG);
-			store_entry(&value, vdepth, field, tag);
+		case OP_PUTSTATIC:
+			copy_to(a, text(".Lstatics+%" PRId64 "(%%rip)", b * RT_SLOT_SIZE),
+			        text(".Lstatics+%" PRId64 "(%%rip)", b * RT_SLOT_SIZE + RT_SLOT_TAG));
+		break;
+		case OP_NEWARRAY:
+			load_int(b, "%rdi", "%edi");
+			load_imm(c, "%rsi", "%esi");
+			emit("leaq %s, %%rdx", value_of(a));
+			emit("call chip_rt_newarray");
+		break;
+		case OP_ALOAD:
+		case OP_BALOAD: {
+			bool    constant = constant_index(c);
+			int64_t size     = op == OP_BALOAD ? 1 : RT_SLOT_SIZE;
+			int64_t offset   = constant ? RT_OBJ_DATA + given.imm * size : 0;
+			array_operands(b, c);
+			if(!constant && op == OP_ALOAD) {
+				emit("shlq $4, %%rcx");
+			}
+			const char *at = constant ? text("%" PRId64 "(%%rax)", offset) : element(0);
+			if(op == OP_BALOAD) {
+				emit("movzbl %s, %%eax", at);
+				int_result(a);
+			} else {
+				slot_result(a, at);
+			}
 		}
+		break;
+		case OP_ASTORE: {
+			/* the value goes to %rdx, unless it is in %xmm0 or a constant, as the array and index take %rax and %rcx */
+			if(given_in(a, HANDED_RAX)) {
+				emit("movq %%rax, %%rdx");
+			}
+			array_operands(b, c);
+			emit("shlq $4, %%rcx");
+			const char *value = element(0);
+			const char *tag   = element(RT_SLOT_TAG);
+			if(given_in(a, HANDED_SLOT)) {
+				emit("movups %%xmm0, %s", value);
+			} else if(is_given(a)) {
+				if(given.place == HANDED_XMM0) {
+					emit("movsd %%xmm0, %s", value);
+				} else if(given.place == HANDED_RAX) {
+					emit("movq %%rdx, %s", value);
+				} else {
+					store_imm(value, given.imm);
+				}
+				emit("movb $0, %s", tag);
+			} else {
+				emit("movups %s, %%xmm0", value_of(a));
+				emit("movups %%xmm0, %s", value);
+			}
+		}
+		break;
+		case OP_BASTORE: {
+			bool    constant = given_in(a, HANDED_IMM);
+			int64_t byte     = constant ? given.imm : 0;
+			if(given_in(a, HANDED_RAX)) {
+				emit("movq %%rax, %%rdx");
+			} else if(!constant) {
+				load_int(a, "%rdx", "%edx");
+			}
+			array_operands(b, c);
+			if(constant) {
+				emit("movb $%d, %s", (int)(int8_t)(byte & 0xff), element(0));
+			} else {
+				emit("movb %%dl, %s", element(0));
+			}
+		}
+		break;
+		case OP_ALEN:
+			load_int(b, "%rax", "%eax");
+			emit("movq %d(%%rax), %%rax", RT_OBJ_COUNT);
+			int_result(a);
 		break;
 
 		/*
@@ -991,326 +1084,109 @@ static void compile_insn(chip_insn_t *insn) {
 			class C when its class index is in [C, C.last]: one unsigned
 			comparison. Arrays have the class index CHIP_NONE.
 		*/
-		case OP_INSTANCEOF: {
-			ventry_t object = vpop();
-			uint32_t last   = program->classes[arg].last;
-			spill_registers();
-			load(&object, vdepth, "%rax", "%eax");
+		case OP_INSTANCEOF:
+			load_int(b, "%rax", "%eax");
 			emit("xorl %%ecx, %%ecx");
 			emit("testq %%rax, %%rax");
 			emit("je 1f");
 			emit("movl %d(%%rax), %%eax", RT_OBJ_CLASS);
-			emit("subl $%" PRId64 ", %%eax", arg);
-			emit("cmpl $%" PRId64 ", %%eax", (int64_t)last - arg);
+			emit("subl $%" PRId64 ", %%eax", c);
+			emit("cmpl $%" PRId64 ", %%eax", (int64_t)program->classes[c].last - c);
 			emit("setbe %%cl");
 			fprintf(out, "1:\n");
 			emit("movl %%ecx, %%eax");
-			vpush(V_RAX, 0, 0, NULL);
-		}
+			int_result(a);
 		break;
-		case OP_CHECKCAST: {
-			/* the object stays where it is, only its class is tested */
-			ventry_t *object = &vstack[vdepth - 1];
-			uint32_t  last   = program->classes[arg].last;
-			if(object->kind == V_IMM) {
-				break;   /* null */
-			}
-			spill_registers();
-			load(object, vdepth - 1, "%rax", "%eax");
+		case OP_CHECKCAST:
+			load_int(a, "%rax", "%eax");
 			emit("testq %%rax, %%rax");
 			emit("je 1f");
 			emit("movl %d(%%rax), %%ecx", RT_OBJ_CLASS);
-			emit("subl $%" PRId64 ", %%ecx", arg);
-			emit("cmpl $%" PRId64 ", %%ecx", (int64_t)last - arg);
+			emit("subl $%" PRId64 ", %%ecx", b);
+			emit("cmpl $%" PRId64 ", %%ecx", (int64_t)program->classes[b].last - b);
 			emit("ja .Lcast%u_%u", current, ncast_sites);
 			fprintf(out, "1:\n");
 			cast_sites = xrealloc(cast_sites, sizeof(uint32_t) * (ncast_sites + 1));
-			cast_sites[ncast_sites++] = (uint32_t)arg;
+			cast_sites[ncast_sites++] = (uint32_t)b;
 			uses_casts = true;
-		}
-		break;
-
-		case OP_ALOAD:
-		case OP_BALOAD: {
-			ventry_t index = vpop();
-			ventry_t array = vpop();
-			spill_registers();
-			array_operands(&array, vdepth, &index);
-			if(insn->op == OP_BALOAD) {
-				emit("movzbl %s, %%eax", element(&index, 1, 0));
-				vpush(V_RAX, 0, 0, NULL);
-			} else {
-				scale_index(&index);
-				emit("movups %s, %%xmm0", element(&index, RT_SLOT_SIZE, 0));
-				emit("movups %%xmm0, %s", stack_value(vdepth));
-				vpush(V_MEM, 0, 0, NULL);
-			}
-		}
-		break;
-		case OP_ASTORE: {
-			/* the array goes to %rax, so a value in %rax is written home first */
-			if(vstack[vdepth - 1].kind == V_RAX || vstack[vdepth - 1].kind == V_FLAGS) {
-				materialize(vdepth - 1);
-			}
-			ventry_t value = vpop();
-			ventry_t index = vpop();
-			ventry_t array = vpop();
-			spill_registers();
-			array_operands(&array, vdepth, &index);
-			scale_index(&index);
-			if(value.kind == V_IMM) {
-				if(fits32(value.imm)) {
-					emit("movq $%" PRId64 ", %s", value.imm, element(&index, RT_SLOT_SIZE, 0));
-				} else {
-					emit("movabsq $%" PRId64 ", %%rdx", value.imm);
-					emit("movq %%rdx, %s", element(&index, RT_SLOT_SIZE, 0));
-				}
-				emit("movb $0, %s", element(&index, RT_SLOT_SIZE, RT_SLOT_TAG));
-			} else {
-				emit("movups %s, %%xmm0", source(&value, vdepth + 2, "%rdx"));
-				emit("movups %%xmm0, %s", element(&index, RT_SLOT_SIZE, 0));
-			}
-		}
-		break;
-		case OP_BASTORE: {
-			ventry_t value = vpop();
-			ventry_t index = vpop();
-			ventry_t array = vpop();
-			spill_registers();
-			if(value.kind != V_IMM) {
-				flags_to_rax(&value);
-				load(&value, vdepth + 2, "%rdx", "%edx");
-			}
-			array_operands(&array, vdepth, &index);
-			if(value.kind == V_IMM) {
-				emit("movb $%d, %s", (int)(int8_t)(value.imm & 0xff), element(&index, 1, 0));
-			} else {
-				emit("movb %%dl, %s", element(&index, 1, 0));
-			}
-		}
-		break;
-		case OP_ALEN: {
-			ventry_t array = vpop();
-			spill_registers();
-			load(&array, vdepth, "%rax", "%eax");
-			emit("movq %d(%%rax), %%rax", RT_OBJ_COUNT);
-			vpush(V_RAX, 0, 0, NULL);
-		}
 		break;
 
 		default:
-			chip_error("internal error: no translation for opcode %d", (int)insn->op);
+			chip_error("internal error: no translation for opcode %d", (int)op);
 	}
 }
 
-static uint32_t store_target(chip_insn_t *insn) {
-	return insn->op == OP_STORE ? (uint32_t)insn->operand : (uint32_t)(insn->op - OP_STORE_0);
-}
-
-static bool is_store(opcode_t op) {
-	return op == OP_STORE || (op >= OP_STORE_0 && op <= OP_STORE_5);
-}
-
-/*
-	Finds the locals that only ever receive integers. Each instruction's
-	result is "known integer" or unknown (references, fields, array
-	elements, call results); at labels nothing is known. Parameters come
-	from the caller and are never assumed to be integers.
-*/
-static void find_int_locals(chip_method_t *method, chip_insn_t *insns, uint32_t count, bool *targeted) {
-	bool *known = xmalloc(sizeof(bool) * (method->max_stack + 2));
-
-	int_locals = xrealloc(int_locals, sizeof(bool) * (method->nlocals + 1));
-	for(uint32_t l = 0; l < method->nlocals; l++) {
-		int_locals[l] = l >= method->nparams;
-	}
-
-	for(bool changed = true; changed; ) {
-		changed = false;
-		int32_t depth = 0;
-
-		for(uint32_t i = 0; i < count; i++) {
-			chip_insn_t *insn = &insns[i];
-			if(insn->depth < 0) {
-				continue;
-			}
-			if(targeted[i] || depth != insn->depth) {
-				depth = insn->depth;
-				memset(known, 0, sizeof(bool) * (size_t)depth);
-			}
-
-			bool a, b, c;
-			switch(insn->op) {
-				case OP_PUSH: case OP_FPUSH:
-				case OP_PUSH_0: case OP_PUSH_1: case OP_PUSH_2:
-				case OP_PUSH_3: case OP_PUSH_4: case OP_PUSH_5:
-					known[depth++] = true;
-				break;
-				case OP_LOAD:
-					known[depth++] = int_locals[insn->operand];
-				break;
-				case OP_LOAD_0: case OP_LOAD_1: case OP_LOAD_2:
-				case OP_LOAD_3: case OP_LOAD_4: case OP_LOAD_5:
-					known[depth++] = int_locals[insn->op - OP_LOAD_0];
-				break;
-				case OP_STORE:
-				case OP_STORE_0: case OP_STORE_1: case OP_STORE_2:
-				case OP_STORE_3: case OP_STORE_4: case OP_STORE_5: {
-					uint32_t target = store_target(insn);
-					if(!known[--depth] && int_locals[target]) {
-						int_locals[target] = false;
-						changed = true;
-					}
-				}
-				break;
-				case OP_DUP:
-					known[depth] = known[depth - 1];
-					depth++;
-				break;
-				case OP_DUP_X1:
-					a = known[depth - 2]; b = known[depth - 1];
-					known[depth - 2] = b; known[depth - 1] = a; known[depth] = b;
-					depth++;
-				break;
-				case OP_DUP_X2:
-					a = known[depth - 3]; b = known[depth - 2]; c = known[depth - 1];
-					known[depth - 3] = c; known[depth - 2] = a; known[depth - 1] = b; known[depth] = c;
-					depth++;
-				break;
-				case OP_DUP2:
-					known[depth] = known[depth - 2];
-					known[depth + 1] = known[depth - 1];
-					depth += 2;
-				break;
-				case OP_GETFIELD:
-				case OP_ALOAD:
-				case OP_NEWARRAY:
-					depth -= chip_opcodes[insn->op].pops;
-					known[depth++] = false;
-				break;
-				case OP_NEW:
-				case OP_LDC:
-				case OP_GETSTATIC:
-					known[depth++] = false;
-				break;
-				case OP_CHECKCAST:
-					known[depth - 1] = false;
-				break;
-				case OP_CALL:
-				case OP_CALLVIRT:
-					depth -= (int32_t)program->methods[insn->operand].nparams;
-					known[depth++] = false;
-				break;
-				case OP_SYSCALL:
-					/* syscalls return integers or floats */
-					depth -= chip_syscall_argc(insn->operand);
-					known[depth++] = true;
-				break;
-				default:
-					/* arithmetic, comparisons, conversions, alen, baload: integers; the rest pushes nothing */
-					depth -= chip_opcodes[insn->op].pops;
-					for(int p = 0; p < chip_opcodes[insn->op].pushes; p++) {
-						known[depth++] = true;
-					}
-				break;
-			}
+/* the instruction as a comment in the assembly, like "# 0012 add r1, r2, r3" */
+static void describe(chip_insn_t *insn) {
+	const char *format = chip_opcodes[insn->op].format;
+	fprintf(out, "\t# %04x %s", insn->addr, chip_opcodes[insn->op].mnemonic);
+	for(int n = 0; format[n]; n++) {
+		fputs(n ? ", " : " ", out);
+		switch(format[n]) {
+			case 'd': case 'r': case 'b': case 'o': fprintf(out, "r%" PRId64, insn->arg[n]); break;
+			case 'l': fprintf(out, "L%04x", code.insns[insn->target].addr); break;
+			case 't': fprintf(out, "%u targets", insn->ntable - 1); break;
+			default:  fprintf(out, "%" PRId64, insn->arg[n]); break;
 		}
 	}
-
-	free(known);
+	fputc('\n', out);
 }
 
 static void compile_method(uint32_t m) {
-	chip_method_t *method = &program->methods[m];
-	chip_insn_t   *insns;
-	uint32_t       count;
-
-	if(!chip_method_decode(program, m, &insns, &count)) {
+	if(!chip_method_decode(program, m, &code)) {
 		exit(1);
 	}
 
 	current     = m;
-	nlocals     = method->nlocals;
+	method      = &program->methods[m];
+	words       = (method->nregs + 63) / 64;
 	uses_bounds = false;
 	uses_null   = false;
 	ncast_sites = 0;
-	vstack      = xrealloc(vstack, sizeof(ventry_t) * (method->max_stack + 2));
-	vdepth      = 0;
+	nswitches   = 0;
 
-	bool *targeted = xcalloc(count + 1, sizeof(bool));
-	for(uint32_t i = 0; i < count; i++) {
-		if(insns[i].target >= 0) {
-			targeted[insns[i].target] = true;
+	targeted = xrealloc(targeted, sizeof(bool) * (code.count + 1));
+	memset(targeted, 0, sizeof(bool) * (code.count + 1));
+	for(uint32_t i = 0; i < code.count; i++) {
+		if(code.insns[i].target >= 0) {
+			targeted[code.insns[i].target] = true;
+		}
+		for(uint32_t t = 0; t < code.insns[i].ntable; t++) {
+			targeted[code.insns[i].table[t]] = true;
 		}
 	}
 
-	find_int_locals(method, insns, count, targeted);
+	find_live_registers();
+	bool references = find_int_registers();
 
 	fprintf(out, "\n# %s\n", method->name);
 	fprintf(out, "chip_m%u:\n", m);
 
-	/* locals after the parameters start zeroed, so the collector never sees stale references */
-	uint32_t zeroed = method->nlocals - method->nparams;
-	if(zeroed > 0 && zeroed <= 2) {
-		emit("xorps %%xmm0, %%xmm0");
-		for(uint32_t l = method->nparams; l < method->nlocals; l++) {
-			emit("movups %%xmm0, %s", local_value(l));
+	/* a frame that can hold references raises the end of the slots the collector scans, see runtime.h */
+	if(references) {
+		emit("leaq %" PRId64 "(%%rbx), %%rax", offset_of(method->nregs));
+		emit("cmpq chip_rt_stack_top(%%rip), %%rax");
+		emit("jbe 1f");
+		emit("movq %%rax, chip_rt_stack_top(%%rip)");
+		fprintf(out, "1:\n");
+	}
+	for(uint32_t r = 0; r < method->nregs; r++) {
+		if(int_regs[r]) {
+			emit("movb $0, %s", tag_of(r));
 		}
-	} else if(zeroed > 2) {
-		emit("leaq %s, %%rdi", local_value(method->nparams));
-		emit("movl $%u, %%ecx", zeroed * 2);
-		emit("xorl %%eax, %%eax");
-		emit("rep stosq");
 	}
 
-	bool reachable_fallthrough = true;
-
-	for(uint32_t i = 0; i < count; i++) {
-		chip_insn_t *insn = &insns[i];
-
-		if(insn->depth < 0) {
-			reachable_fallthrough = false;
-			continue;
-		}
-
+	given.place = HANDED_NONE;
+	for(uint32_t i = 0; i < code.count; i++) {
 		if(targeted[i]) {
-			/* every path into a label has the whole stack in memory */
-			if(reachable_fallthrough) {
-				flush();
-			}
-			fprintf(out, ".L%u_%u:\n", m, i);
+			fprintf(out, "%s:\n", label_of((int32_t)i));
 		}
+		describe(&code.insns[i]);
 
-		if(!reachable_fallthrough || targeted[i]) {
-			vdepth = insn->depth;
-			for(int32_t d = 0; d < vdepth; d++) {
-				vstack[d].kind = V_MEM;
-			}
-		}
-
-		if(vdepth != insn->depth) {
-			chip_error("internal error: stack depth mismatch in %s", method->name);
-		}
-
-		fprintf(out, "\t# %04x %s\n", insn->addr, chip_opcodes[insn->op].mnemonic);
-
-		/* "dup; store x" keeps a computed value: store it once and use x as the copy */
-		ventry_t *top = vdepth > 0 ? &vstack[vdepth - 1] : NULL;
-		if(insn->op == OP_DUP && i + 1 < count && is_store(insns[i + 1].op) && !targeted[i + 1] &&
-		   (top->kind == V_RAX || top->kind == V_FLAGS || top->kind == V_MEM)) {
-			uint32_t target = store_target(&insns[i + 1]);
-			detach_local(target);
-			store_local(top, vdepth - 1, target);
-			top->kind  = V_LOCAL;
-			top->local = target;
-			i++;
-			reachable_fallthrough = true;
-			continue;
-		}
-
-		compile_insn(insn);
-
-		reachable_fallthrough = insn->op != OP_JMP && insn->op != OP_RET;
+		next_use      = hand_over(i);
+		handing.place = HANDED_NONE;
+		compile_insn(&code.insns[i]);
+		given = handing;
 	}
 
 	/* out of line failure paths, the return address tells the runtime which method failed */
@@ -1329,8 +1205,7 @@ static void compile_method(uint32_t m) {
 		emit("call chip_rt_cast_trap");
 	}
 
-	free(targeted);
-	free(insns);
+	chip_code_free(&code);
 }
 
 static void emit_bytes(const char *data, uint32_t length) {
@@ -1368,9 +1243,7 @@ static void compile_program(void) {
 	/* main() runs in the first frame with a null 'this' */
 	emit("movq chip_rt_stack_base(%%rip), %%rbx");
 	emit("subq $%d, %%rbx", -BIAS);
-	emit("pushq %%rbx");
-	emit("call chip_m%u", program->entry);
-	emit("popq %%rbx");
+	call(0, text("chip_m%u", program->entry));
 	emit("xorl %%eax, %%eax");
 	emit("popq %%rbx");
 	emit("ret");

@@ -2,14 +2,14 @@ import String;
 import Vector;
 import File;
 import Opcode;
-import CodeGen;
+import Code;
 
 class ProgramMethod {
 	String name;
 	int codeOffset;
 	int codeSize;
 	int nparams;      // including this
-	int nlocals;
+	int nregs;        // registers of its frame
 	int vslot;        // virtual slot, NONE if not virtual
 }
 
@@ -26,7 +26,7 @@ class ProgramClass {
 	are little-endian u32s, instruction operands signed LEB128.
 */
 class Program {
-	const int VERSION = 3;
+	const int VERSION = 4;
 	const int NONE = 0xffffffff;
 
 	int entry;
@@ -58,46 +58,28 @@ class Program {
 	}
 
 	/*
-		Assembles a method and appends it to the code. A jump's operand is a
-		byte offset whose size depends on the offsets. Sizes start at the
-		minimum and only grow, so the loop ends with every jump encoded in
-		exactly the bytes it needs.
+		Assembles a method and appends it to the code. Jump targets are byte
+		offsets in the method, and their size depends on the offsets. Sizes
+		start at the minimum and only grow, so the loop ends with every
+		instruction encoded in exactly the bytes it needs.
 	*/
-	method addMethod(String name, Vector<Instruction> code, IntVector labels, int nparams, int nlocals, int vslot) : void {
+	method addMethod(String name, MethodCode code, int nparams, int nregs, int vslot) : void {
 		int count = code.size();
 		int[] addr = new int[](count + 1);
 		int[] size = new int[](count + 1);
 
-		for(int i = 0; i < count; i++) {
-			Instruction instruction = code.get(i);
-			size[i] = 1;
-			if(Opcode.hasOperand(instruction.op)) {
-				size[i] += instruction.label >= 0 ? 1 : leb128Size(instruction.operand);
-			}
-		}
-
 		int changed = 1;
 		while(changed) {
 			changed = 0;
-
-			int at = 0;
 			for(int i = 0; i < count; i++) {
-				addr[i] = at;
-				at += size[i];
-			}
-			addr[count] = at;
-
-			for(int i = 0; i < count; i++) {
-				Instruction instruction = code.get(i);
-				if(instruction.label < 0) {
-					continue;
-				}
-				instruction.operand = addr[labels.get(instruction.label)];
-				int needed = 1 + leb128Size(instruction.operand);
+				int needed = encode(code, code.get(i), addr, null);
 				if(needed > size[i]) {
 					size[i] = needed;
 					changed = 1;
 				}
+			}
+			for(int i = 0; i < count; i++) {
+				addr[i + 1] = addr[i] + size[i];
 			}
 		}
 
@@ -105,17 +87,50 @@ class Program {
 		added.name = name;
 		added.codeOffset = this.code.count;
 		for(int i = 0; i < count; i++) {
-			Instruction instruction = code.get(i);
-			this.code.append(<char>instruction.op);
-			if(Opcode.hasOperand(instruction.op)) {
-				leb128(this.code, instruction.operand);
-			}
+			encode(code, code.get(i), addr, this.code);
 		}
 		added.codeSize = this.code.count - added.codeOffset;
 		added.nparams = nparams;
-		added.nlocals = nlocals;
+		added.nregs = nregs;
 		added.vslot = vslot >= 0 ? vslot : NONE;
 		this.methods.add(added);
+	}
+
+	/*
+		Appends the instruction to out unless out is null, with its jumps to
+		the addresses addr gives the instructions; returns its size. An
+		instruction is its opcode byte, then its operands in the order of
+		its format, each a signed LEB128 number. A switch's table is its
+		size, then the default and the targets.
+	*/
+	method encode(MethodCode code, Instruction instruction, int[] addr, String out) : int {
+		char[] format = Opcode.format(instruction.op);
+		int size = 1;
+		if(out != null) {
+			out.append(<char>instruction.op);
+		}
+		for(int n = 0; n < format.count; n++) {
+			switch(format[n]) {
+				case 'l':
+					size += operand(addr[code.target(instruction.label)], out);
+				case 't':
+					size += operand(instruction.table.size() - 1, out);
+					for(int t = 0; t < instruction.table.size(); t++) {
+						size += operand(addr[code.target(instruction.table.get(t))], out);
+					}
+				default:
+					size += operand(instruction.args[n], out);
+			}
+		}
+		return size;
+	}
+
+	// appends an operand unless out is null; its size
+	method operand(int value, String out) : int {
+		if(out != null) {
+			leb128(out, value);
+		}
+		return leb128Size(value);
 	}
 
 	// signed LEB128: 7 bits per byte, low group first, the high bit says another byte follows
@@ -191,7 +206,7 @@ class Program {
 			u32(out, m.codeOffset);
 			u32(out, m.codeSize);
 			u32(out, m.nparams);
-			u32(out, m.nlocals);
+			u32(out, m.nregs);
 			u32(out, m.vslot);
 		}
 

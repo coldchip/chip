@@ -1,0 +1,103 @@
+import Vector;
+import Opcode;
+
+// an instruction before assembly; a jump refers to a label instead of an address
+class Instruction {
+	int op;
+	int[] args;        // the operands in the order of the format, except the jump target
+	int label;         // the jump target, -1 if the instruction does not jump
+	IntVector table;   // switch: the labels of its targets, the default first
+
+	method constructor(int op, int a, int b, int c) : void {
+		this.op = op;
+		this.args = new int[](3);
+		this.args[0] = a;
+		this.args[1] = b;
+		this.args[2] = c;
+		this.label = -1;
+	}
+}
+
+/*
+	The code of one method. Its registers are 'this' and the parameters,
+	then the local variables, then the temporaries.
+*/
+class MethodCode {
+	Vector<Instruction> instructions;
+	IntVector labels;    // label -> index of the instruction it marks
+	int nparams;         // including this
+	int nlocals;         // registers of this, the parameters and the local variables
+
+	method constructor(int nparams, int nlocals) : void {
+		this.instructions = new Vector<Instruction>();
+		this.labels = new IntVector();
+		this.nparams = nparams;
+		this.nlocals = nlocals;
+	}
+
+	method size() : int {
+		return this.instructions.size();
+	}
+
+	method get(int i) : Instruction {
+		return this.instructions.get(i);
+	}
+
+	method emit(int op, int a, int b, int c) : Instruction {
+		Instruction added = new Instruction(op, a, b, c);
+		this.instructions.add(added);
+		return added;
+	}
+
+	method newLabel() : int {
+		this.labels.add(-1);
+		return this.labels.size() - 1;
+	}
+
+	// the label marks the next instruction emitted
+	method place(int label) : void {
+		this.labels.set(label, this.size());
+	}
+
+	// the index of the instruction a label marks
+	method target(int label) : int {
+		return this.labels.get(label);
+	}
+
+	// targeted[i] is 1 when some jump lands on instruction i
+	method targets() : int[] {
+		int[] targeted = new int[](size() + 1);
+		for(int i = 0; i < size(); i++) {
+			Instruction instruction = get(i);
+			if(instruction.label >= 0) {
+				targeted[target(instruction.label)] = 1;
+			}
+			for(int t = 0; instruction.table != null && t < instruction.table.size(); t++) {
+				targeted[target(instruction.table.get(t))] = 1;
+			}
+		}
+		return targeted;
+	}
+
+	// removes the instructions with keep[i] == 0; a label on a removed instruction moves to the next one kept
+	method compact(int[] keep) : void {
+		int count = size();
+		int[] moved = new int[](count + 1);
+		Vector<Instruction> kept = new Vector<Instruction>();
+
+		for(int i = 0; i < count; i++) {
+			moved[i] = kept.size();
+			if(keep[i]) {
+				kept.add(get(i));
+			}
+		}
+		moved[count] = kept.size();
+
+		for(int l = 0; l < this.labels.size(); l++) {
+			if(this.labels.get(l) >= 0) {
+				this.labels.set(l, moved[this.labels.get(l)]);
+			}
+		}
+		this.instructions = kept;
+	}
+}

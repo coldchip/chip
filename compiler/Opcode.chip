@@ -1,100 +1,204 @@
-// the instruction set and syscalls of src/bytecode.h, which this must match
+import String;
 
+/*
+	The instruction set and the syscalls of src/bytecode.h, which this
+	must match. A register machine like RISC-V: arithmetic on registers or
+	a register and an immediate, compare-and-branch, and loads and stores
+	as the only instructions that touch objects.
+
+	An instruction's format has one letter per operand, in order:
+
+	    d   register written        r   register read
+	    i   immediate               l   jump target, a label until assembly
+	    m   method                  c   class
+	    k   string constant         f   field number
+	    s   static field            y   syscall number
+	    a   array kind              t   a switch's table of targets
+	    b   the first register of a call's arguments, where its result comes back
+	    o   the first of the registers that hold an object in the frame
+*/
 class Opcode {
-	const int NOP = 0;
-	const int PUSH = 1;
-	const int PUSH_0 = 2;
-	const int PUSH_1 = 3;
-	const int PUSH_2 = 4;
-	const int PUSH_3 = 5;
-	const int PUSH_4 = 6;
-	const int PUSH_5 = 7;
-	const int FPUSH = 8;
-	const int LDC = 9;
-	const int POP = 10;
-	const int DUP = 11;
-	const int DUP_X1 = 12;
-	const int DUP_X2 = 13;
-	const int DUP2 = 14;
-	const int LOAD = 15;
-	const int LOAD_0 = 16;
-	const int LOAD_1 = 17;
-	const int LOAD_2 = 18;
-	const int LOAD_3 = 19;
-	const int LOAD_4 = 20;
-	const int LOAD_5 = 21;
-	const int STORE = 22;
-	const int STORE_0 = 23;
-	const int STORE_1 = 24;
-	const int STORE_2 = 25;
-	const int STORE_3 = 26;
-	const int STORE_4 = 27;
-	const int STORE_5 = 28;
-	const int ADD = 29;
-	const int SUB = 30;
-	const int MUL = 31;
-	const int DIV = 32;
-	const int MOD = 33;
-	const int NEG = 34;
-	const int AND = 35;
-	const int OR = 36;
-	const int XOR = 37;
-	const int NOT = 38;
-	const int SHL = 39;
-	const int SHR = 40;
-	const int FADD = 41;
-	const int FSUB = 42;
-	const int FMUL = 43;
-	const int FDIV = 44;
-	const int FMOD = 45;
-	const int FNEG = 46;
-	const int EQ = 47;
-	const int NE = 48;
-	const int LT = 49;
-	const int LE = 50;
-	const int GT = 51;
-	const int GE = 52;
-	const int FEQ = 53;
-	const int FNE = 54;
-	const int FLT = 55;
-	const int FLE = 56;
-	const int FGT = 57;
-	const int FGE = 58;
-	const int I2F = 59;
-	const int F2I = 60;
-	const int I2C = 61;
-	const int R2I = 62;
-	const int JMP = 63;
-	const int JZ = 64;
-	const int JNZ = 65;
-	const int CALL = 66;
-	const int CALLVIRT = 67;
-	const int RET = 68;
-	const int SYSCALL = 69;
-	const int NEW = 70;
-	const int GETFIELD = 71;
-	const int PUTFIELD = 72;
-	const int GETSTATIC = 73;
-	const int PUTSTATIC = 74;
-	const int NEWARRAY = 75;
-	const int ALOAD = 76;
-	const int ASTORE = 77;
-	const int BALOAD = 78;
-	const int BASTORE = 79;
-	const int ALEN = 80;
-	const int INSTANCEOF = 81;
-	const int CHECKCAST = 82;
+	// constants and moves
+	const int LI = 0;
+	const int MV = 1;
+	const int LDSTR = 2;
+	// integer arithmetic
+	const int ADD = 3;
+	const int SUB = 4;
+	const int MUL = 5;
+	const int DIV = 6;
+	const int REM = 7;
+	const int AND = 8;
+	const int OR = 9;
+	const int XOR = 10;
+	const int SLL = 11;
+	const int SRA = 12;
+	const int ADDI = 13;
+	const int ANDI = 14;
+	const int ORI = 15;
+	const int XORI = 16;
+	const int SLLI = 17;
+	const int SRAI = 18;
+	const int NEG = 19;
+	const int SEQ = 20;
+	const int SNE = 21;
+	const int SLT = 22;
+	const int SLE = 23;
+	// floats
+	const int FADD = 24;
+	const int FSUB = 25;
+	const int FMUL = 26;
+	const int FDIV = 27;
+	const int FREM = 28;
+	const int FNEG = 29;
+	const int FEQ = 30;
+	const int FLT = 31;
+	const int FLE = 32;
+	const int I2F = 33;
+	const int F2I = 34;
+	// control
+	const int J = 35;
+	const int BEQ = 36;
+	const int BNE = 37;
+	const int BLT = 38;
+	const int BGE = 39;
+	const int BEQZ = 40;
+	const int BNEZ = 41;
+	const int SWITCH = 42;
+	const int CALL = 43;
+	const int CALLVIRT = 44;
+	const int SYSCALL = 45;
+	const int RET = 46;
+	// objects and arrays
+	const int NEW = 47;
+	const int NEWLOCAL = 48;
+	const int GETFIELD = 49;
+	const int PUTFIELD = 50;
+	const int GETSTATIC = 51;
+	const int PUTSTATIC = 52;
+	const int NEWARRAY = 53;
+	const int ALOAD = 54;
+	const int ASTORE = 55;
+	const int BALOAD = 56;
+	const int BASTORE = 57;
+	const int ALEN = 58;
+	const int INSTANCEOF = 59;
+	const int CHECKCAST = 60;
+	const int COUNT = 61;
 
 	const int ARRAY_BYTES = 0;
 	const int ARRAY_SLOTS = 1;
 
-	// instructions followed by a LEB128 operand
-	method hasOperand(int op) : int {
+	// registers of an object that newlocal keeps in the frame, before its fields
+	const int LOCAL_HEADER = 2;
+
+	method format(int op) : char[] {
 		switch(op) {
-			case PUSH, FPUSH, LDC, LOAD, STORE, JMP, JZ, JNZ, CALL, CALLVIRT, SYSCALL, NEW, GETFIELD, PUTFIELD, GETSTATIC, PUTSTATIC, NEWARRAY, INSTANCEOF, CHECKCAST:
-				return 1;
+			case LI:
+				return "di";
+			case MV, NEG, FNEG, I2F, F2I, ALEN:
+				return "dr";
+			case LDSTR:
+				return "dk";
+			case ADD, SUB, MUL, DIV, REM, AND, OR, XOR, SLL, SRA, SEQ, SNE, SLT, SLE, FADD, FSUB, FMUL, FDIV, FREM, FEQ, FLT, FLE, ALOAD, BALOAD:
+				return "drr";
+			case ADDI, ANDI, ORI, XORI, SLLI, SRAI:
+				return "dri";
+			case J:
+				return "l";
+			case BEQ, BNE, BLT, BGE:
+				return "rrl";
+			case BEQZ, BNEZ:
+				return "rl";
+			case SWITCH:
+				return "rt";
+			case CALL, CALLVIRT:
+				return "bm";
+			case SYSCALL:
+				return "by";
+			case RET:
+				return "r";
+			case NEW:
+				return "dc";
+			case NEWLOCAL:
+				return "dco";
+			case GETFIELD:
+				return "drf";
+			case INSTANCEOF:
+				return "drc";
+			case PUTFIELD:
+				return "rrf";
+			case GETSTATIC:
+				return "ds";
+			case PUTSTATIC:
+				return "rs";
+			case NEWARRAY:
+				return "dra";
+			case ASTORE, BASTORE:
+				return "rrr";
+			case CHECKCAST:
+				return "rc";
 		}
-		return 0;
+		return "";
+	}
+
+	// the mnemonics in opcode order
+	method mnemonics() : char[] {
+		return "li mv ldstr add sub mul div rem and or xor sll sra addi andi ori xori slli srai neg seq sne slt sle fadd fsub fmul fdiv frem fneg feq flt fle i2f f2i j beq bne blt bge beqz bnez switch call callvirt syscall ret new newlocal getfield putfield getstatic putstatic newarray aload astore baload bastore alen instanceof checkcast";
+	}
+
+	// the instruction with that mnemonic, -1 if there is none
+	method find(String name) : int {
+		char[] all = Opcode.mnemonics();
+		int op = 0;
+		int start = 0;
+		for(int i = 0; i <= all.count; i++) {
+			if(i == all.count || all[i] == ' ') {
+				if(name.equals(new String(all, start, i - start))) {
+					return op;
+				}
+				op++;
+				start = i + 1;
+			}
+		}
+		return -1;
+	}
+
+	// the position of the jump target in the format, -1 if the instruction has none
+	method labelOperand(int op) : int {
+		switch(op) {
+			case J:
+				return 0;
+			case BEQZ, BNEZ:
+				return 1;
+			case BEQ, BNE, BLT, BGE:
+				return 2;
+		}
+		return -1;
+	}
+
+	// whether execution can go on to the next instruction
+	method fallsThrough(int op) : int {
+		return op != J && op != RET && op != SWITCH;
+	}
+
+	// the branch with the opposite condition, -1 for other instructions
+	method opposite(int op) : int {
+		switch(op) {
+			case BEQ:
+				return BNE;
+			case BNE:
+				return BEQ;
+			case BLT:
+				return BGE;
+			case BGE:
+				return BLT;
+			case BEQZ:
+				return BNEZ;
+			case BNEZ:
+				return BEQZ;
+		}
+		return -1;
 	}
 
 	// number of arguments a syscall takes, -1 if there is no such syscall

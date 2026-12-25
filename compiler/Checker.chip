@@ -14,7 +14,7 @@ import Errors;
 	index and calls their method; implicit conversions are CAST nodes.
 */
 class Checker {
-	const int MAX_LOCALS = 65535;
+	const int MAX_REGISTERS = 65535;
 	const int MAX_FIELDS = 65535;
 	const int MAX_STATICS = 65535;
 
@@ -126,12 +126,24 @@ class Checker {
 		if(!this.types.assignable(node.ty, to)) {
 			Errors.at(node.token, new String(what) + ": cannot convert " + node.ty.name + " to " + to.name);
 		}
-		if(node.ty != to) {
+		if(node.ty == to) {
+			return node;
+		}
+
+		// the other literals convert at compile time: 'a' to int, 1 to float, null to any reference type
+		int literal = node.kind == Node.NUMBER || node.kind == Node.CHAR;
+		if(literal && to.kind == Type.INT) {
+			node.kind = Node.NUMBER;
+		} else if(literal && to.kind == Type.FLOAT) {
+			node.kind = Node.FLOAT;
+			node.fvalue = node.value;
+		} else if(node.kind != Node.NULL) {
 			Node cast = new Node(Node.CAST, node.token);
 			cast.body = node;
 			cast.ty = to;
 			return cast;
 		}
+		node.ty = to;
 		return node;
 	}
 
@@ -914,10 +926,6 @@ class Checker {
 
 		walkValue(value);
 		member.body = coerce(value, ty, "constant");
-		// widened from an int or char literal
-		if(member.body != value && ty.kind == Type.FLOAT && value.kind != Node.FLOAT) {
-			value.fvalue = value.value;
-		}
 
 		if(owner.constant(member.token.text) != null || owner.field(member.token.text) != null || owner.staticField(member.token.text) != null) {
 			Errors.at(member.token, member.token.text + " is already defined in class " + owner.name);
@@ -1074,7 +1082,7 @@ class Checker {
 		this.scope.pop();
 
 		checked.nlocals = this.scope.max;
-		if(checked.nlocals > MAX_LOCALS) {
+		if(checked.nlocals > MAX_REGISTERS) {
 			Errors.at(node.token, new String("method ") + checked.signature + " has too many local variables");
 		}
 	}
