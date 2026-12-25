@@ -101,6 +101,8 @@ $ ./chip run chipc.bin tests/fib/Main.chip -o fib.bin # compile, with chipc on t
 
 `chip run <program> [arguments...]` and native executables pass their arguments to the program, see `System.arg`.
 
+`editors/sublime-text/` has syntax highlighting for Sublime Text, see its README.
+
 | Option | |
 |---|---|
 | `chipc -O0` | turn off the optimizer |

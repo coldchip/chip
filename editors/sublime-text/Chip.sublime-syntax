@@ -1,0 +1,308 @@
+%YAML 1.2
+---
+# Syntax highlighting for Chip, https://github.com/coldchip/chip
+# Scope names follow the Sublime Text scope naming guidelines.
+version: 2
+name: Chip
+file_extensions:
+  - chip
+scope: source.chip
+
+variables:
+  identifier: '[A-Za-z_][A-Za-z0-9_]*'
+  class_name: '[A-Z][A-Za-z0-9_]*'
+  primitive: '(?:int|char|float|void)'
+  keyword: >-
+    (?x:asm|break|case|class|const|continue|default|do|else|extends|false|for|if|import
+    |instanceof|method|new|null|operator|return|static|super|switch|syscall|true|while)
+  operator_symbol: '(?:\+|-|\*|/|%|==|!=|<=|>=|<<|>>|<|>|&|\||\^)'
+  mnemonic: >-
+    (?x:li|mv|ldstr|add|sub|mul|div|rem|and|or|xor|sll|sra|addi|andi|ori|xori|slli|srai|neg
+    |seq|sne|slt|sle|fadd|fsub|fmul|fdiv|frem|fneg|feq|flt|fle|i2f|f2i|j|beq|bne|blt|bge|beqz
+    |bnez|switch|call|callvirt|syscall|ret|new|getfield|putfield|getstatic|putstatic|newarray
+    |aload|astore|baload|bastore|alen|instanceof|checkcast)
+
+contexts:
+  prototype:
+    - include: comments
+
+  main:
+    - include: imports
+    - include: classes
+    - include: statements
+
+  comments:
+    - match: //
+      scope: punctuation.definition.comment.chip
+      push: line-comment
+    - match: /\*
+      scope: punctuation.definition.comment.begin.chip
+      push: block-comment
+
+  line-comment:
+    - meta_include_prototype: false
+    - meta_scope: comment.line.double-slash.chip
+    - match: $\n?
+      pop: true
+
+  block-comment:
+    - meta_include_prototype: false
+    - meta_scope: comment.block.chip
+    - match: \*/
+      scope: punctuation.definition.comment.end.chip
+      pop: true
+
+  imports:
+    - match: \b(import)\s+({{identifier}})\s*(;)
+      scope: meta.import.chip
+      captures:
+        1: keyword.control.import.chip
+        2: support.class.chip
+        3: punctuation.terminator.chip
+
+  # class Name<T> extends Parent { ... }
+  classes:
+    - match: \b(class)\s+({{identifier}})
+      captures:
+        1: keyword.declaration.class.chip
+        2: entity.name.class.chip
+      push: class-header
+
+  class-header:
+    - meta_scope: meta.class.chip
+    - match: <
+      scope: punctuation.definition.generic.begin.chip
+      push: type-parameters
+    - match: \bextends\b
+      scope: storage.modifier.extends.chip
+    - match: '{{class_name}}'
+      scope: entity.other.inherited-class.chip
+    - match: (?=\{)
+      pop: true
+
+  type-parameters:
+    - match: '>'
+      scope: punctuation.definition.generic.end.chip
+      pop: true
+    - match: ','
+      scope: punctuation.separator.comma.chip
+    - match: '{{identifier}}'
+      scope: variable.parameter.type.chip
+
+  # method name(Type a, Type b) : Type, and method operator+(...)
+  methods:
+    - match: \b(method)\s+(operator\s*{{operator_symbol}}|{{identifier}})\s*(?=\()
+      captures:
+        1: keyword.declaration.function.chip
+        2: entity.name.function.chip
+
+  statements:
+    - include: methods
+    - match: \b(static|const)\b
+      scope: storage.modifier.chip
+    - match: \b(if|else|while|do|for|switch|case|default|break|continue|return)\b
+      scope: keyword.control.chip
+    - match: \{
+      scope: punctuation.section.block.begin.chip
+    - match: \}
+      scope: punctuation.section.block.end.chip
+    - include: expressions
+
+  expressions:
+    - include: asm
+    - include: literals
+    - include: casts
+    # constants are in capitals, LIMIT and Node.ADD; a class in capitals is followed by a dot, GC.collect()
+    - match: (\.)\s*([A-Z][A-Z0-9_]+)\b(?!\s*\()
+      captures:
+        1: punctuation.accessor.dot.chip
+        2: constant.other.chip
+    - match: \b[A-Z][A-Z0-9_]+\b(?!\s*[.(<])
+      scope: constant.other.chip
+    - include: types
+    - match: \b(syscall)\b
+      scope: support.function.builtin.chip
+    - match: \b(new|instanceof)\b
+      scope: keyword.operator.word.chip
+    - match: \bthis\b
+      scope: variable.language.this.chip
+    - match: \bsuper\b
+      scope: variable.language.super.chip
+    - match: (\.)\s*({{identifier}})\s*(?=\()
+      captures:
+        1: punctuation.accessor.dot.chip
+        2: variable.function.chip
+    - match: (\.)\s*({{identifier}})
+      captures:
+        1: punctuation.accessor.dot.chip
+        2: variable.other.member.chip
+    - match: \b(?!{{keyword}}\b)([a-z_][A-Za-z0-9_]*)\s*(?=\()
+      captures:
+        1: variable.function.chip
+    - include: operators
+    - match: \(
+      scope: punctuation.section.parens.begin.chip
+    - match: \)
+      scope: punctuation.section.parens.end.chip
+    - match: \[
+      scope: punctuation.section.brackets.begin.chip
+    - match: \]
+      scope: punctuation.section.brackets.end.chip
+    - match: ','
+      scope: punctuation.separator.comma.chip
+    - match: ;
+      scope: punctuation.terminator.chip
+
+  # int, char[], Vector<String>
+  types:
+    - match: \b{{primitive}}\b
+      scope: storage.type.primitive.chip
+    - match: \b({{class_name}})\s*(<)(?=[\sA-Za-z0-9_,<>\[\]]*>)
+      captures:
+        1: support.class.chip
+        2: punctuation.definition.generic.begin.chip
+      push: type-arguments
+    - match: \b{{class_name}}\b(?=\s*(?:\[\s*\]\s*)*(?:{{identifier}}|[.(;)>,\[]|$))
+      scope: support.class.chip
+
+  type-arguments:
+    - match: '>'
+      scope: punctuation.definition.generic.end.chip
+      pop: true
+    - match: ','
+      scope: punctuation.separator.comma.chip
+    - match: \[\s*\]
+      scope: storage.modifier.array.chip
+    - include: types
+
+  # <int>x, <Player>entity
+  casts:
+    - match: (?<![\w)\]])(<)\s*(?=(?:{{primitive}}|{{class_name}})[\sA-Za-z0-9_<>\[\]]*>)
+      captures:
+        1: punctuation.section.cast.begin.chip
+      push: cast-type
+
+  cast-type:
+    - meta_scope: meta.cast.chip
+    - match: '>'
+      scope: punctuation.section.cast.end.chip
+      pop: true
+    - match: \[\s*\]
+      scope: storage.modifier.array.chip
+    - include: types
+
+  literals:
+    - match: \b(true|false|null)\b
+      scope: constant.language.chip
+    - match: \b(0[xX])\h+\b
+      scope: constant.numeric.integer.hexadecimal.chip
+      captures:
+        1: punctuation.definition.numeric.base.chip
+    - match: \b(0[bB])[01]+\b
+      scope: constant.numeric.integer.binary.chip
+      captures:
+        1: punctuation.definition.numeric.base.chip
+    - match: \b\d+\.\d+\b
+      scope: constant.numeric.float.decimal.chip
+    - match: \b\d+\b
+      scope: constant.numeric.integer.decimal.chip
+    - match: "'"
+      scope: punctuation.definition.string.begin.chip
+      push: character
+    - match: '"'
+      scope: punctuation.definition.string.begin.chip
+      push: string
+
+  character:
+    - meta_include_prototype: false
+    - meta_scope: constant.character.chip
+    - match: "'"
+      scope: punctuation.definition.string.end.chip
+      pop: true
+    - include: escapes
+    - match: \n
+      scope: invalid.illegal.newline.chip
+      pop: true
+
+  string:
+    - meta_include_prototype: false
+    - meta_scope: string.quoted.double.chip
+    - match: '"'
+      scope: punctuation.definition.string.end.chip
+      pop: true
+    - include: escapes
+    - match: \n
+      scope: invalid.illegal.newline.chip
+      pop: true
+
+  escapes:
+    - match: \\(?:[nrt0\\'"]|x\h\h)
+      scope: constant.character.escape.chip
+    - match: \\.
+      scope: invalid.illegal.escape.chip
+
+  operators:
+    - match: (?:<<|>>)=|[-+*/%&|^]=
+      scope: keyword.operator.assignment.augmented.chip
+    - match: ==|!=|<=|>=
+      scope: keyword.operator.comparison.chip
+    - match: '&&|\|\||!(?!=)'
+      scope: keyword.operator.logical.chip
+    - match: \+\+|--
+      scope: keyword.operator.arithmetic.chip
+    - match: <<|>>|[&|^~]
+      scope: keyword.operator.bitwise.chip
+    - match: '[<>]'
+      scope: keyword.operator.comparison.chip
+    - match: '='
+      scope: keyword.operator.assignment.chip
+    - match: '[-+*/%]'
+      scope: keyword.operator.arithmetic.chip
+    - match: \?
+      scope: keyword.operator.ternary.chip
+    - match: ':'
+      scope: punctuation.separator.colon.chip
+
+  # asm("add $0, $1, $2", a, b): the instructions inside the string are highlighted too
+  asm:
+    - match: \b(asm)\s*(\()
+      captures:
+        1: support.function.builtin.chip
+        2: punctuation.section.parens.begin.chip
+      push: asm-text
+
+  asm-text:
+    - match: '"'
+      scope: punctuation.definition.string.begin.chip
+      set: asm-string
+    - match: (?=\S)
+      pop: true
+
+  asm-string:
+    - meta_include_prototype: false
+    - meta_scope: string.quoted.double.chip meta.embedded.asm.chip
+    - match: '"'
+      scope: punctuation.definition.string.end.chip
+      pop: true
+    - include: escapes
+    - match: \$\d+
+      scope: variable.language.register.chip
+    - match: ({{identifier}})\s*(:)
+      captures:
+        1: entity.name.label.chip
+        2: punctuation.separator.label.chip
+    - match: \b{{mnemonic}}\b
+      scope: keyword.other.instruction.chip
+    - match: \b(bytes|slots)\b
+      scope: constant.language.array-kind.chip
+    - match: -?\b(?:0x\h+|\d+)\b
+      scope: constant.numeric.integer.chip
+    - match: '{{identifier}}'
+      scope: variable.other.label.chip
+    - match: ','
+      scope: punctuation.separator.comma.chip
+    - match: ;
+      scope: punctuation.separator.instruction.chip
+    - match: \n
+      scope: invalid.illegal.newline.chip
+      pop: true

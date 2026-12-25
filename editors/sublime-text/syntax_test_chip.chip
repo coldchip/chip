@@ -1,0 +1,92 @@
+// SYNTAX TEST "Packages/Chip/Chip.sublime-syntax"
+
+import Console;
+// <- keyword.control.import.chip
+//     ^^^^^^^ support.class.chip
+//            ^ punctuation.terminator.chip
+
+/* a block
+   comment */
+// <- comment.block.chip
+
+class Stack<T> extends Container {
+// <- keyword.declaration.class.chip
+//    ^^^^^ entity.name.class.chip
+//         ^ punctuation.definition.generic.begin.chip
+//          ^ variable.parameter.type.chip
+//             ^^^^^^^ storage.modifier.extends.chip
+//                     ^^^^^^^^^ entity.other.inherited-class.chip
+    const int LIMIT = 0x7f;
+//  ^^^^^ storage.modifier.chip
+//        ^^^ storage.type.primitive.chip
+//            ^^^^^ constant.other.chip
+//                    ^^^^ constant.numeric.integer.hexadecimal.chip
+    static Vector<String> names;
+//  ^^^^^^ storage.modifier.chip
+//         ^^^^^^ support.class.chip
+//               ^ punctuation.definition.generic.begin.chip
+//                ^^^^^^ support.class.chip
+//                      ^ punctuation.definition.generic.end.chip
+    T[] items;
+
+    method push(T item, char[] text) : void {
+//  ^^^^^^ keyword.declaration.function.chip
+//         ^^^^ entity.name.function.chip
+//                      ^^^^ storage.type.primitive.chip
+//                                     ^^^^ storage.type.primitive.chip
+        this.items[this.count++] = item;
+//      ^^^^ variable.language.this.chip
+//          ^ punctuation.accessor.dot.chip
+//           ^^^^^ variable.other.member.chip
+//                           ^^ keyword.operator.arithmetic.chip
+//                               ^ keyword.operator.assignment.chip
+        int n = <int>3.5 + 0b101 % 7;
+//              ^ punctuation.section.cast.begin.chip
+//               ^^^ meta.cast.chip storage.type.primitive.chip
+//                  ^ punctuation.section.cast.end.chip
+//                   ^^^ constant.numeric.float.decimal.chip
+//                         ^^^^^ constant.numeric.integer.binary.chip
+//                               ^ keyword.operator.arithmetic.chip
+        if(n >= LIMIT && !(text == null)) {
+//      ^^ keyword.control.chip
+//           ^^ keyword.operator.comparison.chip
+//                    ^^ keyword.operator.logical.chip
+//                       ^ keyword.operator.logical.chip
+//                                 ^^^^ constant.language.chip
+            return;
+//          ^^^^^^ keyword.control.chip
+        }
+        Console.writeln("tab\t\"quoted\"" + 'x' + '\n');
+//      ^^^^^^^ support.class.chip
+//              ^^^^^^^ variable.function.chip
+//                      ^^^^^^^^^^^^^^^^^ string.quoted.double.chip
+//                          ^^ constant.character.escape.chip
+//                                          ^^^ constant.character.chip
+//                                                 ^^ constant.character.escape.chip
+        n += syscall(33) : int;
+//        ^^ keyword.operator.assignment.augmented.chip
+//           ^^^^^^^ support.function.builtin.chip
+        n = Node.ADD * GC.count(COUNT);
+//               ^^^ constant.other.chip
+//                     ^^ support.class.chip
+//                              ^^^^^ constant.other.chip
+        Stack<int[]> other = new Stack<int[]>();
+//                           ^^^ keyword.operator.word.chip
+        helper(n);
+//      ^^^^^^ variable.function.chip
+    }
+
+    method operator+(int n) : Stack<T> {
+//         ^^^^^^^^^ entity.name.function.chip
+        return asm("again: addi $0, $1, -1; bnez $0, again", n) : Stack<T>;
+//             ^^^ support.function.builtin.chip
+//                  ^^^^^ entity.name.label.chip
+//                       ^ punctuation.separator.label.chip
+//                         ^^^^ keyword.other.instruction.chip
+//                              ^^ variable.language.register.chip
+//                                      ^^ constant.numeric.integer.chip
+//                                        ^ punctuation.separator.instruction.chip
+//                                                   ^^^^^ variable.other.label.chip
+//                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ meta.embedded.asm.chip
+    }
+}
