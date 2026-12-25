@@ -126,6 +126,8 @@ class Math {
 	static int[] twoOverPi;
 	static float[] pio2;
 	static int[] npio2hw;
+	// where sin, cos and tan get the reduced argument from remPio2, so they allocate nothing
+	static float[] reduced;
 
 	method min(int a, int b) : int {
 		return a < b ? a : b;
@@ -428,6 +430,14 @@ class Math {
 		Math.pio2 = pio2;
 	}
 
+	// the two floats for the argument of sin, cos and tan reduced by remPio2, made by the first call
+	method reduction() : float[] {
+		if(Math.reduced == null) {
+			Math.reduced = new float[](2);
+		}
+		return Math.reduced;
+	}
+
 	/*
 		fdlibm's __ieee754_rem_pio2: x - n * pi/2 as y[0] + y[1], with
 		|y[0]| <= pi/4; returns n
@@ -707,7 +717,7 @@ class Math {
 		if(ix >= 0x7ff00000) {
 			return x - x;
 		}
-		float[] y = new float[](2);
+		float[] y = Math.reduction();
 		switch(Math.remPio2(x, y) & 3) {
 			case 0:
 				return Math.kernelSin(y[0], y[1], 1);
@@ -727,7 +737,7 @@ class Math {
 		if(ix >= 0x7ff00000) {
 			return x - x;
 		}
-		float[] y = new float[](2);
+		float[] y = Math.reduction();
 		switch(Math.remPio2(x, y) & 3) {
 			case 0:
 				return Math.kernelCos(y[0], y[1]);
@@ -747,7 +757,7 @@ class Math {
 		if(ix >= 0x7ff00000) {
 			return x - x;
 		}
-		float[] y = new float[](2);
+		float[] y = Math.reduction();
 		int n = Math.remPio2(x, y);
 		return Math.kernelTan(y[0], y[1], 1 - ((n & 1) << 1));
 	}
