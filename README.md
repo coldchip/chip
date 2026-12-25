@@ -55,15 +55,25 @@ entry method #0 Main.main()  (params 1, registers 7, 43 bytes)
     0029  ret       r0
 ```
 
-and natively to (`chip-native -S`, excerpt)
+and natively to (`chip-native -S`, excerpt: `a`, `b` and `i` are in `%rsi`, `%rdi` and `%r8`, and come back from their slots after the call when they are needed)
 
 ```
+	# 0014 add r4, r1, r2
+	movq -112(%rbx), %rsi
+	movq -96(%rbx), %rdi
+	movq %rsi, %r9
+	addq %rdi, %r9
+	# 0018 mv r1, r2
+	movq %rdi, %rsi
+	# 001b mv r2, r4
+	movq %r9, %rdi
 	# 001e addi r3, r3, 1
-	addq $1, -80(%rbx)
+	movq -80(%rbx), %r8
+	addq $1, %r8
 .L0_11:
 	# 0022 li r5, 10
 	# 0025 blt r3, r5, L000b
-	cmpq $10, -80(%rbx)
+	cmpq $10, %r8
 	jl .L0_4
 	# 0029 ret r0
 ```
@@ -440,7 +450,7 @@ How a frame is drawn, in `RayTracer.chip`:
 - **Water**: a ray that hits the surface spawns two: one reflected off waves moving over the surface, which finds the sky, the clouds and the shore, and one on through the water to the bottom, faded with depth. Fresnel's law mixes them, so water reflects more at grazing angles. With the eye under water, everything fades into blue-green.
 - **Sky and fog**: a gradient from the horizon up, the sun with a glow around it, and fog that fades everything into the sky's color from 56 blocks on to 176.
 
-The world and the textures are made when the game starts, in about a tenth of a second natively. A frame takes 16 to 19 milliseconds natively, 50 to 60 frames a second, and about 100 milliseconds on the interpreter, `chip run games/fps/fps.bin`; the game runs at 60 ticks a second either way, drawing a frame after the ticks that are due. Neither the frames nor the ticks allocate anything: every buffer and every text on the screen is made at the start, and numbers are drawn digit by digit.
+The world and the textures are made when the game starts, in about a tenth of a second natively. A frame takes about 10 milliseconds natively and about 100 milliseconds on the interpreter, `chip run games/fps/fps.bin`; the game runs at 60 ticks a second either way, drawing a frame after the ticks that are due. Neither the frames nor the ticks allocate anything: every buffer and every text on the screen is made at the start, and numbers are drawn digit by digit.
 
 `fps --test <script>` plays without a window and prints the state every 60 ticks with a checksum of the frame; the script language is in `games/fps/Main.chip`. `make test` plays `tests/fps/script.txt` on the interpreter and natively, which must print the same as `tests/fps/expected.txt`: walking, looking around, mining, placing, the inventory, flying, falling, dying, eating, pausing, swimming. `fps --bench [frames]` times frames while turning around, after a script if `--test` comes first.
 
@@ -507,7 +517,9 @@ The garbage collector scans every slot below the highest frame end so far, which
 
 ## Native compiler
 
-`chip-native` turns each bytecode method into an assembly function. Every register has a fixed slot in the frame, addressed from `%rbx`. An instruction loads its operands, computes in `%rax` or `%xmm0` and stores the result, unless only the next instruction reads it: then the result stays in the machine register, as an immediate, or in the flags. Liveness analysis tells which results those are, so `li t, 10; blt i, t, L` becomes `cmpq $10, i; jl L`, and `getfield t, o, f; add d, t, x` loads the field straight into `%rax`. The tags of registers that never hold a reference are cleared once when the method starts, and their stores skip the tag.
+`chip-native` turns each bytecode method into an assembly function. Every register has a fixed slot in the frame, addressed from `%rbx`, in the layout the interpreter uses, and values live in machine registers where that pays. The definitions of a register that reach the same uses form a web, and a linear scan over the webs' live ranges gives the ones used most, weighted by loop depth, one of 11 general or 14 xmm registers. A web that only ever holds numbers lives in its machine register alone. One that can hold a reference, which includes every parameter, also writes its slot whenever it lives across a call or is copied whole, so the collector still sees every reference. A call clobbers the machine registers: the numbers that live across it are saved to their slots before it, and after it every web waits in its slot until an instruction needs it in a register, or until a branch or a label.
+
+The other webs live in their slots: an instruction loads its operands, computes in `%rax` or `%xmm0` and stores the result, unless only the next instruction reads it: then the result stays in the machine register, as an immediate, or in the flags. So `li t, 10; blt i, t, L` becomes `cmpq $10, i; jl L`, and `getfield t, o, f; add d, t, x` loads the field straight into `%rax`. A number goes to its slot together with its tag in one 16-byte store, so a load soon after, of the value or of the whole slot, takes its data straight from the store. The tags of registers that never hold a reference are cleared once when the method starts, and their stores skip the tag.
 
 A virtual call loads the object's class index, then the method from that class's vtable, and calls it. `instanceof` and casts compare the class index with the range of the class and its subclasses. A `switch` jumps through a table.
 
@@ -517,11 +529,11 @@ The output is small: the runtime is compiled for size with each function in its 
 
 | Program | Bytecode | Executable |
 |---|---|---|
-| `tests/fib` | 1.3 KB | 9 KB |
-| `tests/objects` | 3.1 KB | 12.5 KB |
-| `tests/md5` | 6.9 KB | 23.1 KB |
-| `games/minicraft` | 91 KB | 206 KB |
-| `games/fps` | 55 KB | 135 KB |
+| `tests/fib` | 1.3 KB | 8.9 KB |
+| `tests/objects` | 3.1 KB | 12.1 KB |
+| `tests/md5` | 6.9 KB | 23.2 KB |
+| `games/minicraft` | 91 KB | 190 KB |
+| `games/fps` | 55 KB | 126 KB |
 
 A C "hello world" linked the same way is 5 KB.
 
@@ -554,6 +566,24 @@ What made the difference, measured with a sampling profiler:
 
 Register code takes about 20% more bytes than stack code, as most instructions name three registers, but the native executables of the games are smaller.
 
+### Native code
+
+`chip-native` used to keep every register in its slot, loading and storing around each instruction. Keeping values in machine registers made the games run in half to three fifths of the time, on the same bytecode; best of 7 runs, against `chip-native` of commit 8623154:
+
+| | slots | registers |
+|---|---|---|
+| `tests/minicraft` script | 0.49 s | 0.25 s |
+| `tests/fps` script (Chipcraft) | 0.84 s | 0.47 s |
+| Chipcraft frame, `fps --bench 120` | 16.5 ms | 9.9 ms |
+| `chipc` compiling `compiler/` | 0.119 s | 0.102 s |
+| `tests/math` | 10.9 ms | 6.9 ms |
+
+- **Register allocation** by linear scan over webs (Chipcraft frame 16.4 to 11.1 ms, minicraft 0.49 to 0.30 s). Allocating whole bytecode registers instead of webs gave a 14.2 ms frame.
+- **One store per number**: a value and its tag stored apart, 8 bytes and 1 byte, cannot be forwarded to a 16-byte load of the slot, which then waits for both stores to reach the cache. Callees copying arguments and callers copying results did that all the time (frame 11.1 to 9.9 ms, minicraft 0.30 to 0.26 s).
+- **Loading registers after a call only when needed** (minicraft 0.25 to 0.24 s), which also makes the executables 2 to 3% smaller.
+
+`chipc` gains least, as about half of its native time is the collector. Tried and dropped, as they gained nothing measurable: a static profile with branch probabilities instead of loop depth for the allocator's weights, raising the collector's stack end only on the paths that need it instead of in every prologue, clearing the register before `cvtsi2sd`, and storing constants in one store too. `chipc` already calls methods that nothing overrides directly, so class hierarchy analysis in `chip-native` found no virtual call left to turn into a direct one, and division by a constant is about half a percent of minicraft's time and none of a Chipcraft frame's, so it still uses `idivq`.
+
 # Self-hosting
 
 `compiler/` is the compiler, `chipc`: about 5,800 lines of Chip.
@@ -583,7 +613,7 @@ chip run chipc.bin compiler/Main.chip -o stage3.bin                   and again:
 chip-native chipc.bin -o chipc                                        natively
 ```
 
-Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.25 s on the interpreter and 0.13 s natively.
+Stage 1 is the current compiler built by the old one, so `chipc.bin` is the current compiler built by itself, whatever the seed's version. The seed only has to be replaced, with `make seed`, when the compiler starts using a feature of the language the seed does not know, or when the bytecode format changes. `make bootstrap` and `make test` check that `chipc.bin` compiles itself to the same bytecode, and `make test` that the native `chipc` gives the same output as `chipc.bin` on the interpreter for every file in `tests/` and for both games. Compiling itself takes `chipc` about 0.25 s on the interpreter and 0.10 s natively.
 
 `chipc` does not print bytecode; use `chip disasm` on its output. It does not verify its output either, the interpreter and `chip-native` do that when they load it.
 
