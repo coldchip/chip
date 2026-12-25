@@ -1,0 +1,6 @@
+// expect: :4: error: asm: $2 is not an operand, there are 1
+class Main {
+	method main() : void {
+		int x = asm("mv $0, $2", 1) : int;
+	}
+}

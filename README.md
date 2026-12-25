@@ -341,6 +341,19 @@ Objects and arrays are freed by a mark and sweep garbage collector. It runs when
 
 Library code talks to the runtime with `syscall(number, arguments...) : type`. The syscalls are listed in `src/bytecode.h` and implemented in `src/runtime.c` and `src/runtime_window.c`: console and file I/O, sockets, the program's arguments and environment, clocks and sleeping, random numbers, the garbage collector, conversions between floats and text, and a window with keyboard events. Math has no syscalls: `libchip/Math.chip` computes everything in Chip.
 
+## asm
+
+`asm("instructions", operands...) : type` puts bytecode in an expression, like C's `__asm__`. The instructions are written the way `chip disasm` prints them and separated by `;` or newlines. `$1`, `$2`, ... are consecutive registers holding the operands, and `$0` is the register of the result, which the instructions have to write, unless the type is `void`. A name and a `:` in front of an instruction is a label, local to the asm.
+
+```
+int sum = asm("add $0, $1, $2", a, b) : int;
+int bits = asm("mv $0, $1", 1.5) : int;          // a float and its IEEE 754 bits are the same 64 bits
+int n = asm("li $0, 0; again: addi $0, $0, 1; blt $0, $1, again", 10) : int;
+asm("syscall $1, 2", 'x') : void;                // putchar
+```
+
+Operands can be registers, immediates (decimal or `0x` hexadecimal), labels, syscall numbers and the array kinds `bytes` and `slots`. The instructions that name a method, class, field, static field or string are not available, since those numbers are the compiler's. The compiler checks the instructions and their operands and the verifier checks the program as always, but nothing checks types: the result is whatever the instructions leave in `$0`, as the type the asm declares. `Math.bits` and `Math.fromBits` in `libchip/Math.chip` are one `mv` each.
+
 # Standard library
 
 | Module | |
@@ -539,6 +552,7 @@ Register code takes more bytes than stack code, about 20% for the games, as most
 | `Loader.chip` | imports, each module once |
 | `Type.chip`, `Scope.chip` | types, generics, overload resolution, local variables |
 | `Checker.chip` | the semantic analyzer |
+| `Asm.chip` | the instructions of `asm` expressions |
 | `Code.chip` | instructions with symbolic labels, the code of a method |
 | `CodeGen.chip` | bytecode generation |
 | `Optimizer.chip` | the peephole optimizer |

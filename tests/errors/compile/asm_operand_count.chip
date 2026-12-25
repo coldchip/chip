@@ -1,0 +1,6 @@
+// expect: :4: error: asm: add takes 3 operands
+class Main {
+	method main() : void {
+		int x = asm("add $0, $1", 1) : int;
+	}
+}

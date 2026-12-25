@@ -16,6 +16,7 @@ import Errors;
 	unary      = ("-" | "!" | "~" | "++" | "--") unary | "<" type ">" unary | postfix
 	postfix    = primary ("[" expr "]" | "." name | "." name "(" args ")" | "++" | "--")*
 	primary    = "new" type "(" args ")" | "syscall" "(" number ("," expr)* ")" ":" type
+	           | "asm" "(" string ("," expr)* ")" ":" type
 	           | "(" expr ")" | name "(" args ")" | name | number | char | string | "null"
 	           | "true" | "false" | "super" "(" args ")" | "super"
 */
@@ -722,6 +723,26 @@ class Parser {
 			}
 			advance();
 			node.value = parseNumber(number).value;
+
+			node.args = new Node(Node.ARG, token);
+			while(accept(",")) {
+				node.args.add(parseExpression());
+			}
+			expect(")");
+
+			expect(":");
+			node.dataType = parseType();
+			return node;
+		}
+
+		if(accept("asm")) {
+			Node node = new Node(Node.ASM, token);
+
+			expect("(");
+			if(this.current.kind != Token.STRING) {
+				Errors.at(this.current, "asm needs its instructions as a string first");
+			}
+			node.text = new Node(Node.STRING, advance());
 
 			node.args = new Node(Node.ARG, token);
 			while(accept(",")) {

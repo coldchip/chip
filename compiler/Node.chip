@@ -1,6 +1,7 @@
 import Vector;
 import Token;
 import Type;
+import Code;
 
 // a node of the syntax tree; which fields are used depends on the kind
 class Node {
@@ -66,6 +67,7 @@ class Node {
 	const int NULL = 56;
 	const int INSTANCEOF = 57;
 	const int SUPER = 58;
+	const int ASM = 59;
 
 	int kind;
 	Token token;
@@ -90,12 +92,14 @@ class Node {
 
 	int value;           // NUMBER and CHAR
 	float fvalue;        // FLOAT
+	Node text;           // ASM: the STRING of its instructions
 
 	// filled in by the checker
 	Type ty;             // type of an expression
 	Method function;       // method being defined or called
 	int offset;          // local variable slot or field index
 	int isClass;         // VARIABLE that names a class, e.g. Console in Console.write()
+	Vector<Instruction> code;  // ASM: its instructions, see Asm.chip
 
 	method constructor(int kind, Token token) : void {
 		this.kind = kind;

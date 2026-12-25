@@ -31,6 +31,8 @@ class Token {
 
 	method isKeyword(String s) : int {
 		switch(s.count > 0 ? s.buffer[0] : ' ') {
+			case 'a':
+				return s.equals("asm");
 			case 'b':
 				return s.equals("break");
 			case 'c':

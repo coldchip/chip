@@ -1,0 +1,6 @@
+// expect: :4: error: asm: getfield is not available, it names a field by the compiler's number
+class Main {
+	method main() : void {
+		int x = asm("getfield $0, $1, 0", "x") : int;
+	}
+}

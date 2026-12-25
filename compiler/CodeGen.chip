@@ -5,6 +5,7 @@ import Node;
 import Type;
 import Opcode;
 import Code;
+import Asm;
 import Optimizer;
 import Program;
 import Errors;
@@ -832,9 +833,58 @@ class CodeGen {
 				}
 				emit(Opcode.SYSCALL, b, node.value, 0);
 				return moveTo(dest, b);
+			case Node.ASM:
+				return asmExpression(node, dest);
 		}
 		Errors.fatal(new String("internal error: unexpected node ") + node.kind + " in codegen");
 		return 0;
+	}
+
+	/*
+		asm: $0 is a temporary of its own, the operands $1, $2, ... are in
+		the consecutive temporaries after it, and the asm's labels are new
+		labels of the method
+	*/
+	method asmExpression(Node node, int dest) : int {
+		int result = node.ty.kind != Type.VOID ? temp() : -1;
+		int first = this.top;
+		arguments(node.args);
+
+		IntVector labels = new IntVector();
+		for(int i = 0; i < node.code.size(); i++) {
+			Instruction written = node.code.get(i);
+			if(written.op == Asm.LABEL) {
+				placeLabel(asmLabel(labels, written.args[0]));
+				continue;
+			}
+			Instruction emitted = emit(written.op, 0, 0, 0);
+			char[] format = Opcode.format(written.op);
+			for(int n = 0; n < format.count; n++) {
+				int operand = written.args[n];
+				if(format[n] == 'd' || format[n] == 'r' || format[n] == 'b') {
+					operand = operand == 0 ? result : first + operand - 1;
+				}
+				emitted.args[n] = operand;
+			}
+			if(written.label >= 0) {
+				emitted.label = asmLabel(labels, written.label);
+			}
+		}
+
+		this.top = first;
+		// nothing reads the value of a void asm
+		return result >= 0 ? moveTo(dest, result) : 0;
+	}
+
+	// the method's label for the asm's label number n
+	method asmLabel(IntVector labels, int n) : int {
+		while(labels.size() <= n) {
+			labels.add(-1);
+		}
+		if(labels.get(n) < 0) {
+			labels.set(n, newLabel());
+		}
+		return labels.get(n);
 	}
 
 	/*

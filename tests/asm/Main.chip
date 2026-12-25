@@ -1,0 +1,57 @@
+import Console;
+
+/*
+	asm puts bytecode in an expression: $1, $2, ... are registers holding
+	the operands and $0 is the register of the result.
+*/
+class Main {
+	method add(int a, int b) : int {
+		return asm("add $0, $1, $2", a, b) : int;
+	}
+
+	// a loop with labels: 1 + 2 + ... + n, with $2 as the counter
+	method sum(int n) : int {
+		return asm("li $0, 0; li $2, 0; next: bge $2, $1, done; addi $2, $2, 1; add $0, $0, $2; j next; done:", n, 0) : int;
+	}
+
+	method min(int a, int b) : int {
+		return asm("mv $0, $1; blt $1, $2, done; mv $0, $2; done:", a, b) : int;
+	}
+
+	// ret in an asm returns from the method
+	method first(int a, int b) : int {
+		asm("ret $1", a) : void;
+		return b;
+	}
+
+	method main() : void {
+		Console.writeln(Main.add(2, 3) * 10);
+		Console.writeln(Main.sum(10));
+		Console.writeln(Main.min(7, 3));
+		Console.writeln(Main.min(-2, 3));
+		Console.writeln(Main.first(1, 2));
+
+		// immediates: shifts, hexadecimal, negative
+		Console.writeln(asm("slli $0, $1, 4", 3) : int);
+		Console.writeln(asm("andi $0, $1, 0xff", 0x1234) : int);
+		Console.writeln(asm("addi $0, $1, -5", 10) : int);
+
+		// a float and its bits are the same 64 bits: mv reinterprets them
+		Console.writeln(asm("mv $0, $1", 1.0) : int);
+		Console.writeln(asm("mv $0, $1", 4611686018427387904) : float);
+		Console.writeln(asm("fmul $0, $1, $2", 1.5, 2.0) : float);
+		Console.writeln(asm("i2f $0, $1; fdiv $0, $0, $2", 1, 4.0) : float);
+
+		// arrays, and a syscall whose argument is $1
+		int[] numbers = new int[](3);
+		numbers[1] = 42;
+		Console.writeln(asm("alen $0, $1", numbers) : int);
+		Console.writeln(asm("aload $0, $1, $2", numbers, 1) : int);
+		char[] text = asm("newarray $0, $1, bytes", 2) : char[];
+		asm("bastore $2, $1, $3", text, 'o', 0) : void;
+		asm("bastore $2, $1, $3", text, 'k', 1) : void;
+		Console.writeln(text);
+		asm("syscall $1, 2", '!') : void;
+		asm("syscall $1, 2", '\n') : void;
+	}
+}

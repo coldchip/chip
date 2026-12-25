@@ -6,6 +6,7 @@ import Node;
 import Type;
 import Scope;
 import Opcode;
+import Asm;
 import Errors;
 
 /*
@@ -657,6 +658,13 @@ class Checker {
 					walkValue(node.args.get(i));
 				}
 				node.ty = resolveType(node.dataType);
+			case Node.ASM:
+				for(int i = 0; i < node.args.size(); i++) {
+					walkValue(node.args.get(i));
+				}
+				node.ty = resolveType(node.dataType);
+				Asm parser = new Asm();
+				node.code = parser.parse(node.text.token, node.text.token.text, node.args.size(), node.ty.kind != Type.VOID);
 			case Node.INSTANCEOF:
 				Type ty = walkValue(node.left);
 				Type tested = resolveType(node.dataType);

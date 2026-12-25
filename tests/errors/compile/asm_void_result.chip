@@ -1,0 +1,6 @@
+// expect: :4: error: asm: $0 is the result, and the type is void
+class Main {
+	method main() : void {
+		asm("li $0, 1") : void;
+	}
+}
