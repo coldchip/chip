@@ -46,6 +46,26 @@ typedef struct vm_insn_t {
 	int64_t  imm;
 } vm_insn_t;
 
+/*
+	Superinstructions: "li t, n" followed by an instruction that reads t
+	runs as one instruction of the interpreter's own that does both and
+	skips the second, saving a dispatch. These pairs are a tenth of what
+	the games run: loop bounds and other constants that compare-and-branch
+	and mul take from a register. A jump to the second instruction still
+	finds it on its own. In a superinstruction, a is t, b the other
+	register, c the branch target or mul's destination and imm is n.
+*/
+enum {
+	VM_LI_BLT = OP_COUNT,   /* blt x, t: x < n */
+	VM_LI_BGE,              /* bge x, t: x >= n */
+	VM_LI_BLT_FLIPPED,      /* blt t, x: n < x */
+	VM_LI_BGE_FLIPPED,      /* bge t, x: n >= x */
+	VM_LI_BEQ,              /* beq x, t or beq t, x */
+	VM_LI_BNE,
+	VM_LI_MUL,              /* mul d, x, t or mul d, t, x */
+	VM_COUNT
+};
+
 typedef struct vm_method_t {
 	vm_insn_t *code;
 	uint32_t   count;
@@ -60,6 +80,47 @@ typedef struct frame_t {
 
 static bool is_register(char letter) {
 	return letter == 'd' || letter == 'r' || letter == 'b';
+}
+
+/* turns "li t, n" and the instruction after it into a superinstruction, if they make one */
+static void fuse(vm_insn_t *li, vm_insn_t *next) {
+	uint32_t t = li->a;
+	uint32_t op, other, target;
+
+	if(li->op != OP_LI) {
+		return;
+	}
+	switch(next->op) {
+		case OP_BLT:
+		case OP_BGE:
+		case OP_BEQ:
+		case OP_BNE: {
+			bool flipped = next->a == t;
+			if(!flipped && next->b != t) {
+				return;
+			}
+			other  = flipped ? next->b : next->a;
+			target = next->c;
+			op     = next->op == OP_BEQ ? VM_LI_BEQ : next->op == OP_BNE ? VM_LI_BNE :
+			         next->op == OP_BLT ? (flipped ? VM_LI_BLT_FLIPPED : VM_LI_BLT) :
+			                              (flipped ? VM_LI_BGE_FLIPPED : VM_LI_BGE);
+		}
+		break;
+		case OP_MUL: {
+			if(next->b != t && next->c != t) {
+				return;
+			}
+			other  = next->b == t ? next->c : next->b;
+			target = next->a;
+			op     = VM_LI_MUL;
+		}
+		break;
+		default:
+		return;
+	}
+	li->op = op;
+	li->b  = other;
+	li->c  = target;
 }
 
 static bool translate(chip_program_t *program, uint32_t m, vm_method_t *out) {
@@ -105,6 +166,10 @@ static bool translate(chip_program_t *program, uint32_t m, vm_method_t *out) {
 	}
 
 	chip_code_free(&code);
+
+	for(uint32_t i = 0; i + 1 < out->count; i++) {
+		fuse(&out->code[i], &out->code[i + 1]);
+	}
 	return true;
 }
 
@@ -148,7 +213,12 @@ static int run(chip_program_t *program, int argc, char **argv) {
 
 #ifdef THREADED
 #define DEFINE_OP(name, mnemonic, format) [name] = &&L_##name,
-	static const void *const handlers[OP_COUNT] = { CHIP_OPCODES };
+	static const void *const handlers[VM_COUNT] = {
+		CHIP_OPCODES
+		[VM_LI_BLT] = &&L_VM_LI_BLT, [VM_LI_BGE] = &&L_VM_LI_BGE,
+		[VM_LI_BLT_FLIPPED] = &&L_VM_LI_BLT_FLIPPED, [VM_LI_BGE_FLIPPED] = &&L_VM_LI_BGE_FLIPPED,
+		[VM_LI_BEQ] = &&L_VM_LI_BEQ, [VM_LI_BNE] = &&L_VM_LI_BNE, [VM_LI_MUL] = &&L_VM_LI_MUL,
+	};
 #undef DEFINE_OP
 	for(uint32_t m = 0; m < program->nmethods; m++) {
 		for(uint32_t i = 0; i < methods[m].count; i++) {
@@ -183,6 +253,24 @@ dispatch:
 	insn = &code[pc++];
 	switch(insn->op) {
 #endif
+			/* superinstructions: li t, n and the instruction after it, which they skip */
+#define LI_BRANCH(condition) \
+				SET_INT(insn->a, insn->imm); \
+				pc = (condition) ? insn->c : pc + 1; \
+				NEXT;
+			CASE(VM_LI_BLT)         LI_BRANCH(R(insn->b).i <  insn->imm)
+			CASE(VM_LI_BGE)         LI_BRANCH(R(insn->b).i >= insn->imm)
+			CASE(VM_LI_BLT_FLIPPED) LI_BRANCH(insn->imm <  R(insn->b).i)
+			CASE(VM_LI_BGE_FLIPPED) LI_BRANCH(insn->imm >= R(insn->b).i)
+			CASE(VM_LI_BEQ)         LI_BRANCH(R(insn->b).i == insn->imm)
+			CASE(VM_LI_BNE)         LI_BRANCH(R(insn->b).i != insn->imm)
+#undef LI_BRANCH
+			CASE(VM_LI_MUL)
+				SET_INT(insn->a, insn->imm);
+				SET_INT(insn->c, (int64_t)((uint64_t)R(insn->b).i * (uint64_t)insn->imm));
+				pc++;
+				NEXT;
+
 			/* constants and moves */
 			CASE(OP_LI)
 				SET_INT(insn->a, insn->imm);
