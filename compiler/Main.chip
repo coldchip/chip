@@ -4,6 +4,7 @@ import System;
 import Loader;
 import Checker;
 import CodeGen;
+import Optimizer;
 import Program;
 import Node;
 import Type;
@@ -46,14 +47,25 @@ class Main {
 			usage();
 		}
 
+		// the source and its imports, parsed into one tree
 		Loader loader = new Loader();
-		Node program = loader.load(input);
+		Node tree = loader.load(input);
 
+		// names, types and overloads resolved
 		Checker checker = new Checker();
-		Method entry = checker.check(program);
+		Method entry = checker.check(tree);
 
+		// code for the methods reachable from the entry, with symbolic labels
 		CodeGen generator = new CodeGen();
-		Program compiled = generator.generate(entry, checker.classes, checker.nstatics, optimize);
+		generator.generate(entry, checker.classes);
+
+		if(optimize) {
+			Optimizer optimizer = new Optimizer();
+			optimizer.optimize(generator.methods, generator.codes, checker.classes);
+		}
+
+		// assembled into bytecode
+		Program compiled = new Program(generator.methods, generator.codes, generator.constants, checker.classes, checker.nstatics);
 		if(strip) {
 			compiled.strip();
 		}

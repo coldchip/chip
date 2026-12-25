@@ -1,8 +1,10 @@
 import String;
 import Vector;
 import File;
+import Type;
 import Opcode;
 import Code;
+import Flow;
 
 class ProgramMethod {
 	String name;
@@ -29,32 +31,54 @@ class Program {
 	const int VERSION = 4;
 	const int NONE = 0xffffffff;
 
-	int entry;
-	Vector<ProgramMethod> methods;
+	Vector<ProgramMethod> methods;    // the first is the entry, Main.main()
 	Vector<String> constants;
 	Vector<ProgramClass> classes;
 	int nstatics;
 	String code;
 
-	method constructor() : void {
+	// the program of the generated methods, methods.get(0) the entry
+	method constructor(Vector<Method> methods, Vector<MethodCode> codes, Vector<String> constants, Vector<Type> classes, int nstatics) : void {
 		this.methods = new Vector<ProgramMethod>();
-		this.constants = new Vector<String>();
+		this.constants = constants;
 		this.classes = new Vector<ProgramClass>();
+		this.nstatics = nstatics;
 		this.code = new String();
+
+		for(int m = 0; m < methods.size(); m++) {
+			Method generated = methods.get(m);
+			MethodCode code = codes.get(m);
+			Flow flow = new Flow(methods, classes, code);
+			addMethod(generated.signature, code, generated.nparams() + 1, flow.nregs, generated.vslot);
+		}
+		for(int c = 0; c < classes.size(); c++) {
+			this.classes.add(classEntry(classes.get(c)));
+		}
 	}
 
-	method addClass(ProgramClass added) : void {
-		this.classes.add(added);
+	method classEntry(Type owner) : ProgramClass {
+		ProgramClass entry = new ProgramClass();
+		entry.name = owner.name;
+		entry.parent = owner.parent != null ? owner.parent.id : NONE;
+		entry.nfields = owner.nfields;
+		entry.vtable = new IntVector();
+		for(int slot = 0; slot < owner.vsize; slot++) {
+			entry.vtable.add(vtableEntry(owner, slot));
+		}
+		return entry;
 	}
 
-	method constantIndex(String data) : int {
-		for(int i = 0; i < this.constants.size(); i++) {
-			if(this.constants.get(i).equals(data)) {
-				return i;
+	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
+	method vtableEntry(Type owner, int slot) : int {
+		for(; owner != null; owner = owner.parent) {
+			for(int m = 0; m < owner.methods.size(); m++) {
+				Method declared = owner.methods.get(m);
+				if(declared.vslot == slot) {
+					return declared.index >= 0 ? declared.index : NONE;
+				}
 			}
 		}
-		this.constants.add(data);
-		return this.constants.size() - 1;
+		return NONE;
 	}
 
 	/*
@@ -193,7 +217,7 @@ class Program {
 		out.append('\0');
 
 		u32(out, VERSION);
-		u32(out, this.entry);
+		u32(out, 0);                      // the entry method
 		u32(out, this.methods.size());
 		u32(out, this.constants.size());
 		u32(out, this.classes.size());

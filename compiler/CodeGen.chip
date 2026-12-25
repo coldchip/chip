@@ -6,9 +6,6 @@ import Type;
 import Opcode;
 import Code;
 import Asm;
-import Flow;
-import Optimizer;
-import Program;
 import Errors;
 
 class Loop {
@@ -36,21 +33,22 @@ class Loop {
 	dest only once it has read its operands, so x = x + y is 'add x, x, y'.
 */
 class CodeGen {
+	Vector<Method> methods;      // the method table, in the order methods are first called
+	Vector<MethodCode> codes;    // their code
+	Vector<String> constants;    // the strings, in the order they are first used
+	Vector<Type> classes;        // the class table, from the checker
+
 	MethodCode code;             // the method being generated
 	int top;                     // its first free register
 	Vector<Loop> loops;
-	Vector<Method> methods;      // the method table, in the order methods are first called
-	Vector<MethodCode> codes;    // their code
-	Vector<Type> classes;        // the class table, from the checker
 	Type currentClass;           // class of the method being generated
-	Program program;
 
-	method generate(Method entry, Vector<Type> classes, int nstatics, int optimize) : Program {
-		this.loops = new Vector<Loop>();
+	method generate(Method entry, Vector<Type> classes) : void {
 		this.methods = new Vector<Method>();
 		this.codes = new Vector<MethodCode>();
+		this.constants = new Vector<String>();
 		this.classes = classes;
-		this.program = new Program();
+		this.loops = new Vector<Loop>();
 
 		methodIndex(entry);
 
@@ -58,25 +56,6 @@ class CodeGen {
 		for(int i = 0; i < this.methods.size(); i++) {
 			this.codes.add(generateMethod(this.methods.get(i)));
 		}
-
-		if(optimize) {
-			Optimizer optimizer = new Optimizer();
-			optimizer.optimize(this.methods, this.codes, classes);
-		}
-
-		for(int i = 0; i < this.methods.size(); i++) {
-			Method generated = this.methods.get(i);
-			MethodCode code = this.codes.get(i);
-			Flow flow = new Flow(this.methods, classes, code);
-			this.program.addMethod(generated.signature, code, generated.nparams() + 1, flow.nregs, generated.vslot);
-		}
-
-		this.program.entry = entry.index;
-		this.program.nstatics = nstatics;
-		for(int c = 0; c < classes.size(); c++) {
-			this.program.addClass(classTableEntry(classes.get(c)));
-		}
-		return this.program;
 	}
 
 	method generateMethod(Method generated) : MethodCode {
@@ -100,29 +79,14 @@ class CodeGen {
 		return this.code;
 	}
 
-	// the method a class's vtable has at a slot: the nearest one declared on the way up, if it was generated
-	method vtableEntry(Type owner, int slot) : int {
-		for(; owner != null; owner = owner.parent) {
-			for(int m = 0; m < owner.methods.size(); m++) {
-				Method declared = owner.methods.get(m);
-				if(declared.vslot == slot) {
-					return declared.index >= 0 ? declared.index : Program.NONE;
-				}
+	method constantIndex(String text) : int {
+		for(int i = 0; i < this.constants.size(); i++) {
+			if(this.constants.get(i).equals(text)) {
+				return i;
 			}
 		}
-		return Program.NONE;
-	}
-
-	method classTableEntry(Type owner) : ProgramClass {
-		ProgramClass entry = new ProgramClass();
-		entry.name = owner.name;
-		entry.parent = owner.parent != null ? owner.parent.id : Program.NONE;
-		entry.nfields = owner.nfields;
-		entry.vtable = new IntVector();
-		for(int slot = 0; slot < owner.vsize; slot++) {
-			entry.vtable.add(vtableEntry(owner, slot));
-		}
-		return entry;
+		this.constants.add(text);
+		return this.constants.size() - 1;
 	}
 
 	/*
@@ -703,7 +667,7 @@ class CodeGen {
 				return constant(dest, 0);
 			case Node.STRING:
 				int d = into(dest);
-				emit(Opcode.LDSTR, d, this.program.constantIndex(node.token.text), 0);
+				emit(Opcode.LDSTR, d, constantIndex(node.token.text), 0);
 				return d;
 			case Node.VARIABLE:
 				return moveTo(dest, node.offset);
